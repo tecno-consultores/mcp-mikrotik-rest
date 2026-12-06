@@ -19,7 +19,7 @@
 
 - Exclusively communicates with MikroTik RouterOS `>= 7.13` via native HTTPS REST (`/rest/*`) over TLS 1.2+.
 - Plaintext HTTP (`http://`), SSH, Telnet, WinBox, and legacy binary API transports are never used.
-- Optional **TOFU SHA-256 certificate pinning** (`MIKROTIK_TLS_FINGERPRINT` / `tls_fingerprint_sha256`) lets operators pin self-signed RouterOS certificates without globally disabling TLS verification.
+- Optional **TOFU SHA-256 certificate pinning** (`MIKROTIK_TLS_FINGERPRINT_SHA256` / `tls_fingerprint_sha256`) lets operators pin self-signed RouterOS certificates without globally disabling TLS verification.
 
 ### 2. Split-Credential Isolation
 
@@ -33,7 +33,7 @@ Every read-only tool request passes through `src/mikrotik/readonlyGuard.ts`:
 
 1. **Method allowlist:** only `GET` and `POST` to `/print` endpoints.
 2. **Path normalization & traversal rejection:** rejects `..`, encoded slashes (`%2f`, `%5c`), control characters, and query injection.
-3. **Sensitive path denylist:** blocks `/user`, `/certificate`, `/file`, `/system/backup`, `/system/script`, `/system/scheduler`, `/ip/ipsec/identity`, `/ip/ipsec/peer`, `/tool/fetch`, and `/interface/wireguard/peers` private key material.
+3. **Sensitive path denylist:** blocks 32 sensitive/DoS paths including `/user`, `/certificate`, `/file`, `/snmp/community`, `/ip/ipsec/key`, `/system/backup`, `/system/script`, `/system/scheduler`, `/tool/fetch`, `/tool/bandwidth-test`, and `/tool/flood-ping`.
 4. **Action suffix denylist:** blocks mutating REST actions (`/add`, `/set`, `/remove`, `/reset`, `/reboot`, `/shutdown`, `/export`, `/import`, `/enable`, `/disable`, `/run`).
 5. **Response size ceiling:** caps every HTTP response stream at `5 MiB` to prevent router/host memory exhaustion.
 
@@ -49,7 +49,7 @@ Planned changes execute inside deterministic **Safe Mode 60s**:
 - Anchored to the router's local clock (`/rest/system/clock`), immune to host/router NTP skew.
 - Schedules an automatic rollback task (`policy=read,write,policy,test`) before applying any mutation.
 - Tags created records with `[mcp-sm:<planId>]` markers for deterministic rollback and blocks deletion of `dynamic=true` items.
-- Uses single-use HMAC-SHA256-bound plan tokens with a 120-second TTL and supports non-consuming `dry_run: true` previews.
+- Uses single-use ephemeral proposals (`proposal_id` + 128-bit random `confirmation_code` verified with constant-time SHA-256 comparison, 5-minute / 300s TTL) and supports non-consuming `dry_run: true` previews.
 
 ### 5. Recursive Secret Redaction & Fail-Closed CIS Auditing
 
@@ -59,7 +59,7 @@ Planned changes execute inside deterministic **Safe Mode 60s**:
 ### 6. SSRF Guard & Hardened HTTP Transport
 
 - External documentation and CVE requests are strictly allowlisted to `https://manual.mikrotik.com` and `https://services.nvd.nist.gov`, resolving DNS and blocking private/loopback/link-local/RFC1918/CGNAT/ULA/IPv4-mapped IPv6 addresses.
-- Stateless Streamable HTTP (`POST /mcp`) binds to `127.0.0.1` by default, requires a `>= 32`-character Bearer token compared with `crypto.timingSafeEqual`, enforces IPv4/IPv6 CIDR allowlists, ignores `X-Forwarded-For` unless `MCP_HTTP_TRUST_PROXY=true`, enforces per-IP read/mutation rate limits, caps request bodies at `256 KiB`, and records NDJSON audit logs with `.1` rotation.
+- Stateless Streamable HTTP (`POST /mcp`) binds to `MCP_HTTP_HOST` (`127.0.0.1` by default), requires a `>= 32`-character Bearer token compared with `crypto.timingSafeEqual`, enforces IPv4/IPv6 CIDR allowlists (`MCP_HTTP_ALLOWED_CIDRS`), ignores `X-Forwarded-For` unless `MCP_HTTP_TRUST_PROXY=true`, enforces per-IP read/mutation rate limits, caps request bodies at `1 MiB`, and records NDJSON audit logs (`MCP_HTTP_AUDIT_LOG_PATH`) with `.1` rotation.
 
 ---
 

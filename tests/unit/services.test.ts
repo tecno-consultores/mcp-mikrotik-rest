@@ -4,7 +4,8 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
+import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import { parseRuntimeEnv } from '../../src/config/env.js';
 import { loadFleetInventory } from '../../src/config/inventory.js';
 import { MikrotikClientRegistry } from '../../src/mikrotik/client.js';
@@ -178,12 +179,71 @@ describe('Domain Services against MockRouterOsServer', () => {
         do_not_fragment: true,
       });
       expect((pingRes.summary as { received: number }).received).toBe(2);
+      expect(Object.hasOwn(pingRes, 'ip_version')).toBe(false);
+
+      // ip_version matching, hostname passthrough, and -32602 mismatch validation
+      const pingV4 = await runLiveDiagnostic(edge, {
+        tool: 'ping',
+        target: '1.1.1.1',
+        src_address: '10.0.0.1',
+        ip_version: 'ipv4',
+      });
+      expect(pingV4.ip_version).toBe('ipv4');
+      const pingV6 = await runLiveDiagnostic(edge, {
+        tool: 'ping',
+        target: '2001:db8::1',
+        ip_version: 'ipv6',
+      });
+      expect(pingV6.ip_version).toBe('ipv6');
+      const pingLinkLocalV6 = await runLiveDiagnostic(edge, {
+        tool: 'ping',
+        target: 'fe80::1%ether1',
+        ip_version: 'ipv6',
+      });
+      expect(pingLinkLocalV6.ip_version).toBe('ipv6');
+      const pingHostV4 = await runLiveDiagnostic(edge, {
+        tool: 'ping',
+        target: 'bad%zone',
+        ip_version: 'ipv4',
+      });
+      expect(pingHostV4.ip_version).toBe('ipv4');
+
+      const isInvalidParamsError = (err: unknown): boolean =>
+        err instanceof McpError && Number(err.code) === Number(ErrorCode.InvalidParams);
+      const postSpy = vi.spyOn(edge, 'postCommand');
+      await expect(
+        runLiveDiagnostic(edge, { tool: 'ping', target: '1.1.1.1', ip_version: 'ipv6' })
+      ).rejects.toSatisfy(isInvalidParamsError);
+      await expect(
+        runLiveDiagnostic(edge, { tool: 'traceroute', target: '2001:db8::1', ip_version: 'ipv4' })
+      ).rejects.toSatisfy(isInvalidParamsError);
+      await expect(
+        runLiveDiagnostic(edge, { tool: 'ping', target: 'fe80::1%ether1', ip_version: 'ipv4' })
+      ).rejects.toSatisfy(isInvalidParamsError);
+      await expect(
+        runLiveDiagnostic(edge, {
+          tool: 'ping',
+          target: 'example.com',
+          src_address: '2001:db8::1',
+          ip_version: 'ipv4',
+        })
+      ).rejects.toSatisfy(isInvalidParamsError);
+      expect(postSpy).not.toHaveBeenCalled();
+      postSpy.mockRestore();
+
       const traceRes = await runLiveDiagnostic(edge, {
         tool: 'traceroute',
         target: '1.1.1.1',
         max_hops: 5,
       });
       expect(traceRes.hop_count).toBe(2);
+      expect(Object.hasOwn(traceRes, 'ip_version')).toBe(false);
+      const traceHostV6 = await runLiveDiagnostic(edge, {
+        tool: 'traceroute',
+        target: 'example.com',
+        ip_version: 'ipv6',
+      });
+      expect(traceHostV6.ip_version).toBe('ipv6');
 
       const d360 = await run360Diagnostics(edge, '1.1.1.1');
       expect(d360.resolved_egress_interface).toBe('sfp-sfpplus1');
@@ -379,6 +439,58 @@ describe('Domain Services against MockRouterOsServer', () => {
       expect(strictBase.findings.find((f) => f.id === 'CIS-1.16')?.status).toBe('FAIL');
       mock.state.tables['system/logging/action'] = savedLogActions!;
       mock.state.tables['ip/firewall/filter'] = savedFwFilter!;
+    } finally {
+      await clients.closeAll();
+    }
+  });
+
+  it('deduplicates shared REST reads within a single CIS audit while refreshing across separate audits', async () => {
+    const { clients } = buildFleet();
+    try {
+      const edge = clients.getClient('edge-01');
+      const getSpy = vi.spyOn(edge, 'get');
+      const printSpy = vi.spyOn(edge, 'print');
+      const hwSpy = vi.spyOn(edge, 'getHardwareOptional');
+
+      const countCalls = (spy: { mock: { calls: unknown[][] } }, menuPath: string): number =>
+        spy.mock.calls.filter((call) => call[0] === menuPath).length;
+
+      const report1 = await runCisAudit(edge, 'all');
+      expect(report1.findings).toHaveLength(36);
+      expect(report1.score).toBe(100);
+
+      // Every shared REST endpoint is fetched strictly once per audit
+      expect(countCalls(printSpy, 'user')).toBe(1);
+      expect(countCalls(printSpy, 'ip/service')).toBe(1);
+      expect(countCalls(printSpy, 'ip/firewall/filter')).toBe(1);
+      expect(countCalls(printSpy, 'routing/bgp/connection')).toBe(1);
+      expect(countCalls(printSpy, 'interface/bridge')).toBe(1);
+      expect(countCalls(getSpy, 'ip/settings')).toBe(1);
+      expect(countCalls(getSpy, 'ip/proxy')).toBe(1);
+      expect(countCalls(getSpy, 'ip/socks')).toBe(1);
+      expect(countCalls(getSpy, 'ip/upnp')).toBe(1);
+      expect(countCalls(hwSpy, 'interface/wifi')).toBe(1);
+
+      // Separate audit run fetches fresh data (cache is strictly per-audit)
+      const report2 = await runCisAudit(edge, 'all');
+      expect(report2.findings).toHaveLength(36);
+      expect(countCalls(printSpy, 'ip/service')).toBe(2);
+      expect(countCalls(getSpy, 'ip/settings')).toBe(2);
+      expect(countCalls(printSpy, 'ip/firewall/filter')).toBe(2);
+
+      // Shared endpoint HTTP 403 is fetched once and fails closed for all dependent rules
+      printSpy.mockClear();
+      mock.forcedStatusByPath.set('ip/service/print', 403);
+      const denied = await runCisAudit(edge, 'base');
+      mock.forcedStatusByPath.clear();
+      expect(countCalls(printSpy, 'ip/service')).toBe(1);
+      for (const id of ['CIS-1.04', 'CIS-1.05', 'CIS-1.06']) {
+        expect(denied.findings.find((f) => f.id === id)?.status).toBe('FAIL_CLOSED');
+      }
+
+      getSpy.mockRestore();
+      printSpy.mockRestore();
+      hwSpy.mockRestore();
     } finally {
       await clients.closeAll();
     }

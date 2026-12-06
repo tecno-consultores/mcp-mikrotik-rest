@@ -16,6 +16,9 @@ concurrency:
   group: publish-${{ github.ref }}
   cancel-in-progress: false
 
+env:
+  NODE_IMAGE: sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
+
 jobs:
   publish-npm:
     name: Build, Verify & Publish @sinfallas/mcp-mikrotik-rest
@@ -31,16 +34,67 @@ jobs:
       - name: Run full QA gate in ephemeral Docker
         run: make qa-install && make qa-all
 
-      - name: Publish package with OIDC provenance
-        env:
-          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
-          ACTIONS_ID_TOKEN_REQUEST_URL: ${{ env.ACTIONS_ID_TOKEN_REQUEST_URL }}
-          ACTIONS_ID_TOKEN_REQUEST_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
+      - name: Verify Docker-built artifacts and tag parity
         run: |
           set -euo pipefail
-          umask 077
-          trap 'rm -f /tmp/.npmrc' EXIT
-          printf '//registry.npmjs.org/:_authToken=%s\nregistry=https://registry.npmjs.org/\n' "${NODE_AUTH_TOKEN}" > /tmp/.npmrc
-          chmod 600 /tmp/.npmrc
-          export NPM_CONFIG_USERCONFIG=/tmp/.npmrc
-          npm publish --provenance --access public
+          test -x dist/cli.js
+          test -f dist/server.js
+          test -f dist/server.d.ts
+          test -f assets/SKILL.md
+          docker run --rm --restart=no --network none \
+            --security-opt=no-new-privileges:true --cap-drop=ALL \
+            -u "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -e GITHUB_REF_NAME \
+            -v "$(pwd):/app:ro" -w /app \
+            "${NODE_IMAGE}" \
+            node -e '
+              const fs = require("node:fs");
+              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              const expectedTag = `v${pkg.version}`;
+              if (process.env.GITHUB_REF_NAME && process.env.GITHUB_REF_NAME !== expectedTag) {
+                console.error(`Tag mismatch: expected ${expectedTag}, got ${process.env.GITHUB_REF_NAME}`);
+                process.exit(1);
+              }
+              console.log(`Verified dist/cli.js and tag parity for ${pkg.name}@${pkg.version}`);
+            '
+
+      - name: Publish verified build to npmjs with OIDC provenance (Rule Zero Docker)
+        env:
+          NODE_AUTH_TOKEN: ${{ secrets.NPM_TOKEN }}
+        run: |
+          set -euo pipefail
+          docker run --rm --restart=no \
+            --security-opt=no-new-privileges:true --cap-drop=ALL \
+            -u "$(id -u):$(id -g)" \
+            -e HOME=/tmp \
+            -e XDG_DATA_HOME=/tmp/.local/share \
+            -e NPM_CONFIG_CACHE=/tmp/.npm \
+            -e NODE_AUTH_TOKEN \
+            -e GITHUB_ACTIONS \
+            -e ACTIONS_ID_TOKEN_REQUEST_URL \
+            -e ACTIONS_ID_TOKEN_REQUEST_TOKEN \
+            -e GITHUB_WORKFLOW_REF \
+            -e GITHUB_REPOSITORY \
+            -e GITHUB_REPOSITORY_ID \
+            -e GITHUB_REPOSITORY_OWNER \
+            -e GITHUB_REPOSITORY_OWNER_ID \
+            -e GITHUB_SERVER_URL \
+            -e GITHUB_EVENT_NAME \
+            -e GITHUB_REF \
+            -e GITHUB_SHA \
+            -e GITHUB_RUN_ID \
+            -e GITHUB_RUN_ATTEMPT \
+            -e RUNNER_ENVIRONMENT \
+            -v "$(pwd):/app:ro" -w /app \
+            "${NODE_IMAGE}" \
+            bash -euo pipefail -c '
+              umask 077
+              if [ -n "${NODE_AUTH_TOKEN:-}" ]; then
+                trap "rm -f /tmp/.npmrc" EXIT
+                printf "//registry.npmjs.org/:_authToken=%s\nregistry=https://registry.npmjs.org/\n" "${NODE_AUTH_TOKEN}" > /tmp/.npmrc
+                chmod 600 /tmp/.npmrc
+                export NPM_CONFIG_USERCONFIG=/tmp/.npmrc
+              fi
+              npm publish --provenance --access public --ignore-scripts
+            '

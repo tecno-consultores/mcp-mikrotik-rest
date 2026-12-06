@@ -113,6 +113,20 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
         })
       ).rejects.toThrow(/Invalid params/);
 
+      // Live diagnostic ip_version validation (-32602 on mismatch, echoed when valid)
+      await expect(
+        client.callTool({
+          name: 'mikrotik_run_live_diagnostic',
+          arguments: { router_id: 'edge-01', tool: 'ping', target: '1.1.1.1', ip_version: 'ipv6' },
+        })
+      ).rejects.toThrow(/Invalid params/);
+
+      const pingV4Call = await client.callTool({
+        name: 'mikrotik_run_live_diagnostic',
+        arguments: { router_id: 'edge-01', tool: 'ping', target: '1.1.1.1', ip_version: 'ipv4' },
+      });
+      expect((pingV4Call.structuredContent as { ip_version?: string }).ip_version).toBe('ipv4');
+
       // 10 SOP prompts
       const promptsRes = await client.listPrompts();
       expect(promptsRes.prompts).toHaveLength(10);

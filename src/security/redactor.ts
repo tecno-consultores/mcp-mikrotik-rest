@@ -47,9 +47,9 @@ const BEARER_RE = /\b(Bearer)\s+[a-z0-9._~+/-]+=*/gi;
 const BASIC_RE = /\b(Basic)\s+[a-z0-9+/]+=*/gi;
 const AUTH_SCHEME_KV_RE = /\b(authorization\s*[:=]\s*)(?:Bearer|Basic|Token|ApiKey|Digest)\s+\S+/gi;
 const AUTH_KV_RE = /\b(authorization\s*[:=]\s*)\S+/gi;
-const DOUBLE_QUOTED_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,47}\s*[:=]\s*)"(?:[^"\\]|\\.)*"/g;
-const SINGLE_QUOTED_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,47}\s*[:=]\s*)'(?:[^'\\]|\\.)*'/g;
-const BARE_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,47}\s*[:=]\s*)[^\s,;]+/g;
+const DOUBLE_QUOTED_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,47})(\s*[:=]\s*)"(?:[^"\\]|\\.)*"/g;
+const SINGLE_QUOTED_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,47})(\s*[:=]\s*)'(?:[^'\\]|\\.)*'/g;
+const BARE_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,47})(\s*[:=]\s*)[^\s,;]+/g;
 
 export function hasControlCharacters(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -73,20 +73,8 @@ export function isSecretKey(key: string, allowlist?: ReadonlySet<string>): boole
   return SECRET_KEY_SUBSTRINGS.some((needle) => normalized.includes(needle));
 }
 
-function stripRightDelimiters(prefix: string): string {
-  let end = prefix.length;
-  while (
-    end > 0 &&
-    (prefix[end - 1] === ':' || prefix[end - 1] === '=' || prefix[end - 1] === ' ')
-  ) {
-    end -= 1;
-  }
-  return prefix.slice(0, end);
-}
-
-function replaceIfSecretKv(fullMatch: string, prefix: string): string {
-  const keyPart = stripRightDelimiters(prefix);
-  return isSecretKey(keyPart) ? `${prefix}${REDACTED_VALUE}` : fullMatch;
+function replaceIfSecretKv(fullMatch: string, key: string, sep: string): string {
+  return isSecretKey(key) ? `${key}${sep}${REDACTED_VALUE}` : fullMatch;
 }
 
 export function scrubSecretStrings(input: string): string {
@@ -96,9 +84,13 @@ export function scrubSecretStrings(input: string): string {
     .replace(BASIC_RE, `$1 ${REDACTED_VALUE}`)
     .replace(AUTH_SCHEME_KV_RE, `$1${REDACTED_VALUE}`)
     .replace(AUTH_KV_RE, `$1${REDACTED_VALUE}`)
-    .replace(DOUBLE_QUOTED_KV_RE, (match, prefix: string) => replaceIfSecretKv(match, prefix))
-    .replace(SINGLE_QUOTED_KV_RE, (match, prefix: string) => replaceIfSecretKv(match, prefix))
-    .replace(BARE_KV_RE, (match, prefix: string) => replaceIfSecretKv(match, prefix));
+    .replace(DOUBLE_QUOTED_KV_RE, (match, key: string, sep: string) =>
+      replaceIfSecretKv(match, key, sep)
+    )
+    .replace(SINGLE_QUOTED_KV_RE, (match, key: string, sep: string) =>
+      replaceIfSecretKv(match, key, sep)
+    )
+    .replace(BARE_KV_RE, (match, key: string, sep: string) => replaceIfSecretKv(match, key, sep));
 }
 
 function redactPlainObject(

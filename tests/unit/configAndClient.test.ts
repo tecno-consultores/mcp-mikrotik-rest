@@ -368,4 +368,49 @@ describe('mikrotik/client against MockRouterOsServer', () => {
     expect(warnLogs.some((l) => l.includes('Insecure TLS'))).toBe(true);
     await labClient.close();
   });
+
+  it('parses README.md Quick Start YAML cleanly via loadFleetInventory and prevents env-var doc drift', () => {
+    const repoRoot = path.resolve(import.meta.dirname, '..', '..');
+    const readme = fs.readFileSync(path.join(repoRoot, 'README.md'), 'utf8');
+    const securityDoc = fs.readFileSync(path.join(repoRoot, 'SECURITY.md'), 'utf8');
+
+    const yamlMatch = /```yaml\n([\s\S]*?)\n```/.exec(readme);
+    expect(yamlMatch?.[1]).toBeTruthy();
+
+    const dir = makeTempDir('mcp-readme-yaml-');
+    const yamlPath = path.join(dir, 'routers.yaml');
+    fs.writeFileSync(yamlPath, yamlMatch![1]!, { mode: 0o600 });
+    fs.chmodSync(yamlPath, 0o600);
+
+    const env: NodeJS.ProcessEnv = {
+      MIKROTIK_INVENTORY_FILE: yamlPath,
+      MIKROTIK_PASS_CORE_01: 'strong-secret-for-core-01',
+    };
+    const inv = loadFleetInventory(parseRuntimeEnv(env), env);
+    expect(inv.sourceMode).toBe('fleet_file');
+    const router = inv.getRouter('core-bgp-01');
+    expect(router.name).toBe('Core BGP Router 01');
+    expect(router.host).toBe('10.255.0.1');
+    expect(router.port).toBe(443);
+    expect(router.username).toBe('mcp_ro');
+    expect(router.role).toBe('CORE');
+    expect(router.allow_writes).toBe(false);
+    expect(router.tags).toEqual(['bgp', 'pop-central']);
+    expect(router.tls_mode).toBe('system_ca');
+
+    // Guard against doc-vs-code env var drift across README.md and SECURITY.md
+    expect(readme).toContain('MIKROTIK_USERNAME=');
+    expect(readme).toContain('MIKROTIK_TLS_FINGERPRINT_SHA256=');
+    expect(readme).toContain('MCP_HTTP_ALLOWED_CIDRS=');
+    expect(readme).toContain('MCP_HTTP_HOST=');
+    expect(readme).toContain('MCP_HTTP_AUDIT_LOG_PATH=');
+    expect(readme).not.toMatch(/MIKROTIK_USER=/);
+    expect(readme).not.toMatch(/MIKROTIK_TLS_FINGERPRINT=/);
+    expect(readme).not.toContain('MCP_HTTP_ALLOWLIST_CIDRS');
+    expect(readme).not.toContain('MCP_HTTP_BIND_HOST');
+    expect(readme).not.toMatch(/MCP_HTTP_AUDIT_LOG=/);
+    expect(securityDoc).toContain('MIKROTIK_TLS_FINGERPRINT_SHA256');
+    expect(securityDoc).not.toMatch(/`MIKROTIK_TLS_FINGERPRINT`/);
+    expect(securityDoc).not.toContain('256 KiB');
+  });
 });

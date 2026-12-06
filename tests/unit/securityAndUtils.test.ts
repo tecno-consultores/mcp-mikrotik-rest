@@ -129,6 +129,64 @@ describe('security/redactor', () => {
     expect(hasControlCharacters('abc\x7f')).toBe(true);
     expect(hasControlCharacters('clean-text-123')).toBe(false);
   });
+
+  it('enforces redactor boundary conditions, allowlist overrides, non-string Error codes, and regex edges', () => {
+    // Allowlist override on a key that matches SECRET_KEY_SUBSTRINGS ('community')
+    const customAllowlist = new Set(['bgp_community']);
+    expect(isSecretKey('bgp-community')).toBe(true);
+    expect(isSecretKey('bgp-community', customAllowlist)).toBe(false);
+    const allowlisted = redactSecrets(
+      { 'bgp-community': '65001:100', community: 'snmp-public' },
+      { allowlistKeys: customAllowlist }
+    );
+    expect(allowlisted['bgp-community']).toBe('65001:100');
+    expect(allowlisted.community).toBe(REDACTED_VALUE);
+
+    // Control character boundary values: 0x00, 0x1f -> true; 0x20, 0x7e -> false; 0x7f -> true
+    expect(hasControlCharacters('')).toBe(false);
+    expect(hasControlCharacters('\x1f')).toBe(true);
+    expect(hasControlCharacters(' ')).toBe(false);
+    expect(hasControlCharacters('~')).toBe(false);
+    expect(hasControlCharacters('\x7f')).toBe(true);
+
+    // Error objects without string code must omit code property completely
+    const plainErr = redactSecrets(new Error('plain failure')) as unknown as Record<
+      string,
+      unknown
+    >;
+    expect(Object.hasOwn(plainErr, 'code')).toBe(false);
+    const numCodeErr = redactSecrets(
+      Object.assign(new Error('num failure'), { code: 500 })
+    ) as unknown as Record<string, unknown>;
+    expect(Object.hasOwn(numCodeErr, 'code')).toBe(false);
+
+    // URL creds (http & https), auth schemes, quoted/bare KV delimiter boundaries, primitives
+    expect(scrubSecretStrings('http://user:pw123@10.0.0.1/path')).toBe(
+      'http://user:[REDACTED]@10.0.0.1/path'
+    );
+    expect(scrubSecretStrings('HTTPS://ops:pw456@router.local/rest')).toBe(
+      'HTTPS://ops:[REDACTED]@router.local/rest'
+    );
+    expect(scrubSecretStrings('Authorization: Digest opaqueVal99 ok=1')).toBe(
+      'Authorization: [REDACTED] ok=1'
+    );
+    expect(scrubSecretStrings('Authorization=Token tokVal88 host=1.1.1.1')).toBe(
+      'Authorization=[REDACTED] host=1.1.1.1'
+    );
+    expect(scrubSecretStrings('token=abc123,next=ok;secret=xyz789')).toBe(
+      'token=[REDACTED],next=ok;secret=[REDACTED]'
+    );
+    expect(scrubSecretStrings('password="" secret=\'\' host="ok"')).toBe(
+      'password=[REDACTED] secret=[REDACTED] host="ok"'
+    );
+    expect(scrubSecretStrings('password : "escaped \\"val\\"" api-key = \'it\\\'s\'')).toBe(
+      'password : [REDACTED] api-key = [REDACTED]'
+    );
+    expect(redactSecrets(null)).toBeNull();
+    expect(redactSecrets(undefined)).toBeUndefined();
+    expect(redactSecrets(42)).toBe(42);
+    expect(redactSecrets(true)).toBe(true);
+  });
 });
 
 describe('security/ssrfGuard', () => {

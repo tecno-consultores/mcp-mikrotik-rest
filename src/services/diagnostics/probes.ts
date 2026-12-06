@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import * as net from 'node:net';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { MikrotikRestClient } from '../../mikrotik/client.js';
 import { parseRouterOsNumber } from '../../mikrotik/normalizers.js';
 import { redactSecrets } from '../../security/redactor.js';
@@ -96,25 +98,74 @@ function buildTraceroutePayload(params: LiveDiagnosticParams): Record<string, un
   return payload;
 }
 
-export async function runLiveDiagnostic(
+function detectLiteralIpFamily(raw: string): 0 | 4 | 6 {
+  const trimmed = raw.trim();
+  const direct = net.isIP(trimmed);
+  if (direct !== 0) {
+    return direct as 4 | 6;
+  }
+  const pct = trimmed.indexOf('%');
+  if (pct <= 0) {
+    return 0;
+  }
+  return net.isIP(trimmed.slice(0, pct)) === 6 ? 6 : 0;
+}
+
+function assertAddressMatchesIpVersion(
+  label: string,
+  value: string,
+  ipVersion: 'ipv4' | 'ipv6'
+): void {
+  const detected = detectLiteralIpFamily(value);
+  const expected = ipVersion === 'ipv4' ? 4 : 6;
+  if (detected !== 0 && detected !== expected) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `Invalid params: ${label} '${value}' is IPv${detected} and does not match ip_version='${ipVersion}'.`
+    );
+  }
+}
+
+function validateLiveDiagnosticIpVersion(params: LiveDiagnosticParams): void {
+  if (params.ip_version === undefined) {
+    return;
+  }
+  assertAddressMatchesIpVersion('target', params.target, params.ip_version);
+  if (params.src_address !== undefined) {
+    assertAddressMatchesIpVersion('src_address', params.src_address, params.ip_version);
+  }
+}
+
+function optionalIpVersionProp(ipVersion?: 'ipv4' | 'ipv6'): {
+  readonly ip_version?: 'ipv4' | 'ipv6';
+} {
+  return ipVersion !== undefined ? { ip_version: ipVersion } : {};
+}
+
+async function runPingProbe(
   client: MikrotikRestClient,
   params: LiveDiagnosticParams
 ): Promise<Record<string, unknown>> {
-  if (params.tool === 'ping') {
-    const raw = await client.postCommand<Record<string, unknown>[]>(
-      'ping',
-      buildPingPayload(params),
-      'diagnostic'
-    );
-    const rows = Array.isArray(raw) ? raw : [];
-    return {
-      router_id: client.router.router_id,
-      tool: 'ping',
-      target: params.target,
-      summary: summarizePingRows(rows),
-      samples: redactSecrets(rows),
-    };
-  }
+  const raw = await client.postCommand<Record<string, unknown>[]>(
+    'ping',
+    buildPingPayload(params),
+    'diagnostic'
+  );
+  const rows = Array.isArray(raw) ? raw : [];
+  return {
+    router_id: client.router.router_id,
+    tool: 'ping',
+    target: params.target,
+    ...optionalIpVersionProp(params.ip_version),
+    summary: summarizePingRows(rows),
+    samples: redactSecrets(rows),
+  };
+}
+
+async function runTracerouteProbe(
+  client: MikrotikRestClient,
+  params: LiveDiagnosticParams
+): Promise<Record<string, unknown>> {
   const raw = await client.postCommand<Record<string, unknown>[]>(
     'tool/traceroute',
     buildTraceroutePayload(params),
@@ -125,9 +176,21 @@ export async function runLiveDiagnostic(
     router_id: client.router.router_id,
     tool: 'traceroute',
     target: params.target,
+    ...optionalIpVersionProp(params.ip_version),
     hop_count: hops.length,
     hops: redactSecrets(hops),
   };
+}
+
+export async function runLiveDiagnostic(
+  client: MikrotikRestClient,
+  params: LiveDiagnosticParams
+): Promise<Record<string, unknown>> {
+  validateLiveDiagnosticIpVersion(params);
+  if (params.tool === 'ping') {
+    return runPingProbe(client, params);
+  }
+  return runTracerouteProbe(client, params);
 }
 
 function extractInterfaceFromGateway(gw: string): string | undefined {

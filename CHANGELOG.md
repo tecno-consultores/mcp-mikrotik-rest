@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **Documentation Parity (`README.md`, `SECURITY.md`):** Aligned documented environment variables (`MIKROTIK_USERNAME`, `MIKROTIK_TLS_FINGERPRINT_SHA256`, `MCP_HTTP_ALLOWED_CIDRS`, `MCP_HTTP_HOST`, `MCP_HTTP_AUDIT_LOG_PATH`), Quick Start `routers.yaml` schema (`router_id`, `name`, `username`, `role: CORE`), tool descriptions (`mikrotik_run_live_diagnostic`, `mikrotik_profile_router_performance` CPU `>= 95%`, `mikrotik_plan_network_change` 5-minute TTL, `mikrotik_reconnect_pppoe_session` `confirm: true`, BGP Looking Glass community keys), and HTTP `1 MiB` request body cap with the actual runtime code, enforced by a unit regression test.
+- **Live Diagnostic `ip_version` Validation (`src/services/diagnostics/probes.ts`):** Validated literal IPv4/IPv6 `target` (including link-local `%zone` suffixes) and `src_address` values against `ip_version`, rejecting mismatches with JSON-RPC `-32602` (`InvalidParams`) before querying the router and echoing `ip_version` in responses when specified.
+- **Per-Audit CIS Read Deduplication (`src/services/cis/evaluator.ts`):** Added per-audit promise memoization across concurrent read-only `get`, `print`, and `getHardwareOptional` calls so shared RouterOS menus (`user`, `ip/service`, `ip/settings`, `ip/firewall/filter`, `routing/bgp/connection`, `interface/bridge`, `interface/wifi`, `ip/proxy`, `ip/socks`, `ip/upnp`) are fetched once per audit while keeping separate audits fresh and preserving fail-closed HTTP `403` handling.
+- **Redactor Mutation Hardening (`src/security/redactor.ts`):** Eliminated redundant delimiter-stripping helper in secret key-value scrubbing and expanded unit boundary coverage (allowlist overrides, non-string `Error.code`, control-char boundaries, auth/URL/quoted KV edge cases) to bring individual `redactor.ts` Stryker MSI well above `80%`.
+- **Release Workflow Hardening (`.github/workflows/publish.yml`):** Verified Docker-built `dist/cli.js` and tag parity, fixed GitHub Actions OIDC env forwarding, and moved `npm publish --provenance --access public --ignore-scripts` into the pinned non-root ephemeral Docker image (`Rule Zero`) to prevent broken host `tsc` rebuilds.
+
 ## [1.0.0] - 2026-12-06
 
 ### Added

@@ -32,10 +32,10 @@ Configure credentials strictly via environment variables (never CLI flags):
 
 ```bash
 export MIKROTIK_HOST="192.168.88.1"
-export MIKROTIK_USER="mcp_ro"
+export MIKROTIK_USERNAME="mcp_ro"
 export MIKROTIK_PASSWORD="your-strong-password"
-# Optional: SHA-256 certificate fingerprint for self-signed RouterOS certs (TOFU)
-export MIKROTIK_TLS_FINGERPRINT="aa:bb:cc:..."
+# Optional: 64-hex SHA-256 certificate fingerprint for self-signed RouterOS certs (TOFU)
+export MIKROTIK_TLS_FINGERPRINT_SHA256="aa:bb:cc:..."
 ```
 
 Verify connectivity, RouterOS version (`>= 7.13`), and permissions:
@@ -62,17 +62,19 @@ Example `routers.yaml` (`chmod 600`):
 
 ```yaml
 routers:
-  - id: core-bgp-01
-    host: 10.255.0.1
+  - router_id: core-bgp-01
+    name: Core BGP Router 01
+    host: https://10.255.0.1
     port: 443
-    user: mcp_ro
+    username: mcp_ro
     password_env: MIKROTIK_PASS_CORE_01
-    tls_fingerprint_sha256: ''
-    role: isp-core
+    role: CORE
     allow_writes: false
     tags:
       - bgp
       - pop-central
+    # Optional: 64-hex SHA-256 certificate fingerprint for self-signed RouterOS certs (TOFU)
+    # tls_fingerprint_sha256: "0000000000000000000000000000000000000000000000000000000000000000"
 ```
 
 Point the server to the inventory file:
@@ -132,40 +134,40 @@ Create a dedicated HTTPS REST group and user on each RouterOS v7.13+ router:
 
 ### Read-Only Telemetry, Routing, Security & Documentation (21 Tools)
 
-| Tool                                  | Purpose                                                                                                                                     |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mikrotik_list_routers`               | List configured fleet metadata and optional live reachability probe (zero secrets).                                                         |
-| `mikrotik_get_router_health`          | CPU, RAM, uptime, board, RouterOS version, RouterBOARD firmware, temperature, voltage, PSU, fan.                                            |
-| `mikrotik_check_sfp_optical_ddm`      | SFP/SFP+/QSFP optical DOM/DDM Rx/Tx power, temperature, bias, alarms, and thresholds.                                                       |
-| `mikrotik_inspect_interfaces_and_l1`  | Interface status, link-downs, FCS/CRC/pause errors, bridge VLANs, and PoE-out telemetry.                                                    |
-| `mikrotik_get_l2_topology`            | Consolidated MNDP/LLDP/PoE L2 topology graph across single or multiple routers.                                                             |
-| `mikrotik_query_readonly`             | Guarded generic read-only REST query (`GET` / `POST .../print`) with `.proplist`, `.query`, and 5-barrier guard.                            |
-| `mikrotik_inspect_routing_bgp_ospf`   | BGP sessions/templates, OSPF instances/areas/neighbors, and active route summary.                                                           |
-| `mikrotik_query_bgp_looking_glass`    | Exact prefix lookup across RIB/FIB preserving BGP communities (`community`, `ext-community`, `large-community`).                            |
-| `mikrotik_inspect_routing_deep`       | VRF, BFD, VRRP, ECMP, MPLS/LDP/VPLS, WireGuard, IPsec, and RADIUS status.                                                                   |
-| `mikrotik_run_live_diagnostic`        | Bounded `ping` / `traceroute` / `bandwidth-test` (strict count/duration limits, SSRF-checked).                                              |
-| `mikrotik_run_360_diagnostics`        | Multi-layer L1/L2/L3/health consolidated diagnostic sweep.                                                                                  |
-| `mikrotik_profile_router_performance` | CPU profiler (`/tool/profile` gated when CPU `>= 75%` unless forced), FastPath/FastTrack/L3HW status, single-core alerts.                   |
-| `mikrotik_detect_traffic_anomalies`   | Conntrack table utilization, top source/destination talkers, SYN/UDP flood indicators.                                                      |
-| `mikrotik_inspect_isp_services`       | BRAS PPPoE/DHCP/Hotspot sessions, IPAM pool exhaustion, and Simple/Tree QoS queues.                                                         |
-| `mikrotik_get_router_logs`            | Time/topic/severity-filtered RouterOS log entries with secret scrubbing.                                                                    |
-| `mikrotik_run_cis_audit`              | Canonical 36-directive RouterOS v7 CIS benchmark (`base`, `isp`, `corp`, or `all`), fail-closed.                                            |
-| `mikrotik_check_fleet_cves`           | Correlate fleet RouterOS versions with NIST NVD v2.0 + offline seed CVEs (CVSS `v4.0 -> v3.1 -> v3.0 -> v2.0`).                             |
-| `mikrotik_router_triage_snapshot`     | Rapid single-call NOC triage snapshot (health, critical logs, L1 drops, routing state).                                                     |
-| `mikrotik_diff_config`                | Dual-mode declarative REST snapshot & golden diff (`source="rest_snapshot"` default; optional `source="export_file"` gated by double-lock). |
-| `mikrotik_search_docs`                | Search official MikroTik RouterOS v7 documentation (`manual.mikrotik.com`, SSRF-allowlisted).                                               |
-| `mikrotik_get_doc_topic`              | Retrieve and clean a specific official MikroTik documentation page (`manual.mikrotik.com`).                                                 |
+| Tool                                  | Purpose                                                                                                                                       |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mikrotik_list_routers`               | List configured fleet metadata and optional live reachability probe (zero secrets).                                                           |
+| `mikrotik_get_router_health`          | CPU, RAM, uptime, board, RouterOS version, RouterBOARD firmware, temperature, voltage, PSU, fan.                                              |
+| `mikrotik_check_sfp_optical_ddm`      | SFP/SFP+/QSFP optical DOM/DDM Rx/Tx power, temperature, bias, alarms, and thresholds.                                                         |
+| `mikrotik_inspect_interfaces_and_l1`  | Interface status, link-downs, FCS/CRC/pause errors, bridge VLANs, and PoE-out telemetry.                                                      |
+| `mikrotik_get_l2_topology`            | Consolidated MNDP/LLDP/PoE L2 topology graph across single or multiple routers.                                                               |
+| `mikrotik_query_readonly`             | Guarded generic read-only REST query (`GET` / `POST .../print`) with `.proplist`, `.query`, and 5-barrier guard.                              |
+| `mikrotik_inspect_routing_bgp_ospf`   | BGP sessions/templates, OSPF instances/areas/neighbors, and active route summary.                                                             |
+| `mikrotik_query_bgp_looking_glass`    | Exact prefix lookup across RIB/FIB preserving BGP communities (`bgp-communities`, `communities`, `ext-communities`, `large-communities`).     |
+| `mikrotik_inspect_routing_deep`       | VRF, BFD, VRRP, ECMP, MPLS/LDP/VPLS, WireGuard, IPsec, and RADIUS status.                                                                     |
+| `mikrotik_run_live_diagnostic`        | Bounded `ping` (1..5 packets) or `traceroute` (1..30 hops) with RTT/loss summary and optional `ip_version` (`ipv4`/`ipv6`) target validation. |
+| `mikrotik_run_360_diagnostics`        | Multi-layer L1/L2/L3/health consolidated diagnostic sweep.                                                                                    |
+| `mikrotik_profile_router_performance` | CPU profiler (`/tool/profile` gated when CPU `>= 95%` unless forced), FastPath/FastTrack/L3HW status, single-core alerts (`>= 90%`).          |
+| `mikrotik_detect_traffic_anomalies`   | Conntrack table utilization, top source/destination talkers, SYN/UDP flood indicators.                                                        |
+| `mikrotik_inspect_isp_services`       | BRAS PPPoE/DHCP/Hotspot sessions, IPAM pool exhaustion, and Simple/Tree QoS queues.                                                           |
+| `mikrotik_get_router_logs`            | Time/topic/severity-filtered RouterOS log entries with secret scrubbing.                                                                      |
+| `mikrotik_run_cis_audit`              | Canonical 36-directive RouterOS v7 CIS benchmark (`base`, `isp`, `corp`, or `all`), fail-closed.                                              |
+| `mikrotik_check_fleet_cves`           | Correlate fleet RouterOS versions with NIST NVD v2.0 + offline seed CVEs (CVSS `v4.0 -> v3.1 -> v3.0 -> v2.0`).                               |
+| `mikrotik_router_triage_snapshot`     | Rapid single-call NOC triage snapshot (health, critical logs, L1 drops, routing state).                                                       |
+| `mikrotik_diff_config`                | Dual-mode declarative REST snapshot & golden diff (`source="rest_snapshot"` default; optional `source="export_file"` gated by double-lock).   |
+| `mikrotik_search_docs`                | Search official MikroTik RouterOS v7 documentation (`manual.mikrotik.com`, SSRF-allowlisted).                                                 |
+| `mikrotik_get_doc_topic`              | Retrieve and clean a specific official MikroTik documentation page (`manual.mikrotik.com`).                                                   |
 
 ### Opt-In Fail-Closed Mutation & Planning Tools (4 Tools)
 
 Mutations require **both** `MIKROTIK_ENABLE_MUTATIONS=true` (without `--read-only`) **and** per-router `allow_writes: true` in fleet inventory.
 
-| Tool                               | Purpose                                                                                                                                           |
-| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mikrotik_plan_network_change`     | Create a single-use HMAC-bound change plan (120s TTL) with RouterOS rollback script preview and target validation.                                |
-| `mikrotik_apply_planned_change`    | Execute a planned change inside deterministic Safe Mode 60s (supports `dry_run: true` non-consuming preview and automatic rollback verification). |
-| `mikrotik_reconnect_pppoe_session` | Targeted single-subscriber PPPoE active session bounce with explicit `confirm_session_id`.                                                        |
-| `mikrotik_plan_poe_aware_upgrade`  | Generate reverse-DAG wave upgrade plan (PoE leaves first, PoE switches/core last); passive by default (`check_for_updates: false`).               |
+| Tool                               | Purpose                                                                                                                                                            |
+| ---------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
+| `mikrotik_plan_network_change`     | Create a single-use ephemeral change proposal (`proposal_id` + `confirmation_code`, 5 min / 300s TTL) with RouterOS rollback script preview and target validation. |
+| `mikrotik_apply_planned_change`    | Execute a planned change inside deterministic Safe Mode 60s (supports `dry_run: true` non-consuming preview and automatic rollback verification).                  |
+| `mikrotik_reconnect_pppoe_session` | Targeted single-subscriber PPPoE active session preview/bounce (`pppoe_username`, `reason`, explicit `confirm: true` to disconnect).                               |
+| `mikrotik_plan_poe_aware_upgrade`  | Generate reverse-DAG wave upgrade plan (PoE leaves first, PoE switches/core last); passive by default (`check_for_updates: false`).                                |
 
 ---
 
@@ -182,13 +184,13 @@ For remote or shared NOC deployments, enable Stateless Streamable HTTP (`POST /m
 
 ```bash
 export MCP_HTTP_BEARER_TOKEN="$(openssl rand -hex 32)"   # Required, >= 32 characters
-export MCP_HTTP_ALLOWLIST_CIDRS="127.0.0.1/32,10.255.0.0/24"
-export MCP_HTTP_BIND_HOST="127.0.0.1"                   # Default loopback
-export MCP_HTTP_AUDIT_LOG="/var/log/mcp-mikrotik/audit.ndjson"
+export MCP_HTTP_ALLOWED_CIDRS="127.0.0.1/32,10.255.0.0/24"
+export MCP_HTTP_HOST="127.0.0.1"                         # Default loopback
+export MCP_HTTP_AUDIT_LOG_PATH="/var/log/mcp-mikrotik/audit.ndjson"
 npx -y @sinfallas/mcp-mikrotik-rest serve --transport http --port 3000
 ```
 
-HTTP mode enforces constant-time Bearer token validation (`crypto.timingSafeEqual`), IPv4/IPv6 CIDR allowlisting (ignoring `X-Forwarded-For` unless `MCP_HTTP_TRUST_PROXY=true`), per-IP rate limiting (60 reads/min, 15 mutations/min), 256 KiB request body caps, and NDJSON audit logging with `.1` log rotation.
+HTTP mode enforces constant-time Bearer token validation (`crypto.timingSafeEqual`), IPv4/IPv6 CIDR allowlisting (ignoring `X-Forwarded-For` unless `MCP_HTTP_TRUST_PROXY=true`), per-IP rate limiting (60 reads/min, 15 mutations/min), 1 MiB request body caps, and NDJSON audit logging with `.1` log rotation.
 
 ---
 

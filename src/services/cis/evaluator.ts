@@ -1,7 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
-import type { MikrotikRestClient } from '../../mikrotik/client.js';
+import type {
+  HardwareOptionalResult,
+  MikrotikRestClient,
+  PrintQueryOptions,
+  TimeoutTier,
+} from '../../mikrotik/client.js';
 import {
   CIS_BASE_CATALOG,
   CIS_CORP_CATALOG,
@@ -94,14 +99,53 @@ export function computeCisScore(findings: readonly CisDirectiveFinding[]): {
   };
 }
 
+function memoizeAuditRead<T>(
+  cache: Map<string, Promise<unknown>>,
+  key: string,
+  load: () => Promise<T>
+): Promise<T> {
+  const existing = cache.get(key);
+  if (existing !== undefined) {
+    return existing as Promise<T>;
+  }
+  const pending = load();
+  cache.set(key, pending);
+  return pending;
+}
+
+function createMemoizedAuditClient(client: MikrotikRestClient): MikrotikRestClient {
+  const cache = new Map<string, Promise<unknown>>();
+  return Object.assign(Object.create(client) as MikrotikRestClient, {
+    get: <T = unknown>(menuPath: string, timeoutTier?: TimeoutTier): Promise<T> =>
+      memoizeAuditRead(cache, `get:${menuPath}:${String(timeoutTier)}`, () =>
+        client.get<T>(menuPath, timeoutTier)
+      ),
+    getHardwareOptional: <T = unknown>(
+      menuPath: string,
+      timeoutTier?: TimeoutTier
+    ): Promise<HardwareOptionalResult<T>> =>
+      memoizeAuditRead(cache, `hw:${menuPath}:${String(timeoutTier)}`, () =>
+        client.getHardwareOptional<T>(menuPath, timeoutTier)
+      ),
+    print: <T = Record<string, unknown>>(
+      menuPath: string,
+      options?: PrintQueryOptions
+    ): Promise<T[]> =>
+      memoizeAuditRead(cache, `print:${menuPath}:${JSON.stringify(options)}`, () =>
+        client.print<T>(menuPath, options)
+      ),
+  });
+}
+
 export async function runCisAudit(
   client: MikrotikRestClient,
   profile: CisProfile = 'all'
 ): Promise<CisAuditReport> {
-  const resource = await client.get<Record<string, unknown>>('system/resource');
+  const auditClient = createMemoizedAuditClient(client);
+  const resource = await auditClient.get<Record<string, unknown>>('system/resource');
   const { version, atLeast724 } = isVersionAtLeast724(resource.version);
   const ctx: CisAuditContext = {
-    client,
+    client: auditClient,
     isChr: isChrHardware(resource),
     isAtLeast724: atLeast724,
     version,
