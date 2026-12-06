@@ -11,6 +11,12 @@ import {
 import { REDACTED_VALUE, redactErrorMessage, redactSecrets } from '../../security/redactor.js';
 import type { CisDirectiveFinding, CisDirectiveMeta, CisDirectiveStatus } from './types.js';
 
+const CIS_METADATA_ALLOWLIST: ReadonlySet<string> = new Set([
+  'minimum_password_length',
+  'password_authentication',
+  'allow_empty_password',
+]);
+
 const ROS_7_24: ParsedRouterOsVersion = {
   major: 7,
   minor: 24,
@@ -49,7 +55,7 @@ export function makeFinding(
     status,
     reason,
     remediation: meta.remediation,
-    evidence: redactSecrets(evidence.slice(0, 10)),
+    evidence: redactSecrets(evidence.slice(0, 10), { allowlistKeys: CIS_METADATA_ALLOWLIST }),
   };
 }
 

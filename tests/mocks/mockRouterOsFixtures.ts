@@ -91,7 +91,7 @@ export function createDefaultMockState(): MockRouterState {
       'ip/neighbor/discovery-settings': {
         'discover-interface-list': 'MGMT',
       },
-      'tool/bandwidth-test': { enabled: 'false' },
+      'tool/bandwidth-server': { enabled: 'false' },
       'tool/mac-server': { 'allowed-interface-list': 'MGMT' },
       'tool/mac-server/mac-winbox': { 'allowed-interface-list': 'MGMT' },
       'tool/mac-server/ping': { enabled: 'false' },

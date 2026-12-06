@@ -23,6 +23,7 @@ import {
   matchRouterVersionAgainstCves,
   parseNvdV2Response,
 } from '../../src/services/cveMatcher.js';
+import { parseMsValue } from '../../src/services/diagnostics/probes.js';
 import {
   FleetStatusCache,
   checkSfpOpticalDdm,
@@ -284,6 +285,18 @@ describe('Domain Services against MockRouterOsServer', () => {
 
       const d360 = await run360Diagnostics(edge, '1.1.1.1');
       expect(d360.resolved_egress_interface).toBe('sfp-sfpplus1');
+
+      // RouterOS v7 real compound/microsecond RTT parser (e.g. "1ms316us", "512us", "1s250ms")
+      expect(parseMsValue('1ms316us')).toBe(1.316);
+      expect(parseMsValue('512us')).toBe(0.512);
+      expect(parseMsValue('1s250ms')).toBe(1250);
+      expect(parseMsValue('500ns')).toBe(0.001);
+      expect(parseMsValue('12ms')).toBe(12);
+      expect(parseMsValue('4.5')).toBe(4.5);
+      expect(parseMsValue(3.2)).toBe(3.2);
+      expect(parseMsValue('timeout')).toBeNull();
+      expect(parseMsValue('')).toBeNull();
+      expect(parseMsValue('1msfoo')).toBeNull();
 
       // High CPU guard (>= 95%) blocks /tool/profile unless force_on_high_cpu === true
       mock.state.singletons['system/resource']!['cpu-load'] = '97';

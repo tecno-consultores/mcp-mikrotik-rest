@@ -34,6 +34,22 @@ export const READONLY_RUNTIME_ATTRS: ReadonlySet<string> = new Set([
   'actual-mtu',
   'last-link-up-time',
   'link-downs',
+  'creation-time',
+  'complete',
+  'active',
+  'inactive',
+  'actual-interface',
+  'last-seen',
+  'last-logged-in',
+  'expired',
+  'connection',
+  'local',
+  'remote',
+  'expires-after',
+  'tx-byte',
+  'rx-byte',
+  'tx-packet',
+  'rx-packet',
 ]);
 
 const COMMENT_UNSUPPORTED_TABLES: ReadonlySet<string> = new Set([
@@ -310,11 +326,22 @@ function assertWritableTargetNotDynamic(
   }
 }
 
+const LITERAL_TEXT_ATTRS: ReadonlySet<string> = new Set(['comment', 'name', 'list']);
+const CLI_BOOL_MAP = new Map<unknown, 'yes' | 'no'>([
+  [true, 'yes'],
+  ['true', 'yes'],
+  [false, 'no'],
+  ['false', 'no'],
+]);
+
 function formatCliAttrPair(key: string, value: unknown): string {
   if (!MENU_SEGMENT_RE.test(key)) {
     throw new SafeModeError('CLI_INJECTION_BLOCKED', `Invalid RouterOS attribute key '${key}'.`);
   }
-  return `${key}="${escapeRouterOsCliValue(value)}"`;
+  const boolLiteral = LITERAL_TEXT_ATTRS.has(key) ? undefined : CLI_BOOL_MAP.get(value);
+  return boolLiteral !== undefined
+    ? `${key}=${boolLiteral}`
+    : `${key}="${escapeRouterOsCliValue(value)}"`;
 }
 
 function buildUpdateRollbackCli(

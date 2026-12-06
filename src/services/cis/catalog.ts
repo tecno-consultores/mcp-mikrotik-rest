@@ -64,7 +64,7 @@ export const CIS_BASE_CATALOG: readonly CisDirectiveMeta[] = Object.freeze([
     id: 'CIS-1.10',
     category: 'base',
     title: 'Bandwidth test server disabled',
-    remediation: 'Disable /tool/bandwidth-test in production.',
+    remediation: 'Disable /tool/bandwidth-server (enabled=no) in production.',
   },
   {
     id: 'CIS-1.11',

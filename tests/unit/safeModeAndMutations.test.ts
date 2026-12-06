@@ -151,11 +151,14 @@ describe('Safe Mode 60s & Two-Phase Mutation Planner', () => {
       });
       expect(dnsApplied.status).toBe('APPLIED_AND_VERIFIED');
 
-      // DELETE non-dynamic entry strips runtime attrs
+      // DELETE non-dynamic entry strips runtime attrs (incl. creation-time) and formats CLI booleans as yes/no
       mock.state.tables['ip/firewall/address-list']!.push({
         '.id': '*99',
         list: 'TEMP',
         address: '203.0.113.77',
+        disabled: 'false',
+        comment: 'true',
+        'creation-time': '2026-12-06 23:24:12',
         dynamic: 'false',
         running: 'true',
       });
@@ -168,11 +171,33 @@ describe('Safe Mode 60s & Two-Phase Mutation Planner', () => {
       });
       expect(String(delPlan.rollback_script_preview)).toContain('/ip/firewall/address-list add');
       expect(String(delPlan.rollback_script_preview)).not.toContain('.id=');
+      expect(String(delPlan.rollback_script_preview)).not.toContain('creation-time=');
+      expect(String(delPlan.rollback_script_preview)).toContain('disabled=no');
+      expect(String(delPlan.rollback_script_preview)).not.toContain('disabled="false"');
+      expect(String(delPlan.rollback_script_preview)).toContain('comment="true"');
       const deleted = await planner.applyPlannedChange({
         proposal_id: String(delPlan.proposal_id),
         confirmation_code: String(delPlan.confirmation_code),
       });
       expect(deleted.status).toBe('APPLIED_AND_VERIFIED');
+
+      // PATCH boolean rollback converts REST "true" -> CLI yes
+      mock.state.tables['ip/firewall/address-list']!.push({
+        '.id': '*98',
+        list: 'TEMP',
+        address: '203.0.113.78',
+        disabled: 'true',
+        dynamic: 'false',
+      });
+      const boolPatchPlan = await planner.planNetworkChange({
+        router_id: 'edge-01',
+        ros_path: 'ip/firewall/address-list/*98',
+        http_method: 'PATCH',
+        payload: { disabled: 'false' },
+        justification: 'Enable temporary entry',
+      });
+      expect(String(boolPatchPlan.rollback_script_preview)).toContain('disabled=yes');
+      expect(String(boolPatchPlan.rollback_script_preview)).not.toContain('disabled="true"');
 
       // Reject dynamic [D] entry mutation/delete
       mock.state.tables['ip/firewall/address-list']!.push({

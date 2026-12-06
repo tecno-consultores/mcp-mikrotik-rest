@@ -29,12 +29,36 @@ export interface PingSummary {
   readonly rtt_max_ms: number | null;
 }
 
-function parseMsValue(raw: unknown): number | null {
+const RTT_UNIT_MS: Readonly<Record<string, number>> = {
+  s: 1000,
+  ms: 1,
+  us: 0.001,
+  ns: 0.000001,
+};
+const RTT_INT_TOKEN_RE = /(\d{1,9})(ms|us|ns|s)/gi;
+
+function accumulateRttToken(match: RegExpMatchArray): number {
+  const unit = (match[2] ?? '').toLowerCase();
+  return Number(match[1]) * (RTT_UNIT_MS[unit] ?? 0);
+}
+
+function parseCompoundRttMs(text: string): number | null {
+  let totalMs = 0;
+  let consumed = 0;
+  for (const match of text.matchAll(RTT_INT_TOKEN_RE)) {
+    totalMs += accumulateRttToken(match);
+    consumed += match[0].length;
+  }
+  return consumed === text.length && consumed > 0 ? Number(totalMs.toFixed(3)) : null;
+}
+
+export function parseMsValue(raw: unknown): number | null {
   if (typeof raw !== 'string') {
     return parseRouterOsNumber(raw);
   }
-  const cleaned = raw.trim().replace(/ms$/i, '');
-  return parseRouterOsNumber(cleaned);
+  const trimmed = raw.trim();
+  const plain = parseRouterOsNumber(trimmed.replace(/ms$/i, ''));
+  return plain !== null ? plain : parseCompoundRttMs(trimmed);
 }
 
 function summarizePingRows(rows: readonly Record<string, unknown>[]): PingSummary {
@@ -58,7 +82,7 @@ function summarizePingRows(rows: readonly Record<string, unknown>[]): PingSummar
     received,
     packet_loss_pct: lossPct,
     rtt_min_ms: Math.min(...rtts),
-    rtt_avg_ms: Number((sum / rtts.length).toFixed(2)),
+    rtt_avg_ms: Number((sum / rtts.length).toFixed(3)),
     rtt_max_ms: Math.max(...rtts),
   };
 }

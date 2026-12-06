@@ -74,7 +74,7 @@ async function evalCis104(
 ): Promise<CisDirectiveFinding> {
   const services = await ctx.client.print<Record<string, unknown>>('ip/service');
   const exposed = services.filter(
-    (s) => CLEARTEXT_SERVICES.has(readStr(s, 'name')) && !parseRouterOsBool(s.disabled)
+    (s) => CLEARTEXT_SERVICES.has(readStr(s, 'name')) && isNonDynamicActive(s)
   );
   if (exposed.length > 0) {
     return makeFinding(
@@ -98,7 +98,7 @@ async function evalCis105(
 ): Promise<CisDirectiveFinding> {
   const services = await ctx.client.print<Record<string, unknown>>('ip/service');
   const activeTls = services.filter(
-    (s) => TLS_SERVICES.has(readStr(s, 'name')) && !parseRouterOsBool(s.disabled)
+    (s) => TLS_SERVICES.has(readStr(s, 'name')) && isNonDynamicActive(s)
   );
   const bad = activeTls.filter(isTlsServiceMisconfigured);
   if (bad.length > 0) {
@@ -130,7 +130,7 @@ async function evalCis106(
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
   const services = await ctx.client.print<Record<string, unknown>>('ip/service');
-  const active = services.filter((s) => !parseRouterOsBool(s.disabled));
+  const active = services.filter(isNonDynamicActive);
   const unrestricted = active.filter((s) => !isServiceRestricted(s, ctx.isAtLeast724));
   if (unrestricted.length > 0) {
     return makeFinding(
@@ -202,7 +202,7 @@ async function evalCis110(
   ctx: CisAuditContext,
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
-  const bw = await ctx.client.get<Record<string, unknown>>('tool/bandwidth-test');
+  const bw = await ctx.client.get<Record<string, unknown>>('tool/bandwidth-server');
   const enabled = parseRouterOsBool(bw.enabled);
   return makeFinding(
     meta,

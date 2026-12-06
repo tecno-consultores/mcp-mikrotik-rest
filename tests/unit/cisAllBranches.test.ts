@@ -44,7 +44,7 @@ describe('CIS 36-Directive Comprehensive FAIL / NA / Edge Branch Coverage', () =
     mock.state.singletons['tool/mac-server/mac-winbox'] = { 'allowed-interface-list': '' };
     mock.state.singletons['tool/mac-server/ping'] = { enabled: 'true' };
     mock.state.singletons['ip/neighbor/discovery-settings'] = { 'discover-interface-list': 'all' };
-    mock.state.singletons['tool/bandwidth-test'] = { enabled: 'true' };
+    mock.state.singletons['tool/bandwidth-server'] = { enabled: 'true' };
     mock.state.singletons['ip/dns'] = { 'allow-remote-requests': 'true' };
     mock.state.singletons['ip/cloud'] = { 'ddns-enabled': 'true' };
     mock.state.singletons['system/ntp/client'] = { enabled: 'false', status: 'stopped' };
@@ -148,6 +148,48 @@ describe('CIS 36-Directive Comprehensive FAIL / NA / Edge Branch Coverage', () =
 
       // Empty applicable set -> score 100
       expect(computeCisScore([]).score).toBe(100);
+
+      // Dynamic ip/service entries (RouterOS 7.21+/7.25+ active www-ssl connections, ntp, discover)
+      // must be excluded in CIS-1.04/1.05/1.06, and non-secret policy metadata preserved in evidence
+      mock.state.singletons['system/resource']!.version = '7.25.2';
+      mock.state.tables['ip/service'] = [
+        {
+          '.id': '*6',
+          name: 'www-ssl',
+          disabled: 'false',
+          dynamic: 'false',
+          certificate: 'rosgrid-ssl',
+          'available-from': '10.250.3.0/24',
+        },
+        {
+          '.id': '*79',
+          name: 'www-ssl',
+          disabled: 'false',
+          dynamic: 'true',
+          connection: 'true',
+        },
+        { '.id': '*10', name: 'telnet', disabled: 'false', dynamic: 'true' },
+        { '.id': '*11', name: 'ntp', disabled: 'false', dynamic: 'true' },
+      ];
+      mock.state.singletons['user/settings'] = {
+        'minimum-password-length': '8',
+        'minimum-categories': '0',
+      };
+      mock.state.singletons['ip/ssh'] = {
+        'strong-crypto': 'false',
+        'forwarding-enabled': 'no',
+        'password-authentication': 'yes',
+      };
+      const dynBase = await runCisAudit(client, 'base');
+      expect(dynBase.findings.find((f) => f.id === 'CIS-1.04')?.status).toBe('PASS');
+      expect(dynBase.findings.find((f) => f.id === 'CIS-1.05')?.status).toBe('PASS');
+      expect(dynBase.findings.find((f) => f.id === 'CIS-1.06')?.status).toBe('PASS');
+      expect(dynBase.findings.find((f) => f.id === 'CIS-1.03')?.evidence[0]).toMatchObject({
+        'minimum-password-length': '8',
+      });
+      expect(dynBase.findings.find((f) => f.id === 'CIS-1.07')?.evidence[0]).toMatchObject({
+        'password-authentication': 'yes',
+      });
     } finally {
       await reg.closeAll();
     }
