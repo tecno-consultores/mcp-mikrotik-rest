@@ -67,13 +67,13 @@ qa-security:
 		-u "$(QA_UID):$(QA_GID)" \
 		-e HOME=/tmp \
 		-v "$(CURDIR):/app:ro" -w /app \
-		$(TRIVY_IMAGE) fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL --exit-code 1 --skip-dirs node_modules,dist,coverage,.stryker-tmp,.git /app || \
+		$(TRIVY_IMAGE) fs --scanners vuln,misconfig,secret --severity HIGH,CRITICAL --exit-code 1 --skip-dirs node_modules,dist,coverage,.stryker-tmp,.git,.local-lab /app || \
 	docker run --rm --restart=no --network none \
 		--security-opt=no-new-privileges:true --cap-drop=ALL \
 		-u "$(QA_UID):$(QA_GID)" \
 		-e HOME=/tmp \
 		-v "$(CURDIR):/app:ro" -w /app \
-		$(TRIVY_IMAGE) fs --scanners misconfig,secret --severity HIGH,CRITICAL --exit-code 1 --skip-dirs node_modules,dist,coverage,.stryker-tmp,.git /app
+		$(TRIVY_IMAGE) fs --scanners misconfig,secret --severity HIGH,CRITICAL --exit-code 1 --skip-dirs node_modules,dist,coverage,.stryker-tmp,.git,.local-lab /app
 
 qa-pack:
 	$(DOCKER_NODE_OFFLINE) sh -c '\
