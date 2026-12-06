@@ -4,7 +4,8 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { getDoctorIdeMcpTargets } from '../utils/ideConfigPaths.js';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { CONTINUE_REL, getDoctorIdeMcpTargets } from '../utils/ideConfigPaths.js';
 import { assertNoSymlinkSegments } from '../utils/pathGuard.js';
 import {
   formatCliErrorOutput,
@@ -15,7 +16,7 @@ import {
 } from './argHelpers.js';
 import { renderSubcommandHelpText } from './commandCatalog.js';
 import { GLOBAL_SKILL_TARGET_REL_DIRS, SKILL_FOLDER_NAME } from './installSkill.js';
-import { MCP_SERVER_KEY } from './mcpConfig.js';
+import { MCP_SERVER_KEY, stripCodexTomlSection } from './mcpConfig.js';
 
 type UninstallScope = 'global' | 'workspace' | 'all';
 
@@ -195,13 +196,87 @@ function cleanJsonConfigFile(
   if (!obj) {
     return null;
   }
-  const removed = ['mcpServers', 'context_servers', 'mcp'].some((k) =>
+  const removed = ['mcpServers', 'context_servers', 'mcp', 'servers'].some((k) =>
     stripKeyFromJsonObject(obj, k)
   );
   if (!removed) {
     return null;
   }
   return writeCleanedConfig(filePath, `${JSON.stringify(obj, null, 2)}\n`, homeDir, opts);
+}
+
+function cleanTomlConfigFile(
+  filePath: string,
+  homeDir: string,
+  opts: { dryRun: boolean; noBackup: boolean }
+): UninstallItem | null {
+  if (!fs.existsSync(filePath)) {
+    return null;
+  }
+  const stripped = stripCodexTomlSection(fs.readFileSync(filePath, 'utf8'));
+  return stripped.changed ? writeCleanedConfig(filePath, stripped.content, homeDir, opts) : null;
+}
+
+function removeDedicatedYamlFile(
+  filePath: string,
+  homeDir: string,
+  opts: { dryRun: boolean; noBackup: boolean }
+): UninstallItem | null {
+  if (!fs.existsSync(filePath)) {
+    return null;
+  }
+  assertNoSymlinkSegments(homeDir, filePath);
+  if (opts.dryRun) {
+    return { category: 'mcp-config', target: filePath, status: 'dry-run' };
+  }
+  fs.rmSync(filePath, { force: true });
+  return { category: 'mcp-config', target: filePath, status: 'removed' };
+}
+
+function readYamlRecordSafe(filePath: string): Record<string, unknown> | null {
+  if (!fs.existsSync(filePath)) {
+    return null;
+  }
+  try {
+    const parsed: unknown = parseYaml(fs.readFileSync(filePath, 'utf8'));
+    return isPlainRecord(parsed) ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function cleanYamlConfigFile(
+  filePath: string,
+  relPath: string,
+  homeDir: string,
+  opts: { dryRun: boolean; noBackup: boolean }
+): UninstallItem | null {
+  if (relPath === CONTINUE_REL) {
+    return removeDedicatedYamlFile(filePath, homeDir, opts);
+  }
+  const obj = readYamlRecordSafe(filePath);
+  if (!obj || !stripKeyFromJsonObject(obj, 'extensions')) {
+    return null;
+  }
+  return writeCleanedConfig(filePath, stringifyYaml(obj), homeDir, opts);
+}
+
+function cleanSingleIdeConfigFile(
+  relPath: string,
+  homeDir: string,
+  opts: { dryRun: boolean; noBackup: boolean }
+): UninstallItem | null {
+  const fullPath = path.join(homeDir, relPath);
+  if (relPath.endsWith('.json')) {
+    return cleanJsonConfigFile(fullPath, homeDir, opts);
+  }
+  if (relPath.endsWith('.toml')) {
+    return cleanTomlConfigFile(fullPath, homeDir, opts);
+  }
+  if (relPath.endsWith('.yaml') || relPath.endsWith('.yml')) {
+    return cleanYamlConfigFile(fullPath, relPath, homeDir, opts);
+  }
+  return null;
 }
 
 function writeCleanedConfig(
@@ -242,7 +317,7 @@ function cleanIdeConfigs(
     .flatMap((t) => t.relPaths);
   return relPaths
     .map((rel) =>
-      cleanJsonConfigFile(path.join(homeDir, rel), homeDir, {
+      cleanSingleIdeConfigFile(rel, homeDir, {
         dryRun: parsed.dryRun,
         noBackup: parsed.noBackup,
       })

@@ -356,6 +356,29 @@ describe('Domain Services against MockRouterOsServer', () => {
       expect(c101?.status).toBe('FAIL_CLOSED');
       expect(c101?.reason).toContain('INSUFFICIENT_POLICY');
       mock.forcedStatusByPath.clear();
+
+      // CIS-1.15 must FAIL on default unconfigured 0.0.0.0 remote syslog,
+      // and CIS-1.16 must FAIL when input chain only drops connection-state=invalid
+      const savedLogActions = mock.state.tables['system/logging/action'];
+      const savedFwFilter = mock.state.tables['ip/firewall/filter'];
+      mock.state.tables['system/logging/action'] = [
+        { '.id': '*1', name: 'remote', target: 'remote', remote: '0.0.0.0' },
+      ];
+      mock.state.tables['ip/firewall/filter'] = [
+        {
+          '.id': '*1',
+          chain: 'input',
+          action: 'drop',
+          'connection-state': 'invalid',
+          dynamic: 'false',
+          disabled: 'false',
+        },
+      ];
+      const strictBase = await runCisAudit(edge, 'base');
+      expect(strictBase.findings.find((f) => f.id === 'CIS-1.15')?.status).toBe('FAIL');
+      expect(strictBase.findings.find((f) => f.id === 'CIS-1.16')?.status).toBe('FAIL');
+      mock.state.tables['system/logging/action'] = savedLogActions!;
+      mock.state.tables['ip/firewall/filter'] = savedFwFilter!;
     } finally {
       await clients.closeAll();
     }
@@ -479,6 +502,36 @@ describe('Domain Services against MockRouterOsServer', () => {
         WriteGateDeniedError
       );
       expect(buildUnifiedDiff('a', 'b', 'same\n', 'same\n').has_drift).toBe(false);
+      // Real LCS unified diff aligns insertions without marking trailing unchanged lines as drift
+      const aligned = buildUnifiedDiff(
+        'base.rsc',
+        'curr.rsc',
+        ['line1', 'line2', 'line3', 'line4', 'line5'].join('\n'),
+        ['line1', 'inserted', 'line2', 'line3', 'line4', 'line5'].join('\n')
+      );
+      expect(aligned.has_drift).toBe(true);
+      expect(aligned.unified_diff).toContain('@@ -1,4 +1,5 @@');
+      expect(aligned.unified_diff).toContain('+inserted');
+      expect(aligned.unified_diff).not.toContain('-line2');
+      expect(aligned.unified_diff).not.toContain('-line5');
+
+      // LCS deletion + modification + unchanged middle lines + giant-diff linear fallback
+      const mixed = buildUnifiedDiff(
+        'old.rsc',
+        'new.rsc',
+        ['a', 'del-me', 'keep-mid', 'old-line', 'z'].join('\n'),
+        ['a', 'keep-mid', 'new-line', 'added-end', 'z'].join('\n')
+      );
+      expect(mixed.unified_diff).toContain('-del-me');
+      expect(mixed.unified_diff).toContain(' keep-mid');
+      expect(mixed.unified_diff).toContain('+added-end');
+
+      const bigA = Array.from({ length: 520 }, (_, i) => `old-${i}`).join('\n');
+      const bigB = Array.from({ length: 520 }, (_, i) => `new-${i}`).join('\n');
+      const bigDiff = buildUnifiedDiff('bigA', 'bigB', bigA, bigB);
+      expect(bigDiff.has_drift).toBe(true);
+      expect(bigDiff.unified_diff).toContain('-old-0');
+      expect(bigDiff.unified_diff).toContain('+new-0');
     } finally {
       await roClients.closeAll();
     }
@@ -497,6 +550,17 @@ describe('Domain Services against MockRouterOsServer', () => {
       expect(res.warnings).toContain('TRUNCATED_4KIB_WARNING');
       expect(String(res.snapshot)).not.toContain('RadiusExportLeak!2026');
       expect(mock.state.tables.file).toHaveLength(0);
+
+      // Fail-closed when exported .rsc file is absent (e.g. missing ftp policy)
+      mock.forcedStatusByPath.set('file/print', 200);
+      mock.forcedStatusByPath.delete('file/print');
+      const savedExportHandler = mock.state.tables.file;
+      mock.forcedStatusByPath.set('export', 200);
+      await expect(
+        diffRouterConfig(rwInv, rwClients.getClient('edge-01'), { source: 'export_file' })
+      ).rejects.toThrow(/not found on router/i);
+      mock.forcedStatusByPath.clear();
+      mock.state.tables.file = savedExportHandler!;
     } finally {
       mock.exportTruncate4k = false;
       await rwClients.closeAll();
@@ -539,5 +603,79 @@ describe('Domain Services against MockRouterOsServer', () => {
     );
     expect(topic.truncated).toBe(true);
     expect(topic.character_count).toBe(300);
+  });
+
+  it('orders a 3-tier PoE chain into 3 distinct reverse-DAG upgrade waves (ap -> dist -> core)', async () => {
+    const core = new MockRouterOsServer({ identity: 'core-sw' });
+    const dist = new MockRouterOsServer({ identity: 'dist-sw' });
+    const ap = new MockRouterOsServer({ identity: 'ap-01', chrMode: true });
+    core.state.tables['ip/neighbor'] = [
+      { '.id': '*1', interface: 'ether2', identity: 'dist-sw', address: '10.0.0.2' },
+    ];
+    core.state.tables['interface/ethernet/poe'] = [
+      {
+        '.id': '*1',
+        name: 'ether2',
+        'poe-out': 'auto-on',
+        'poe-out-status': 'powered-on',
+        'poe-out-power': '14.5',
+      },
+    ];
+    dist.state.tables['ip/neighbor'] = [
+      { '.id': '*1', interface: 'ether3', identity: 'ap-01', address: '10.0.0.3' },
+    ];
+    dist.state.tables['interface/ethernet/poe'] = [
+      {
+        '.id': '*1',
+        name: 'ether3',
+        'poe-out': 'auto-on',
+        'poe-out-status': 'powered-on',
+        'poe-out-power': '6.2',
+      },
+    ];
+    ap.state.tables['ip/neighbor'] = [];
+    await Promise.all([core.start(), dist.start(), ap.start()]);
+    const dir = makeTempDir('mcp-poe3-');
+    const invFile = path.join(dir, 'poe3.yaml');
+    fs.writeFileSync(
+      invFile,
+      [
+        'routers:',
+        `  - { router_id: core-sw, name: Core, host: "${core.origin}", username: "${core.username}", password_env: PW_C, role: CORE, tls_fingerprint_sha256: "${core.fingerprintSha256}" }`,
+        `  - { router_id: dist-sw, name: Dist, host: "${dist.origin}", username: "${dist.username}", password_env: PW_D, role: ACCESS, tls_fingerprint_sha256: "${dist.fingerprintSha256}" }`,
+        `  - { router_id: ap-01, name: AP, host: "${ap.origin}", username: "${ap.username}", password_env: PW_A, role: CAPSMAN, tls_fingerprint_sha256: "${ap.fingerprintSha256}" }`,
+      ].join('\n'),
+      { mode: 0o600 }
+    );
+    const env: NodeJS.ProcessEnv = {
+      MIKROTIK_INVENTORY_FILE: invFile,
+      PW_C: core.password,
+      PW_D: dist.password,
+      PW_A: ap.password,
+    };
+    const inv = loadFleetInventory(parseRuntimeEnv(env), env);
+    const clients = new MikrotikClientRegistry(inv);
+    try {
+      const plan = await planPoeAwareUpgrade(inv, clients, {
+        router_ids: ['core-sw', 'dist-sw', 'ap-01'],
+      });
+      const waves = plan.waves as { wave: number; role: string; router_ids: string[] }[];
+      expect(waves).toHaveLength(3);
+      expect(waves[0]?.router_ids).toEqual(['ap-01']);
+      expect(waves[1]?.router_ids).toEqual(['dist-sw']);
+      expect(waves[2]?.router_ids).toEqual(['core-sw']);
+
+      // Cyclic PoE report terminates safely without hanging
+      dist.state.tables['ip/neighbor'] = [
+        { '.id': '*1', interface: 'ether3', identity: 'core-sw', address: '10.0.0.1' },
+      ];
+      const cyclicPlan = await planPoeAwareUpgrade(inv, clients, {
+        router_ids: ['core-sw', 'dist-sw'],
+      });
+      expect((cyclicPlan.waves as unknown[]).length).toBeGreaterThanOrEqual(1);
+    } finally {
+      await clients.closeAll();
+      await Promise.all([core.close(), dist.close(), ap.close()]);
+    }
   });
 });

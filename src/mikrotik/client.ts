@@ -7,7 +7,7 @@ import * as net from 'node:net';
 import * as tls from 'node:tls';
 import { Pool, type buildConnector, type Dispatcher } from 'undici';
 import type { FleetInventory, RouterMetadata } from '../config/inventory.js';
-import { redactErrorMessage } from '../security/redactor.js';
+import { hasControlCharacters, redactErrorMessage } from '../security/redactor.js';
 import { ResponseTooLargeError } from '../security/ssrfGuard.js';
 import type { Logger } from '../utils/logger.js';
 
@@ -93,62 +93,96 @@ function resolveTlsServername(
   return net.isIP(candidate) === 0 ? candidate : undefined;
 }
 
+const POOL_MAX_CONNECTIONS = 8;
+const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
+const MAX_IDEMPOTENT_RETRIES = 2;
+const RETRY_BASE_DELAY_MS = 50;
+
+function buildPinnedTlsOptions(
+  opts: Parameters<buildConnector.connector>[0],
+  router: RouterMetadata,
+  caBuffer: Buffer | undefined
+): tls.ConnectionOptions {
+  const expectedPin = router.tls_fingerprint_sha256!;
+  const sni = resolveTlsServername(opts.servername, opts.hostname);
+  return {
+    host: opts.hostname,
+    port: Number(opts.port || 443),
+    minVersion: 'TLSv1.2',
+    timeout: TIMEOUT_CONNECT_MS,
+    ...(sni !== undefined ? { servername: sni } : {}),
+    ...(caBuffer !== undefined ? { ca: caBuffer } : {}),
+    // Strict TOFU leaf-pinning verified below without touching NODE_TLS_REJECT_UNAUTHORIZED
+    rejectUnauthorized: caBuffer !== undefined,
+    checkServerIdentity: (_host, cert) =>
+      verifyPinnedFingerprint(cert.fingerprint256, expectedPin)
+        ? undefined
+        : makePinMismatchError(router.router_id),
+  };
+}
+
 function createPinnedTlsConnector(
   router: RouterMetadata,
   caBuffer: Buffer | undefined
 ): buildConnector.connector {
   const expectedPin = router.tls_fingerprint_sha256!;
   return (opts, cb) => {
-    const sni = resolveTlsServername(opts.servername, opts.hostname);
-    const socket = tls.connect({
-      host: opts.hostname,
-      port: Number(opts.port || 443),
-      ...(sni !== undefined ? { servername: sni } : {}),
-      ...(caBuffer !== undefined ? { ca: caBuffer } : {}),
-      // Strict TOFU leaf-pinning verified below without touching NODE_TLS_REJECT_UNAUTHORIZED
-      rejectUnauthorized: caBuffer !== undefined,
-      checkServerIdentity: (_host, cert) =>
-        verifyPinnedFingerprint(cert.fingerprint256, expectedPin)
-          ? undefined
-          : makePinMismatchError(router.router_id),
-    });
+    let settled = false;
+    const finishErr = (err: Error): void => {
+      if (!settled) {
+        settled = true;
+        cb(err, null);
+      }
+    };
+    const finishOk = (sock: tls.TLSSocket): void => {
+      if (!settled) {
+        settled = true;
+        cb(null, sock);
+      }
+    };
+    const socket = tls.connect(buildPinnedTlsOptions(opts, router, caBuffer));
+    socket.once('error', finishErr);
     socket.once('secureConnect', () => {
       const peer = socket.getPeerCertificate();
       if (!verifyPinnedFingerprint(peer.fingerprint256, expectedPin)) {
         const pinErr = makePinMismatchError(router.router_id);
-        socket.destroy(pinErr);
-        cb(pinErr, null);
+        socket.destroy();
+        finishErr(pinErr);
         return;
       }
-      cb(null, socket);
-    });
-    socket.once('error', (err: Error) => {
-      cb(err, null);
+      socket.off('error', finishErr);
+      finishOk(socket);
     });
   };
 }
 
 function createRouterPool(router: RouterMetadata, logger?: Logger): Pool {
   const caBuffer = loadCaPem(router.ca_cert_path);
+  const basePoolOpts = {
+    connections: POOL_MAX_CONNECTIONS,
+    connectTimeout: TIMEOUT_CONNECT_MS,
+    keepAliveTimeout: 30_000,
+  };
   if (router.tls_fingerprint_sha256 !== undefined) {
     return new Pool(router.origin, {
-      connectTimeout: TIMEOUT_CONNECT_MS,
-      keepAliveTimeout: 30_000,
+      ...basePoolOpts,
       connect: createPinnedTlsConnector(router, caBuffer),
     });
   }
   if (router.allow_insecure_tls) {
     logger?.warn('Insecure TLS opt-in enabled for lab router', { router_id: router.router_id });
     return new Pool(router.origin, {
-      connectTimeout: TIMEOUT_CONNECT_MS,
-      keepAliveTimeout: 30_000,
-      connect: { rejectUnauthorized: false },
+      ...basePoolOpts,
+      connect: { minVersion: 'TLSv1.2', rejectUnauthorized: false },
     });
   }
   return new Pool(router.origin, {
-    connectTimeout: TIMEOUT_CONNECT_MS,
-    keepAliveTimeout: 30_000,
-    ...(caBuffer !== undefined ? { connect: { ca: caBuffer, rejectUnauthorized: true } } : {}),
+    ...basePoolOpts,
+    connect: {
+      minVersion: 'TLSv1.2',
+      rejectUnauthorized: true,
+      ...(caBuffer !== undefined ? { ca: caBuffer } : {}),
+    },
   });
 }
 
@@ -217,6 +251,22 @@ export interface PrintQueryOptions {
   readonly timeoutTier?: TimeoutTier;
 }
 
+function isIdempotentReadRequest(method: Dispatcher.HttpMethod, restPath: string): boolean {
+  return method === 'GET' || (method === 'POST' && restPath.endsWith('/print'));
+}
+
+function isRetryableRestError(err: unknown): boolean {
+  return (
+    err instanceof MikrotikRestError &&
+    err.status !== undefined &&
+    RETRYABLE_STATUSES.has(err.status)
+  );
+}
+
+function sleepMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
 export class MikrotikRestClient {
   readonly router: RouterMetadata;
   private readonly pool: Pool;
@@ -244,7 +294,7 @@ export class MikrotikRestClient {
     while (clean.startsWith('/')) {
       clean = clean.slice(1);
     }
-    if (clean.includes('\0') || clean.includes('..') || clean.includes('\\')) {
+    if (hasControlCharacters(clean) || clean.includes('..') || clean.includes('\\')) {
       throw new MikrotikRestError({
         code: 'INVALID_REST_PATH',
         message: 'REST path contains forbidden characters.',
@@ -279,6 +329,41 @@ export class MikrotikRestClient {
   }
 
   private async executePooledRequest(params: {
+    readonly method: Dispatcher.HttpMethod;
+    readonly path: string;
+    readonly headers: Record<string, string>;
+    readonly body?: string;
+    readonly timeoutMs: number;
+  }): Promise<unknown> {
+    const maxAttempts = isIdempotentReadRequest(params.method, params.path)
+      ? MAX_IDEMPOTENT_RETRIES + 1
+      : 1;
+    return this.executeWithRetry(params, maxAttempts);
+  }
+
+  private async executeWithRetry(
+    params: {
+      readonly method: Dispatcher.HttpMethod;
+      readonly path: string;
+      readonly headers: Record<string, string>;
+      readonly body?: string;
+      readonly timeoutMs: number;
+    },
+    maxAttempts: number,
+    attempt = 1
+  ): Promise<unknown> {
+    try {
+      return await this.sendOnce(params);
+    } catch (err) {
+      if (attempt >= maxAttempts || !isRetryableRestError(err)) {
+        throw err;
+      }
+      await sleepMs(RETRY_BASE_DELAY_MS * attempt);
+      return this.executeWithRetry(params, maxAttempts, attempt + 1);
+    }
+  }
+
+  private async sendOnce(params: {
     readonly method: Dispatcher.HttpMethod;
     readonly path: string;
     readonly headers: Record<string, string>;

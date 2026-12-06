@@ -12,6 +12,7 @@ import { NVD_CVE_API_URL, assertAllowedNvdUrl, safeExternalFetch } from '../secu
 
 export interface CveRangeSpec {
   readonly minInclusive?: string;
+  readonly minExclusive?: string;
   readonly maxExclusive?: string;
   readonly maxInclusive?: string;
 }
@@ -162,28 +163,54 @@ function assignIfDefined(
   }
 }
 
-function buildRangeSpec(
-  minInc: string | undefined,
-  maxExc: string | undefined,
-  maxInc: string | undefined
-): CveRangeSpec | null {
+function extractExactCpeVersion(criteria: string): string | undefined {
+  const parts = criteria.split(':');
+  const ver = parts[5];
+  if (!ver || ver === '*' || ver === '-') {
+    return undefined;
+  }
+  return ver;
+}
+
+function buildRangeSpec(bounds: {
+  readonly minInc: string | undefined;
+  readonly minExc: string | undefined;
+  readonly maxExc: string | undefined;
+  readonly maxInc: string | undefined;
+}): CveRangeSpec | null {
   const out: Record<string, string> = {};
-  assignIfDefined(out, 'minInclusive', minInc);
-  assignIfDefined(out, 'maxExclusive', maxExc);
-  assignIfDefined(out, 'maxInclusive', maxInc);
+  assignIfDefined(out, 'minInclusive', bounds.minInc);
+  assignIfDefined(out, 'minExclusive', bounds.minExc);
+  assignIfDefined(out, 'maxExclusive', bounds.maxExc);
+  assignIfDefined(out, 'maxInclusive', bounds.maxInc);
   return Object.keys(out).length > 0 ? out : null;
 }
 
+function extractRangeOrExactVersion(
+  match: Record<string, unknown>,
+  criteria: string
+): CveRangeSpec | null {
+  const ranged = buildRangeSpec({
+    minInc: optStr(match, 'versionStartIncluding'),
+    minExc: optStr(match, 'versionStartExcluding'),
+    maxExc: optStr(match, 'versionEndExcluding'),
+    maxInc: optStr(match, 'versionEndIncluding'),
+  });
+  if (ranged) {
+    return ranged;
+  }
+  const exact = extractExactCpeVersion(criteria);
+  return exact ? { minInclusive: exact, maxInclusive: exact } : null;
+}
+
 function extractCpeRangesFromMatch(match: Record<string, unknown>): CveRangeSpec | null {
-  const criteria = (optStr(match, 'criteria') ?? '').toLowerCase();
-  if (!criteria.includes('mikrotik:routeros')) {
+  if (match.vulnerable === false) {
     return null;
   }
-  return buildRangeSpec(
-    optStr(match, 'versionStartIncluding'),
-    optStr(match, 'versionEndExcluding'),
-    optStr(match, 'versionEndIncluding')
-  );
+  const criteria = (optStr(match, 'criteria') ?? '').toLowerCase();
+  return criteria.includes('mikrotik:routeros')
+    ? extractRangeOrExactVersion(match, criteria)
+    : null;
 }
 
 function pushMatchIfValid(rawMatch: unknown, ranges: CveRangeSpec[]): void {
@@ -256,15 +283,27 @@ export function parseNvdV2Response(rawJson: unknown): NormalizedCveRecord[] {
     .filter((rec): rec is NormalizedCveRecord => rec !== null);
 }
 
-function versionSatisfiesMin(
+function compareMinBound(
   ver: ParsedRouterOsVersion,
-  minStr: string | undefined
+  rawBound: string,
+  inclusive: boolean
 ): boolean | null {
-  if (!minStr) {
-    return true;
+  const minVer = parseRouterOsVersion(rawBound);
+  if (!minVer) {
+    return null;
   }
-  const minVer = parseRouterOsVersion(minStr);
-  return minVer ? compareRouterOsVersions(ver, minVer) >= 0 : null;
+  const cmp = compareRouterOsVersions(ver, minVer);
+  return inclusive ? cmp >= 0 : cmp > 0;
+}
+
+function versionSatisfiesMin(ver: ParsedRouterOsVersion, range: CveRangeSpec): boolean | null {
+  if (range.minInclusive) {
+    return compareMinBound(ver, range.minInclusive, true);
+  }
+  if (range.minExclusive) {
+    return compareMinBound(ver, range.minExclusive, false);
+  }
+  return true;
 }
 
 function compareMaxBound(
@@ -294,7 +333,7 @@ function evaluateRangeMatch(
   ver: ParsedRouterOsVersion,
   range: CveRangeSpec
 ): 'match' | 'no_match' | 'unanalyzable' {
-  const minOk = versionSatisfiesMin(ver, range.minInclusive);
+  const minOk = versionSatisfiesMin(ver, range);
   const maxOk = versionSatisfiesMax(ver, range);
   if (minOk === null || maxOk === null) {
     return 'unanalyzable';

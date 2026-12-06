@@ -4,6 +4,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import {
   CODEX_REL,
   CONTINUE_REL,
@@ -337,9 +338,63 @@ function mergeJsonConfigContent(
   return `${JSON.stringify({ ...existing, [rootKey]: group }, null, 2)}\n`;
 }
 
-function mergeAppendTextBlock(targetPath: string, marker: string, block: string): string {
+function isOurCodexSectionHeader(trimmedLine: string): boolean {
+  return (
+    trimmedLine === `[mcp_servers.${MCP_SERVER_KEY}]` ||
+    trimmedLine.startsWith(`[mcp_servers.${MCP_SERVER_KEY}.`)
+  );
+}
+
+function consumeCodexTomlLine(
+  line: string,
+  state: { skipping: boolean; changed: boolean; kept: string[] }
+): void {
+  const trimmed = line.trim();
+  if (trimmed.startsWith('[')) {
+    state.skipping = isOurCodexSectionHeader(trimmed);
+    state.changed = state.changed || state.skipping;
+  }
+  if (!state.skipping) {
+    state.kept.push(line);
+  }
+}
+
+export function stripCodexTomlSection(raw: string): {
+  readonly changed: boolean;
+  readonly content: string;
+} {
+  const state = { skipping: false, changed: false, kept: [] as string[] };
+  for (const line of raw.split(/\r?\n/)) {
+    consumeCodexTomlLine(line, state);
+  }
+  const body = state.kept.join('\n').trim();
+  return { changed: state.changed, content: body.length > 0 ? `${body}\n` : '' };
+}
+
+function mergeCodexTomlContent(targetPath: string, npxArgs: readonly string[]): string {
   const existing = fs.existsSync(targetPath) ? fs.readFileSync(targetPath, 'utf8') : '';
-  return existing.includes(marker) ? existing : `${existing.trimEnd()}\n\n${block}\n`;
+  const stripped = stripCodexTomlSection(existing).content.trimEnd();
+  const block = buildCodexTomlSnippet(npxArgs);
+  return stripped.length > 0 ? `${stripped}\n\n${block}\n` : `${block}\n`;
+}
+
+function mergeGooseYamlContent(targetPath: string, npxArgs: readonly string[]): string {
+  const existingRaw = fs.existsSync(targetPath) ? fs.readFileSync(targetPath, 'utf8') : '';
+  const doc = existingRaw.trim().length > 0 ? asPlainObject(parseYaml(existingRaw)) : {};
+  const extensions = asPlainObject(doc.extensions);
+  extensions[MCP_SERVER_KEY] = {
+    name: 'MikroTik REST MCP',
+    type: 'stdio',
+    cmd: 'npx',
+    args: [...npxArgs],
+    envs: {
+      MIKROTIK_HOST: 'https://192.168.88.1',
+      MIKROTIK_USERNAME: 'mcp-ro',
+      MIKROTIK_PASSWORD: PASS_ENV_PLACEHOLDER,
+    },
+    enabled: true,
+  };
+  return stringifyYaml({ ...doc, extensions });
 }
 
 function buildInstallContent(
@@ -348,17 +403,13 @@ function buildInstallContent(
   npxArgs: readonly string[]
 ): string {
   if (client === 'codex') {
-    return mergeAppendTextBlock(
-      targetPath,
-      `[mcp_servers.${MCP_SERVER_KEY}]`,
-      buildCodexTomlSnippet(npxArgs)
-    );
+    return mergeCodexTomlContent(targetPath, npxArgs);
   }
   if (client === 'continue') {
     return buildContinueYamlSnippet(npxArgs);
   }
   if (client === 'goose') {
-    return mergeAppendTextBlock(targetPath, `${MCP_SERVER_KEY}:`, buildGooseYamlSnippet(npxArgs));
+    return mergeGooseYamlContent(targetPath, npxArgs);
   }
   return mergeJsonConfigContent(client, readExistingJsonObject(targetPath), npxArgs);
 }

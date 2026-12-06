@@ -5,7 +5,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { readEmbeddedSkillMarkdown } from '../mcp/resources.js';
-import { assertNoSymlinkSegments } from '../utils/pathGuard.js';
+import { assertNoSymlinkSegments, isPathInsideRoot } from '../utils/pathGuard.js';
 import { PACKAGE_VERSION } from '../utils/version.js';
 import {
   formatCliErrorOutput,
@@ -165,7 +165,7 @@ function executeInstallSkill(
   const skillContent = readEmbeddedSkillMarkdown();
   const dests = resolveInstallDestinations(parsed.target, homeDir, cwd);
   const items = dests.map((dest) => {
-    const boundary = dest.rootDir.startsWith(homeDir) ? homeDir : path.dirname(dest.rootDir);
+    const boundary = isPathInsideRoot(homeDir, dest.rootDir) ? homeDir : path.dirname(dest.rootDir);
     return installSkillToDestination(dest, skillContent, parsed.dryRun, boundary);
   });
   return { exitCode: 0, output: formatInstallOutput(items, parsed.dryRun, parsed.json) };

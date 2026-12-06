@@ -3,6 +3,7 @@
 
 import type { MikrotikRestClient } from '../../mikrotik/client.js';
 import { parseRouterOsBool, parseRouterOsNumber } from '../../mikrotik/normalizers.js';
+import { redactSecrets } from '../../security/redactor.js';
 import { getRouterHealth } from './health.js';
 import { inspectInterfacesAndL1 } from './l1.js';
 import { getRouterLogs } from './logs.js';
@@ -41,21 +42,32 @@ function summarizeConntrack(tracking: Record<string, unknown>): Record<string, u
   return { total_entries: total, max_entries: max, utilization_pct: pct };
 }
 
+async function safePrintTable(
+  client: MikrotikRestClient,
+  menu: string
+): Promise<Record<string, unknown>[]> {
+  try {
+    return await client.print<Record<string, unknown>>(menu);
+  } catch {
+    return [];
+  }
+}
+
 export async function getRouterTriageSnapshot(
   client: MikrotikRestClient
 ): Promise<Record<string, unknown>> {
   const [health, l1, bgp, ospf, bfd, tracking, simpleQ, treeQ, criticalLogs] = await Promise.all([
     getRouterHealth(client),
     inspectInterfacesAndL1(client, { include_traffic_sample: false, only_anomalies: true }),
-    client.print<Record<string, unknown>>('routing/bgp/session'),
-    client.print<Record<string, unknown>>('routing/ospf/neighbor'),
-    client.print<Record<string, unknown>>('routing/bfd/session'),
-    client.get<Record<string, unknown>>('ip/firewall/connection/tracking'),
-    client.print<Record<string, unknown>>('queue/simple'),
-    client.print<Record<string, unknown>>('queue/tree'),
+    safePrintTable(client, 'routing/bgp/session'),
+    safePrintTable(client, 'routing/ospf/neighbor'),
+    safePrintTable(client, 'routing/bfd/session'),
+    client.get<Record<string, unknown>>('ip/firewall/connection/tracking').catch(() => ({})),
+    safePrintTable(client, 'queue/simple'),
+    safePrintTable(client, 'queue/tree'),
     getRouterLogs(client, { limit: 15, severity_min: 'error' }),
   ]);
-  const queuesWithDrops = [...simpleQ, ...treeQ].filter(hasQueueDrops).slice(0, 20);
+  const queuesWithDrops = redactSecrets([...simpleQ, ...treeQ].filter(hasQueueDrops).slice(0, 20));
   return {
     router_id: client.router.router_id,
     captured_at: new Date().toISOString(),

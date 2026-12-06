@@ -1,0 +1,17 @@
+.git
+.github
+.agents
+.stryker-tmp
+node_modules
+dist
+coverage
+reports
+graphify-out
+tests
+docs
+scripts
+implementacion.md
+*.tgz
+*.log
+.env
+.env.*

@@ -180,16 +180,76 @@ type UpgradeWave = {
   readonly router_ids: readonly string[];
 };
 
+function buildIdentityLookup(probes: readonly RouterUpgradeProbe[]): Map<string, string> {
+  const lookup = new Map<string, string>();
+  for (const probe of probes) {
+    lookup.set(probe.router_id.toLowerCase(), probe.router_id);
+    if (probe.identity.length > 0) {
+      lookup.set(probe.identity.toLowerCase(), probe.router_id);
+    }
+  }
+  return lookup;
+}
+
+function resolveInPlanDeps(
+  probe: RouterUpgradeProbe,
+  lookup: ReadonlyMap<string, string>
+): string[] {
+  const deps = new Set<string>();
+  for (const depName of probe.poe_dependents) {
+    const matched = lookup.get(depName.toLowerCase());
+    if (matched && matched !== probe.router_id) {
+      deps.add(matched);
+    }
+  }
+  return [...deps];
+}
+
+function pickNextWaveBatch(
+  remaining: readonly RouterUpgradeProbe[],
+  depsByRouter: ReadonlyMap<string, readonly string[]>,
+  scheduled: ReadonlySet<string>
+): RouterUpgradeProbe[] {
+  const ready = remaining.filter((p) =>
+    (depsByRouter.get(p.router_id) ?? []).every((dep) => scheduled.has(dep))
+  );
+  return ready.length > 0 ? ready : [...remaining];
+}
+
+function peelParentWaves(
+  initialRemaining: readonly RouterUpgradeProbe[],
+  depsByRouter: ReadonlyMap<string, readonly string[]>,
+  scheduled: Set<string>,
+  waves: UpgradeWave[]
+): void {
+  let remaining = [...initialRemaining];
+  while (remaining.length > 0) {
+    const batch = pickNextWaveBatch(remaining, depsByRouter, scheduled);
+    const batchIds = batch.map((p) => p.router_id);
+    waves.push({ wave: waves.length + 1, role: 'poe_parents_and_core', router_ids: batchIds });
+    for (const id of batchIds) {
+      scheduled.add(id);
+    }
+    remaining = remaining.filter((p) => !scheduled.has(p.router_id));
+  }
+}
+
 function computeReverseDagWaves(probes: readonly RouterUpgradeProbe[]): UpgradeWave[] {
-  const leafIds = probes.filter((p) => p.poe_dependents.length === 0).map((p) => p.router_id);
-  const parentIds = probes.filter((p) => p.poe_dependents.length > 0).map((p) => p.router_id);
+  const lookup = buildIdentityLookup(probes);
+  const depsByRouter = new Map<string, readonly string[]>(
+    probes.map((p) => [p.router_id, resolveInPlanDeps(p, lookup)])
+  );
   const waves: UpgradeWave[] = [];
+  const scheduled = new Set<string>();
+  const leafIds = probes.filter((p) => p.poe_dependents.length === 0).map((p) => p.router_id);
   if (leafIds.length > 0) {
     waves.push({ wave: 1, role: 'poe_leaves', router_ids: leafIds });
+    for (const id of leafIds) {
+      scheduled.add(id);
+    }
   }
-  if (parentIds.length > 0) {
-    waves.push({ wave: waves.length + 1, role: 'poe_parents_and_core', router_ids: parentIds });
-  }
+  const parents = probes.filter((p) => !scheduled.has(p.router_id));
+  peelParentWaves(parents, depsByRouter, scheduled, waves);
   return waves;
 }
 

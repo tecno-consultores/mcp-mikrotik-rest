@@ -184,6 +184,33 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
         arguments: { router_id: 'edge-01', ros_path: 'user' },
       });
       expect(errRes.isError).toBe(true);
+
+      // Bare POST /rest/<menu> without command verb returns JSON-RPC -32602 (Invalid params)
+      await expect(
+        client.callTool({
+          name: 'mikrotik_plan_network_change',
+          arguments: {
+            router_id: 'edge-01',
+            ros_path: 'ip/address',
+            http_method: 'POST',
+            payload: { address: '10.0.0.9/32' },
+            justification: 'bare post check',
+          },
+        })
+      ).rejects.toThrow(/Bare POST/);
+
+      // Non-INVALID_POST_COMMAND SafeModeError returns isError=true payload
+      const blockedPlan = await client.callTool({
+        name: 'mikrotik_plan_network_change',
+        arguments: {
+          router_id: 'edge-01',
+          ros_path: 'user',
+          http_method: 'PUT',
+          payload: { name: 'evil' },
+          justification: 'should be blocked',
+        },
+      });
+      expect(blockedPlan.isError).toBe(true);
     } finally {
       await client.close();
       await server.close();
@@ -321,9 +348,69 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
       const auditContent = fs.readFileSync(auditFile, 'utf8');
       expect(auditContent).toContain('127.0.0.1');
       expect(auditContent).not.toContain(token);
+
+      // JSON-RPC batch array of 16 mutation calls MUST trigger 429 (no batch rate-limit bypass)
+      const exportDiffCall = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 99,
+          method: 'tools/call',
+          params: {
+            name: 'mikrotik_diff_config',
+            arguments: { router_id: 'edge-01', source: 'export_file' },
+          },
+        }),
+      });
+      expect(exportDiffCall.status).toBe(200);
+      const mutationBatch = Array.from({ length: 16 }, (_, idx) => ({
+        jsonrpc: '2.0',
+        id: idx + 100,
+        method: 'tools/call',
+        params: {
+          name: 'mikrotik_apply_planned_change',
+          arguments: { proposal_id: 'p', confirmation_code: 'c' },
+        },
+      }));
+      const batchRes = await fetch(`${baseUrl}/mcp`, {
+        method: 'POST',
+        headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify(mutationBatch),
+      });
+      expect(batchRes.status).toBe(429);
     } finally {
       await started.close();
       await bundle.close();
     }
+  });
+
+  it('executes CLI cleanly when invoked through an npm/npx bin symlink (mcp-mikrotik-rest -> dist/cli.js)', async () => {
+    const distCli = path.resolve(process.cwd(), 'dist', 'cli.js');
+    const dir = makeTempDir('mcp-symlink-bin-');
+    const binLink = path.join(dir, 'mcp-mikrotik-rest');
+    fs.symlinkSync(distCli, binLink);
+
+    const output = await new Promise<{ code: number | null; stdout: string }>((resolve, reject) => {
+      const child = spawn(process.execPath, [binLink, '--version'], {
+        stdio: ['ignore', 'pipe', 'pipe'],
+      });
+      let out = '';
+      child.stdout.on('data', (chunk: Buffer) => {
+        out += chunk.toString('utf8');
+      });
+      child.on('error', reject);
+      child.on('close', (code) => resolve({ code, stdout: out.trim() }));
+    });
+    expect(output.code).toBe(0);
+    expect(output.stdout).toMatch(/^\d+\.\d+\.\d+/);
   });
 });

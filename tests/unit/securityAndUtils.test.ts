@@ -296,6 +296,8 @@ describe('utils (logger, version, pathGuard, ideConfigPaths)', () => {
     fs.writeFileSync(outsideFile, 'secret');
     const sym = path.join(root, 'evil-link.rsc');
     fs.symlinkSync(outsideFile, sym);
+    const danglingSym = path.join(root, 'dangling-link.json');
+    fs.symlinkSync(path.join(outside, 'nonexistent-victim.json'), danglingSym);
 
     expect(isPathInsideRoot(root, file)).toBe(true);
     expect(isPathInsideRoot(root, outsideFile)).toBe(false);
@@ -303,6 +305,7 @@ describe('utils (logger, version, pathGuard, ideConfigPaths)', () => {
     expect(() => resolveContainedRealPath(root, '../escape.rsc')).toThrow(PathGuardError);
     expect(() => resolveContainedRealPath(root, 'evil-link.rsc')).toThrow(PathGuardError);
     expect(() => assertNoSymlinkSegments(root, sym)).toThrow(PathGuardError);
+    expect(() => assertNoSymlinkSegments(root, danglingSym)).toThrow(PathGuardError);
     expect(() => assertNoSymlinkSegments(root, outsideFile)).toThrow(PathGuardError);
     expect(() => assertNoNullByte('bad\x00path')).toThrow(PathGuardError);
     assertNoSymlinkSegments(root, root);

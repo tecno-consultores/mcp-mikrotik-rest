@@ -74,11 +74,14 @@ export interface DoctorReport {
   readonly npmjs_latest: string;
 }
 
-function parseDoctorArgs(args: readonly string[]): {
+function parseDoctorArgs(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv
+): {
   readonly offline: boolean;
   readonly json: boolean;
 } {
-  let offline = process.env.MIKROTIK_OFFLINE === '1';
+  let offline = env.MIKROTIK_OFFLINE === '1';
   let json = false;
   for (const arg of args) {
     if (arg === '--offline') {
@@ -217,14 +220,24 @@ async function checkDocsReachability(
 
 async function fetchNpmjsLatestVersion(fetchFn?: typeof fetch): Promise<string> {
   const impl = fetchFn ?? fetch;
-  const res = await impl(`https://registry.npmjs.org/${encodeURIComponent(PACKAGE_NAME)}/latest`, {
-    redirect: 'error',
-  });
-  if (res.status !== 200) {
-    return 'unavailable';
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), 5_000);
+  try {
+    const res = await impl(
+      `https://registry.npmjs.org/${encodeURIComponent(PACKAGE_NAME)}/latest`,
+      {
+        redirect: 'error',
+        signal: controller.signal,
+      }
+    );
+    if (res.status !== 200) {
+      return 'unavailable';
+    }
+    const json = (await res.json()) as { version?: unknown };
+    return typeof json.version === 'string' ? json.version : 'unavailable';
+  } finally {
+    clearTimeout(timer);
   }
-  const json = (await res.json()) as { version?: unknown };
-  return typeof json.version === 'string' ? json.version : 'unavailable';
 }
 
 async function checkNpmjsLatest(offline: boolean, fetchFn?: typeof fetch): Promise<string> {
@@ -333,9 +346,10 @@ async function executeDoctor(
     readonly fetchFn?: typeof fetch;
   }
 ): Promise<CliCommandOutput> {
-  const parsed = parseDoctorArgs(args);
+  const env = deps.env ?? process.env;
+  const parsed = parseDoctorArgs(args, env);
   const report = await buildDoctorReport(parsed.offline, {
-    env: deps.env ?? process.env,
+    env,
     homeDir: deps.homeDir ?? os.homedir(),
     platform: deps.platform ?? process.platform,
     ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),

@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import { hasControlCharacters, redactErrorMessage } from '../security/redactor.js';
-import { CANONICAL_SINGLETON_MENUS, type MikrotikRestClient } from './client.js';
+import { CANONICAL_SINGLETON_MENUS, MikrotikRestError, type MikrotikRestClient } from './client.js';
 import { addSecondsToRouterOsClock, parseRouterOsBool, parseRouterOsClock } from './normalizers.js';
 
 export type MutationHttpMethod = 'POST' | 'PATCH' | 'PUT' | 'DELETE';
@@ -62,6 +62,12 @@ export class SafeModeError extends Error {
 }
 
 export function escapeRouterOsCliValue(raw: unknown): string {
+  if (typeof raw === 'object' && raw !== null) {
+    throw new SafeModeError(
+      'CLI_INJECTION_BLOCKED',
+      'Mutation CLI values must be primitive scalars.'
+    );
+  }
   const str = typeof raw === 'string' ? raw : String(raw);
   if (hasControlCharacters(str)) {
     throw new SafeModeError(
@@ -216,6 +222,32 @@ function splitTrailingItemId(segments: readonly string[]): {
   return { menuSegments: segments };
 }
 
+function assertIdsConsistent(pathId: string | undefined, payloadId: string | undefined): void {
+  if (pathId && payloadId && pathId !== payloadId) {
+    throw new SafeModeError(
+      'CONFLICTING_ITEM_ID',
+      `Conflicting RouterOS .id: ros_path specifies '${pathId}' while payload[".id"] specifies '${payloadId}'.`
+    );
+  }
+}
+
+function resolveEffectiveItemId(
+  menu: string,
+  effectiveOp: 'update' | 'delete',
+  pathId: string | undefined,
+  payloadId: string | undefined
+): string {
+  assertIdsConsistent(pathId, payloadId);
+  const itemId = pathId ?? payloadId;
+  if (!itemId) {
+    throw new SafeModeError(
+      'MISSING_ITEM_ID',
+      `${effectiveOp.toUpperCase()} on '${menu}' requires a RouterOS .id (*hex) at end of ros_path or in payload[".id"].`
+    );
+  }
+  return itemId;
+}
+
 function resolveItemTargetedOp(
   segments: readonly string[],
   effectiveOp: 'update' | 'delete',
@@ -223,13 +255,8 @@ function resolveItemTargetedOp(
 ): ParsedMutationTarget {
   const { menuSegments, pathId } = splitTrailingItemId(segments);
   const menu = assertValidMenuSegments(menuSegments);
-  const itemId = pathId ?? extractOptionalPayloadId(payload);
-  if (!itemId) {
-    throw new SafeModeError(
-      'MISSING_ITEM_ID',
-      `${effectiveOp.toUpperCase()} on '${menu}' requires a RouterOS .id (*hex) at end of ros_path or in payload[".id"].`
-    );
-  }
+  const payloadId = extractOptionalPayloadId(payload);
+  const itemId = resolveEffectiveItemId(menu, effectiveOp, pathId, payloadId);
   return {
     menuPath: menu,
     effectiveOp,
@@ -325,11 +352,13 @@ function buildCreateRollbackCli(
     );
   }
   const marker = `[mcp-sm:${shortId}]`;
+  const regexToken = `mcp-sm:${shortId}`;
   const existingComment = typeof payload.comment === 'string' ? payload.comment.trim() : '';
   const mergedComment = existingComment ? `${existingComment} ${marker}` : marker;
   escapeRouterOsCliValue(mergedComment);
   const enrichedPayload = { ...payload, comment: mergedComment };
-  const rollbackScript = `/${target.menuPath} remove [find comment~"${escapeRouterOsCliValue(marker)}"]`;
+  // Use regex-safe token without brackets so RouterOS POSIX ERE never parses [...] as a character class
+  const rollbackScript = `/${target.menuPath} remove [find comment~"${escapeRouterOsCliValue(regexToken)}"]`;
   return { rollbackScript, enrichedPayload };
 }
 
@@ -359,6 +388,18 @@ export interface BuiltRollbackPlan {
   readonly rollbackScript: string;
 }
 
+function buildEffectiveMutationPayload(
+  httpMethod: MutationHttpMethod,
+  payload: Record<string, unknown>
+): Record<string, unknown> {
+  if (httpMethod !== 'PATCH' || !Object.hasOwn(payload, '.id')) {
+    return payload;
+  }
+  const copy = { ...payload };
+  delete copy['.id'];
+  return copy;
+}
+
 export async function prepareRollbackPlan(
   client: MikrotikRestClient,
   input: {
@@ -384,7 +425,8 @@ export async function prepareRollbackPlan(
     target.effectiveOp === 'update'
       ? buildUpdateRollbackCli(target, before, input.payload)
       : buildDeleteRollbackCli(target, before);
-  return { target, beforeState: before, effectivePayload: input.payload, rollbackScript };
+  const effectivePayload = buildEffectiveMutationPayload(input.httpMethod, input.payload);
+  return { target, beforeState: before, effectivePayload, rollbackScript };
 }
 
 function readClockField(raw: Record<string, unknown>, key: string): string {
@@ -447,6 +489,69 @@ export interface SafeModeExecutionResult {
   readonly mutation_result: unknown;
 }
 
+interface ArmedSchedulerRef {
+  readonly schedulerName: string;
+  readonly schedulerId: string;
+  readonly safemodeSeconds: number;
+}
+
+function isDefinitiveClientRejection(err: unknown): boolean {
+  return (
+    err instanceof MikrotikRestError &&
+    err.status !== undefined &&
+    err.status >= 400 &&
+    err.status < 500
+  );
+}
+
+function makeRollbackTriggeredError(
+  prefix: string,
+  err: unknown,
+  ref: ArmedSchedulerRef
+): SafeModeError {
+  return new SafeModeError(
+    'SAFE_MODE_ROLLBACK_TRIGGERED',
+    `${prefix} (${redactErrorMessage(err)}). Rollback scheduler '${ref.schedulerName}' preserved and will revert automatically within ~${ref.safemodeSeconds}s.`,
+    {
+      scheduler_name: ref.schedulerName,
+      scheduler_id: ref.schedulerId,
+      rollback_seconds: ref.safemodeSeconds,
+    }
+  );
+}
+
+async function disarmSchedulerBestEffort(
+  client: MikrotikRestClient,
+  schedulerId: string
+): Promise<void> {
+  try {
+    await client.delete(`system/scheduler/${schedulerId}`);
+  } catch {
+    // Best-effort cleanup after definitive 4xx rejection
+  }
+}
+
+async function applyArmedMutation(
+  client: MikrotikRestClient,
+  httpMethod: MutationHttpMethod,
+  plan: BuiltRollbackPlan,
+  ref: ArmedSchedulerRef
+): Promise<unknown> {
+  try {
+    return await applyRestMutation(client, httpMethod, plan);
+  } catch (err) {
+    if (isDefinitiveClientRejection(err)) {
+      await disarmSchedulerBestEffort(client, ref.schedulerId);
+      throw err;
+    }
+    throw makeRollbackTriggeredError(
+      'Mutation apply interrupted by network/server failure',
+      err,
+      ref
+    );
+  }
+}
+
 export async function executeSafeModeMutation(
   client: MikrotikRestClient,
   options: {
@@ -463,38 +568,25 @@ export async function executeSafeModeMutation(
     options.plan.rollbackScript,
     options.safemodeSeconds
   );
-  const mutationResult = await applyRestMutation(client, options.httpMethod, options.plan);
-  return verifyAndDisarmSafeMode(client, {
+  const ref: ArmedSchedulerRef = {
     schedulerName,
     schedulerId: armed.schedulerId,
     safemodeSeconds: options.safemodeSeconds,
-    mutationResult,
-  });
+  };
+  const mutationResult = await applyArmedMutation(client, options.httpMethod, options.plan, ref);
+  return verifyAndDisarmSafeMode(client, { ...ref, mutationResult });
 }
 
 async function verifyAndDisarmSafeMode(
   client: MikrotikRestClient,
-  ctx: {
-    readonly schedulerName: string;
-    readonly schedulerId: string;
-    readonly safemodeSeconds: number;
-    readonly mutationResult: unknown;
-  }
+  ctx: ArmedSchedulerRef & { readonly mutationResult: unknown }
 ): Promise<SafeModeExecutionResult> {
   let identity: Record<string, unknown>;
   try {
     identity = await client.get<Record<string, unknown>>('system/identity');
   } catch (err) {
     // Preserve rollback scheduler untouched so RouterOS reverts automatically
-    throw new SafeModeError(
-      'SAFE_MODE_ROLLBACK_TRIGGERED',
-      `Post-change connectivity check failed (${redactErrorMessage(err)}). Rollback scheduler '${ctx.schedulerName}' preserved and will revert automatically within ~${ctx.safemodeSeconds}s.`,
-      {
-        scheduler_name: ctx.schedulerName,
-        scheduler_id: ctx.schedulerId,
-        rollback_seconds: ctx.safemodeSeconds,
-      }
-    );
+    throw makeRollbackTriggeredError('Post-change connectivity check failed', err, ctx);
   }
   await client.delete(`system/scheduler/${ctx.schedulerId}`);
   return {

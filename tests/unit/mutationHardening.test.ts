@@ -31,6 +31,7 @@ import {
 import {
   SafeModeError,
   escapeRouterOsCliValue,
+  executeSafeModeMutation,
   prepareRollbackPlan,
   validateMutationTarget,
 } from '../../src/mikrotik/safeMode.js';
@@ -179,6 +180,12 @@ describe('Mutation Hardening: env.ts', () => {
       code: 'CONFIG_VALIDATION_ERROR',
       msgContains: 'Conflicting ports: host URL specifies 8443 while port setting specifies 443.',
     });
+    expectErrorDetails(() => parseRouterHostPort('https://10.0.0.1:443', 8443), {
+      name: 'ConfigValidationError',
+      code: 'CONFIG_VALIDATION_ERROR',
+      msgContains: 'Conflicting ports: host URL specifies 443 while port setting specifies 8443.',
+    });
+    expect(parseRouterHostPort('https://10.0.0.1:443', 443).port).toBe(443);
   });
 
   it('verifies parseRuntimeEnv defaults, trimming, LOG_LEVEL, and auditMaxBytes boundaries', () => {
@@ -233,9 +240,28 @@ describe('Mutation Hardening: redactor.ts & ssrfGuard.ts', () => {
     expect(scrubSecretStrings('Bearer eyJhbGciOi.payload.sig=')).toBe('Bearer [REDACTED]');
     expect(scrubSecretStrings('Authorization: secretToken123')).toBe('Authorization: [REDACTED]');
     expect(scrubSecretStrings('Authorization=secretToken456')).toBe('Authorization=[REDACTED]');
+    expect(scrubSecretStrings('Authorization: ApiKey myKey99 host=10.0.0.1')).toBe(
+      'Authorization: [REDACTED] host=10.0.0.1'
+    );
+    expect(scrubSecretStrings('https://admin:TopSecret123@192.168.88.1/rest')).toBe(
+      'https://admin:[REDACTED]@192.168.88.1/rest'
+    );
+    expect(scrubSecretStrings('password="a\\"b\\"c" host=10.0.0.1')).toBe(
+      'password=[REDACTED] host=10.0.0.1'
+    );
+    expect(scrubSecretStrings("secret='a\\'b' ok=1")).toBe('secret=[REDACTED] ok=1');
+    expect(scrubSecretStrings('authentication-private-key-passphrase=longSecret99')).toBe(
+      'authentication-private-key-passphrase=[REDACTED]'
+    );
     expect(scrubSecretStrings('password: s1, token = "s2", secret=\'s3\'')).toBe(
       'password: [REDACTED], token = [REDACTED], secret=[REDACTED]'
     );
+    expect(scrubSecretStrings('host: 10.0.0.1, label = "plain"')).toBe(
+      'host: 10.0.0.1, label = "plain"'
+    );
+    expect(scrubSecretStrings('authorization : lowerCaseVal')).toBe('authorization : [REDACTED]');
+    expect(scrubSecretStrings('Bearer tok_1.2~3+4/5-6==')).toBe('Bearer [REDACTED]');
+    expect(scrubSecretStrings('Basic AZaz09+/==')).toBe('Basic [REDACTED]');
 
     const errWithCode = Object.assign(new Error('Bearer secret999 failed'), {
       code: 'AUTH_ERR',
@@ -369,6 +395,16 @@ describe('Mutation Hardening: httpAuth.ts', () => {
     );
     expect(() => parseCidrList('10.0.0.1/-1')).toThrow(
       "Invalid CIDR prefix length in '10.0.0.1/-1'"
+    );
+    expect(() => parseCidrList('127.0.0.1/')).toThrow("Invalid CIDR prefix length in '127.0.0.1/'");
+    expect(() => parseCidrList('127.0.0.1/ ')).toThrow(
+      "Invalid CIDR prefix length in '127.0.0.1/'"
+    );
+    expect(() => parseCidrList('127.0.0.1/0x10')).toThrow(
+      "Invalid CIDR prefix length in '127.0.0.1/0x10'"
+    );
+    expect(() => parseCidrList('127.0.0.1/32/extra')).toThrow(
+      "Invalid CIDR syntax: '127.0.0.1/32/extra'"
     );
     expect(() => parseCidrList('not-an-ip/24')).toThrow("Invalid CIDR IP address: 'not-an-ip/24'");
 
@@ -674,7 +710,60 @@ describe('Mutation Hardening: safeMode.ts', () => {
         shortId: 'ab12cd34',
       });
       expect(createdWithComment.effectivePayload.comment).toBe('NOC [mcp-sm:ab12cd34]');
-      expect(createdWithComment.rollbackScript).toContain('[find comment~"\\[mcp-sm:ab12cd34\\]"]');
+      expect(createdWithComment.rollbackScript).toContain('[find comment~"mcp-sm:ab12cd34"]');
+
+      expectErrorDetails(() => escapeRouterOsCliValue({ nested: true }), {
+        name: 'SafeModeError',
+        code: 'CLI_INJECTION_BLOCKED',
+        msgContains: 'primitive scalars',
+      });
+      expectErrorDetails(
+        () => validateMutationTarget('ip/address/*1', 'PATCH', { '.id': '*2', comment: 'x' }),
+        {
+          name: 'SafeModeError',
+          code: 'CONFLICTING_ITEM_ID',
+          msgContains: 'Conflicting RouterOS .id',
+        }
+      );
+
+      // PATCH strips .id from effectivePayload so RouterOS v7 REST does not reject body
+      const patchFromBody = await prepareRollbackPlan(client, {
+        rosPath: 'ip/address',
+        httpMethod: 'PATCH',
+        payload: { '.id': '*1', comment: 'Clean body' },
+        shortId: 'ab12cd34',
+      });
+      expect(patchFromBody.effectivePayload).toEqual({ comment: 'Clean body' });
+
+      // Definitive HTTP 4xx rejection during apply disarms the rollback scheduler
+      mock.forcedStatusByPath.set('ip/address/*1', 400);
+      await expect(
+        executeSafeModeMutation(client, {
+          httpMethod: 'PATCH',
+          plan: patchFromBody,
+          shortId: 'ab12cd34',
+          safemodeSeconds: 60,
+        })
+      ).rejects.toMatchObject({ code: 'ROUTEROS_HTTP_ERROR', status: 400 });
+      expect(mock.state.tables['system/scheduler']).toHaveLength(0);
+      mock.forcedStatusByPath.clear();
+
+      // Network blackout DURING apply preserves rollback scheduler & throws SAFE_MODE_ROLLBACK_TRIGGERED
+      mock.simulateBlackoutOnPath = 'ip/address/*1';
+      await expect(
+        executeSafeModeMutation(client, {
+          httpMethod: 'PATCH',
+          plan: patchFromBody,
+          shortId: 'bb22cc33',
+          safemodeSeconds: 45,
+        })
+      ).rejects.toMatchObject({
+        name: 'SafeModeError',
+        code: 'SAFE_MODE_ROLLBACK_TRIGGERED',
+      });
+      expect(mock.state.tables['system/scheduler']!.length).toBeGreaterThanOrEqual(1);
+      mock.simulateBlackoutOnPath = null;
+      mock.state.tables['system/scheduler'] = [];
 
       await expect(
         prepareRollbackPlan(client, {
@@ -903,5 +992,69 @@ describe('Mutation Hardening: cis/evaluator.ts & cveMatcher.ts', () => {
         { cve_id: 'CVE-2025-24810', reason: 'UNPARSEABLE_ROUTER_VERSION' },
       ],
     });
+
+    // NVD v2.0 vulnerable=false, exact CPE version, and versionStartExcluding
+    const advancedNvd = parseNvdV2Response({
+      vulnerabilities: [
+        {
+          cve: {
+            id: 'CVE-2026-EXACT',
+            descriptions: [{ lang: 'en', value: 'Exact CPE match + non-vulnerable platform' }],
+            metrics: {},
+            configurations: [
+              {
+                nodes: [
+                  {
+                    cpeMatch: [
+                      {
+                        vulnerable: false,
+                        criteria: 'cpe:2.3:o:mikrotik:routeros:*:*:*:*:*:*:*:*',
+                        versionStartIncluding: '7.0',
+                        versionEndExcluding: '7.99',
+                      },
+                      {
+                        vulnerable: true,
+                        criteria: 'cpe:2.3:o:mikrotik:routeros:7.14.2:*:*:*:*:*:*:*',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+        {
+          cve: {
+            id: 'CVE-2026-STARTEXC',
+            descriptions: [{ lang: 'en', value: 'versionStartExcluding check' }],
+            metrics: {},
+            configurations: [
+              {
+                nodes: [
+                  {
+                    cpeMatch: [
+                      {
+                        vulnerable: true,
+                        criteria: 'cpe:2.3:o:mikrotik:routeros:*:*:*:*:*:*:*:*',
+                        versionStartExcluding: '7.10',
+                        versionEndExcluding: '7.14',
+                      },
+                    ],
+                  },
+                ],
+              },
+            ],
+          },
+        },
+      ],
+    });
+    expect(
+      matchRouterVersionAgainstCves('7.14.2', advancedNvd).matched_cves.map((c) => c.cve_id)
+    ).toEqual(['CVE-2026-EXACT']);
+    expect(matchRouterVersionAgainstCves('7.14.3', advancedNvd).matched_cves).toEqual([]);
+    expect(matchRouterVersionAgainstCves('7.10', advancedNvd).matched_cves).toEqual([]);
+    expect(
+      matchRouterVersionAgainstCves('7.10.1', advancedNvd).matched_cves.map((c) => c.cve_id)
+    ).toEqual(['CVE-2026-STARTEXC']);
   });
 });

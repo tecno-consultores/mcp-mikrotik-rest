@@ -237,11 +237,40 @@ function extractNameFromParams(rawParams: unknown): string | undefined {
   return typeof rawParams.name === 'string' ? rawParams.name : undefined;
 }
 
-function extractToolNameFromRpcBody(body: unknown): string | undefined {
-  if (!isObjectRecord(body) || body.method !== 'tools/call') {
-    return undefined;
+interface RpcCallDescriptor {
+  readonly toolName?: string;
+  readonly isMutation: boolean;
+}
+
+function isExportFileDiffCall(toolName: string | undefined, rawParams: unknown): boolean {
+  if (toolName !== 'mikrotik_diff_config' || !isObjectRecord(rawParams)) {
+    return false;
   }
-  return extractNameFromParams(body.params);
+  const args = rawParams.arguments;
+  return isObjectRecord(args) && args.source === 'export_file';
+}
+
+function isMutatingRpcCall(toolName: string | undefined, rawParams: unknown): boolean {
+  if (toolName !== undefined && MUTATION_TOOL_NAMES.has(toolName)) {
+    return true;
+  }
+  return isExportFileDiffCall(toolName, rawParams);
+}
+
+function describeSingleRpcItem(item: unknown): RpcCallDescriptor {
+  if (!isObjectRecord(item) || item.method !== 'tools/call') {
+    return { isMutation: false };
+  }
+  const toolName = extractNameFromParams(item.params);
+  const isMutation = isMutatingRpcCall(toolName, item.params);
+  return toolName ? { toolName, isMutation } : { isMutation };
+}
+
+function extractRpcDescriptors(body: unknown): RpcCallDescriptor[] {
+  if (Array.isArray(body)) {
+    return body.length > 0 ? body.map(describeSingleRpcItem) : [{ isMutation: false }];
+  }
+  return [describeSingleRpcItem(body)];
 }
 
 function checkHttpRouteAndMethod(
@@ -311,24 +340,36 @@ function mapJsonBodyError(err: unknown): ParsedHttpBodyOutcome {
   };
 }
 
+function findDeniedDescriptor(
+  descriptors: readonly RpcCallDescriptor[],
+  sec: HttpSecurityState,
+  clientIp: string
+): RpcCallDescriptor | undefined {
+  for (const desc of descriptors) {
+    if (!sec.rateLimiter.check(clientIp, desc.isMutation).allowed) {
+      return desc;
+    }
+  }
+  return undefined;
+}
+
 function enforceHttpRateLimit(
   body: unknown,
   sec: HttpSecurityState,
   clientIp: string
 ): ParsedHttpBodyOutcome {
-  const toolName = extractToolNameFromRpcBody(body);
-  const isMutation = toolName !== undefined && MUTATION_TOOL_NAMES.has(toolName);
-  const rl = sec.rateLimiter.check(clientIp, isMutation);
-  const toolProp = toolName ? { toolName } : {};
-  if (!rl.allowed) {
+  const descriptors = extractRpcDescriptors(body);
+  const denied = findDeniedDescriptor(descriptors, sec, clientIp);
+  if (denied) {
     return {
       ok: false,
       status: 429,
       error: 'Too Many Requests: rate limit exceeded.',
-      ...toolProp,
+      ...(denied.toolName ? { toolName: denied.toolName } : {}),
     };
   }
-  return { ok: true, body, ...toolProp };
+  const firstTool = descriptors.find((d) => d.toolName !== undefined)?.toolName;
+  return firstTool ? { ok: true, body, toolName: firstTool } : { ok: true, body };
 }
 
 async function parseAndRateLimitHttpBody(
@@ -407,6 +448,19 @@ export interface StartedHttpServer {
   close(): Promise<void>;
 }
 
+function handleUnexpectedHttpError(
+  bundle: MikrotikServerBundle,
+  res: ServerResponse,
+  err: unknown
+): void {
+  bundle.logger.error('Unhandled error in stateless HTTP request handler', {
+    error: redactErrorMessage(err),
+  });
+  if (!res.headersSent) {
+    writeJsonHttpResponse(res, 500, { error: 'Internal Server Error' });
+  }
+}
+
 export async function startStatelessHttpMcpServer(
   bundle: MikrotikServerBundle,
   overridePort?: number
@@ -416,7 +470,9 @@ export async function startStatelessHttpMcpServer(
   const targetPort = overridePort ?? bundle.ctx.inventory.runtimeConfig.http.port;
   const httpServer = http.createServer((req, res) => {
     applyOshpSecurityHeaders(res);
-    void handleStatelessHttpRequest(bundle, sec, req, res);
+    handleStatelessHttpRequest(bundle, sec, req, res).catch((err: unknown) => {
+      handleUnexpectedHttpError(bundle, res, err);
+    });
   });
   await new Promise<void>((resolve, reject) => {
     httpServer.once('error', reject);

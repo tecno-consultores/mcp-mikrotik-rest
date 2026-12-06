@@ -89,8 +89,10 @@ qa-pack:
 		test -f "$$TMP_DIR/extract/package/README.md" && \
 		test ! -f "$$TMP_DIR/extract/package/implementacion.md" && \
 		ln -s /app/node_modules "$$TMP_DIR/extract/package/node_modules" && \
-		node "$$TMP_DIR/extract/package/dist/cli.js" --version && \
-		node "$$TMP_DIR/extract/package/dist/cli.js" --help >/dev/null \
+		ln -s "$$TMP_DIR/extract/package/dist/cli.js" "$$TMP_DIR/mcp-mikrotik-rest" && \
+		SYM_VER=$$("$$TMP_DIR/mcp-mikrotik-rest" --version) && \
+		test -n "$$SYM_VER" && echo "$$SYM_VER" && \
+		"$$TMP_DIR/mcp-mikrotik-rest" --help >/dev/null \
 	'
 
 sync-governance:

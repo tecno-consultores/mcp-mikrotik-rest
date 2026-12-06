@@ -161,7 +161,7 @@ function buildMetadataFromEntry(entry: ParsedInventoryEntry): RouterMetadata {
     origin: endpoint.origin,
     username: entry.username,
     role: entry.role,
-    tags: [...entry.tags],
+    tags: entry.tags.map((tag) => assertNoControlChars(tag, `${entry.router_id}.tags`)),
     tls_mode: resolveTlsMode(extra.fingerprint, extra.caCertPath, entry.allow_insecure_tls),
     ...optionalField('tls_fingerprint_sha256', extra.fingerprint),
     ...optionalField('ca_cert_path', extra.caCertPath),

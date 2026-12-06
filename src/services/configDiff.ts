@@ -141,8 +141,13 @@ async function captureExportFileSnapshot(
   try {
     await client.postCommand('export', { file: ephemeralBase }, 'diagnostic');
     const files = await client.print<Record<string, unknown>>('file', {
-      query: [`=name=${ephemeralBase}.rsc`],
+      query: [`=name=${ephemeralBase}.rsc`, `=name=flash/${ephemeralBase}.rsc`, '#|'],
     });
+    if (files.length === 0) {
+      throw new Error(
+        `Export file '${ephemeralBase}.rsc' not found on router '${client.router.router_id}'; verify ftp/write policy.`
+      );
+    }
     const parsed = parseExportedFileEntry(files[0]);
     fileId = parsed.fileId;
     return { snapshot: stripVolatileExportHeaders(parsed.rawContents), warnings: parsed.warnings };
@@ -151,21 +156,124 @@ async function captureExportFileSnapshot(
   }
 }
 
-function appendLineDiff(
-  diffLines: string[],
-  a: string | undefined,
-  b: string | undefined
+const MAX_LCS_CELLS = 250_000;
+const DIFF_CONTEXT_LINES = 3;
+
+interface DiffOp {
+  readonly kind: ' ' | '-' | '+';
+  readonly line: string;
+}
+
+function findCommonPrefixLen(a: readonly string[], b: readonly string[]): number {
+  const limit = Math.min(a.length, b.length);
+  let i = 0;
+  while (i < limit && a[i] === b[i]) {
+    i += 1;
+  }
+  return i;
+}
+
+function findCommonSuffixLen(
+  a: readonly string[],
+  b: readonly string[],
+  prefixLen: number
+): number {
+  const maxSuffix = Math.min(a.length - prefixLen, b.length - prefixLen);
+  let s = 0;
+  while (s < maxSuffix && a[a.length - 1 - s] === b[b.length - 1 - s]) {
+    s += 1;
+  }
+  return s;
+}
+
+function computeLcsCell(
+  same: boolean,
+  nextRow: Int32Array,
+  currRow: Int32Array,
+  j: number
+): number {
+  if (same) {
+    return (nextRow[j + 1] ?? 0) + 1;
+  }
+  return Math.max(nextRow[j] ?? 0, currRow[j + 1] ?? 0);
+}
+
+function fillLcsRow(
+  dp: readonly Int32Array[],
+  lineA: string,
+  b: readonly string[],
+  i: number
+): void {
+  const curr = dp[i]!;
+  const next = dp[i + 1]!;
+  for (let j = b.length - 1; j >= 0; j -= 1) {
+    curr[j] = computeLcsCell(lineA === b[j], next, curr, j);
+  }
+}
+
+function computeLcsTable(a: readonly string[], b: readonly string[]): Int32Array[] {
+  const dp = Array.from({ length: a.length + 1 }, () => new Int32Array(b.length + 1));
+  for (let i = a.length - 1; i >= 0; i -= 1) {
+    fillLcsRow(dp, a[i]!, b, i);
+  }
+  return dp;
+}
+
+function dpCell(dp: readonly Int32Array[], row: number, col: number): number {
+  return dp[row]?.[col] ?? 0;
+}
+
+function isDeletionStep(
+  dp: readonly Int32Array[],
+  pos: { readonly i: number; readonly j: number },
+  aLen: number,
+  bLen: number
 ): boolean {
-  if (a === b) {
+  if (pos.i >= aLen) {
     return false;
   }
-  if (a !== undefined) {
-    diffLines.push(`-${a}`);
+  if (pos.j >= bLen) {
+    return true;
   }
-  if (b !== undefined) {
-    diffLines.push(`+${b}`);
+  return dpCell(dp, pos.i + 1, pos.j) >= dpCell(dp, pos.i, pos.j + 1);
+}
+
+function nextLcsOp(
+  dp: readonly Int32Array[],
+  a: readonly string[],
+  b: readonly string[],
+  pos: { i: number; j: number }
+): DiffOp {
+  if (pos.i < a.length && pos.j < b.length && a[pos.i] === b[pos.j]) {
+    const line = a[pos.i]!;
+    pos.i += 1;
+    pos.j += 1;
+    return { kind: ' ', line };
   }
-  return true;
+  if (isDeletionStep(dp, pos, a.length, b.length)) {
+    const line = a[pos.i]!;
+    pos.i += 1;
+    return { kind: '-', line };
+  }
+  const line = b[pos.j]!;
+  pos.j += 1;
+  return { kind: '+', line };
+}
+
+function computeMidDiffOps(midA: readonly string[], midB: readonly string[]): DiffOp[] {
+  if (midA.length * midB.length > MAX_LCS_CELLS) {
+    return [
+      ...midA.map((line): DiffOp => ({ kind: '-', line })),
+      ...midB.map((line): DiffOp => ({ kind: '+', line })),
+    ];
+  }
+  const dp = computeLcsTable(midA, midB);
+  const ops: DiffOp[] = [];
+  const pos = { i: 0, j: 0 };
+  while (pos.i < midA.length || pos.j < midB.length) {
+    ops.push(nextLcsOp(dp, midA, midB, pos));
+  }
+  return ops;
 }
 
 export function buildUnifiedDiff(
@@ -176,15 +284,31 @@ export function buildUnifiedDiff(
 ): { readonly has_drift: boolean; readonly unified_diff: string } {
   const baseLines = baselineText.split(/\r?\n/);
   const currLines = currentText.split(/\r?\n/);
-  const diffLines: string[] = [`--- ${baselineName}`, `+++ ${currentName}`];
-  const maxLen = Math.max(baseLines.length, currLines.length);
-  let hasDrift = false;
-  for (let i = 0; i < maxLen; i += 1) {
-    if (appendLineDiff(diffLines, baseLines[i], currLines[i])) {
-      hasDrift = true;
-    }
+  const prefixLen = findCommonPrefixLen(baseLines, currLines);
+  const suffixLen = findCommonSuffixLen(baseLines, currLines, prefixLen);
+  const midA = baseLines.slice(prefixLen, baseLines.length - suffixLen);
+  const midB = currLines.slice(prefixLen, currLines.length - suffixLen);
+  if (midA.length === 0 && midB.length === 0) {
+    return { has_drift: false, unified_diff: '' };
   }
-  return { has_drift: hasDrift, unified_diff: hasDrift ? diffLines.join('\n') : '' };
+  const ctxBefore = baseLines.slice(Math.max(0, prefixLen - DIFF_CONTEXT_LINES), prefixLen);
+  const ctxAfter = baseLines.slice(
+    baseLines.length - suffixLen,
+    baseLines.length - suffixLen + DIFF_CONTEXT_LINES
+  );
+  const hunkStart = prefixLen - ctxBefore.length + 1;
+  const oldCount = ctxBefore.length + midA.length + ctxAfter.length;
+  const newCount = ctxBefore.length + midB.length + ctxAfter.length;
+  const bodyOps = computeMidDiffOps(midA, midB).map((op) => `${op.kind}${op.line}`);
+  const lines = [
+    `--- ${baselineName}`,
+    `+++ ${currentName}`,
+    `@@ -${hunkStart},${oldCount} +${hunkStart},${newCount} @@`,
+    ...ctxBefore.map((line) => ` ${line}`),
+    ...bodyOps,
+    ...ctxAfter.map((line) => ` ${line}`),
+  ];
+  return { has_drift: true, unified_diff: lines.join('\n') };
 }
 
 function resolveBaselineCandidate(

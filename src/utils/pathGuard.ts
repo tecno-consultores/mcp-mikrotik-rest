@@ -23,11 +23,23 @@ export function isPathInsideRoot(rootDir: string, candidatePath: string): boolea
   return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
 }
 
+function tryLstatSync(segmentPath: string): fs.Stats | null {
+  try {
+    return fs.lstatSync(segmentPath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return null;
+    }
+    throw err;
+  }
+}
+
 function assertSegmentNotSymlink(segmentPath: string): boolean {
-  if (!fs.existsSync(segmentPath)) {
+  const stat = tryLstatSync(segmentPath);
+  if (!stat) {
     return false;
   }
-  if (fs.lstatSync(segmentPath).isSymbolicLink()) {
+  if (stat.isSymbolicLink()) {
     throw new PathGuardError(`Symlink segment detected at '${segmentPath}'.`);
   }
   return true;

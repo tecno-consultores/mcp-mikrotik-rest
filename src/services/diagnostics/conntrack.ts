@@ -16,16 +16,22 @@ interface IpAggregate {
   packets: number;
 }
 
+function stripBracketedIpv6Port(raw: string): string {
+  const closeBracket = raw.indexOf(']');
+  return closeBracket > 1 ? raw.slice(1, closeBracket) : raw;
+}
+
+function stripSingleColonPort(raw: string): string {
+  const firstColon = raw.indexOf(':');
+  const lastColon = raw.lastIndexOf(':');
+  return firstColon > 0 && firstColon === lastColon ? raw.slice(0, lastColon) : raw;
+}
+
 function stripPortFromEndpoint(raw: unknown): string {
   if (typeof raw !== 'string') {
     return 'unknown';
   }
-  if (raw.startsWith('[')) {
-    const closeBracket = raw.indexOf(']');
-    return closeBracket > 1 ? raw.slice(1, closeBracket) : raw;
-  }
-  const colonIdx = raw.lastIndexOf(':');
-  return colonIdx > 0 ? raw.slice(0, colonIdx) : raw;
+  return raw.startsWith('[') ? stripBracketedIpv6Port(raw) : stripSingleColonPort(raw);
 }
 
 function addAggregate(map: Map<string, IpAggregate>, ip: string, packets: number): void {

@@ -67,7 +67,7 @@ describe('config/env & config/inventory', () => {
     expect(parseRouterHostPort('https://[2001:db8::1]:8443')).toEqual({
       host: '[2001:db8::1]',
       port: 8443,
-      origin: 'https://[[2001:db8::1]]:8443',
+      origin: 'https://[2001:db8::1]:8443',
     });
     expect(parseRouterHostPort('https://192.0.2.1:8443', 8443).port).toBe(8443);
     expect(() => parseRouterHostPort('http://192.0.2.1')).toThrow(ConfigValidationError);
@@ -295,6 +295,25 @@ describe('mikrotik/client against MockRouterOsServer', () => {
     mock.forcedStatusByPath.set('system/health', 403);
     await expect(client.getHardwareOptional('system/health')).rejects.toThrow(MikrotikRestError);
     mock.forcedStatusByPath.clear();
+
+    // Idempotent GET retries on transient 503; non-idempotent PUT does NOT retry; CRLF rejected
+    mock.forcedStatusByPath.set('system/clock', 503);
+    const reqsBeforeGet = mock.requests.length;
+    await expect(client.get('system/clock')).rejects.toMatchObject({ status: 503 });
+    expect(mock.requests.length - reqsBeforeGet).toBe(3); // 1 initial + 2 retries
+    mock.forcedStatusByPath.clear();
+
+    mock.forcedStatusByPath.set('ip/address', 503);
+    const reqsBeforePut = mock.requests.length;
+    await expect(client.put('ip/address', { address: '10.0.0.1/32' })).rejects.toMatchObject({
+      status: 503,
+    });
+    expect(mock.requests.length - reqsBeforePut).toBe(1); // never retries mutations
+    mock.forcedStatusByPath.clear();
+
+    await expect(client.get('system/identity\r\nX-Injected: 1')).rejects.toMatchObject({
+      code: 'INVALID_REST_PATH',
+    });
     await regPin.closeAll();
 
     // 2. TOFU SHA-256 mismatch fails closed

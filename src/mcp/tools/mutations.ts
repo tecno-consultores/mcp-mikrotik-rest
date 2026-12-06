@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { SafeModeError } from '../../mikrotik/safeMode.js';
 import { planPoeAwareUpgrade } from '../../services/topology.js';
 import {
   ROUTER_ID_SCHEMA,
@@ -77,8 +79,15 @@ export const MUTATION_TOOLS: readonly RegisteredToolSpec[] = [
     },
     handler: async (ctx, rawArgs) => {
       const args = parseStrictToolArgs(PLAN_CHANGE_SCHEMA, rawArgs);
-      const data = await ctx.mutationPlanner.planNetworkChange(args);
-      return toDualToolResult(data);
+      try {
+        const data = await ctx.mutationPlanner.planNetworkChange(args);
+        return toDualToolResult(data);
+      } catch (err) {
+        if (err instanceof SafeModeError && err.code === 'INVALID_POST_COMMAND') {
+          throw new McpError(ErrorCode.InvalidParams, err.message);
+        }
+        throw err;
+      }
     },
   },
   {

@@ -42,10 +42,14 @@ export interface RedactOptions {
   readonly allowlistKeys?: ReadonlySet<string>;
 }
 
+const URL_CREDS_RE = /(https?:\/\/[^/\s:@]+:)[^/\s@]+@/gi;
 const BEARER_RE = /\b(Bearer)\s+[a-z0-9._~+/-]+=*/gi;
 const BASIC_RE = /\b(Basic)\s+[a-z0-9+/]+=*/gi;
+const AUTH_SCHEME_KV_RE = /\b(authorization\s*[:=]\s*)(?:Bearer|Basic|Token|ApiKey|Digest)\s+\S+/gi;
 const AUTH_KV_RE = /\b(authorization\s*[:=]\s*)\S+/gi;
-const GENERIC_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,31}\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/g;
+const DOUBLE_QUOTED_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,47}\s*[:=]\s*)"(?:[^"\\]|\\.)*"/g;
+const SINGLE_QUOTED_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,47}\s*[:=]\s*)'(?:[^'\\]|\\.)*'/g;
+const BARE_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,47}\s*[:=]\s*)[^\s,;]+/g;
 
 export function hasControlCharacters(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -87,10 +91,14 @@ function replaceIfSecretKv(fullMatch: string, prefix: string): string {
 
 export function scrubSecretStrings(input: string): string {
   return input
+    .replace(URL_CREDS_RE, `$1${REDACTED_VALUE}@`)
     .replace(BEARER_RE, `$1 ${REDACTED_VALUE}`)
     .replace(BASIC_RE, `$1 ${REDACTED_VALUE}`)
+    .replace(AUTH_SCHEME_KV_RE, `$1${REDACTED_VALUE}`)
     .replace(AUTH_KV_RE, `$1${REDACTED_VALUE}`)
-    .replace(GENERIC_KV_RE, (match, prefix: string) => replaceIfSecretKv(match, prefix));
+    .replace(DOUBLE_QUOTED_KV_RE, (match, prefix: string) => replaceIfSecretKv(match, prefix))
+    .replace(SINGLE_QUOTED_KV_RE, (match, prefix: string) => replaceIfSecretKv(match, prefix))
+    .replace(BARE_KV_RE, (match, prefix: string) => replaceIfSecretKv(match, prefix));
 }
 
 function redactPlainObject(

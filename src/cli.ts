@@ -2,6 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import * as fs from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { parsePortNumber, parseRuntimeEnv } from './config/env.js';
 import { loadFleetInventory } from './config/inventory.js';
@@ -222,16 +223,23 @@ export async function runCli(
   return routeCliArgs(argv, options.env ?? process.env);
 }
 
-function isDirectExecution(): boolean {
-  const entry = process.argv[1];
-  if (!entry) {
+function safeRealPath(target: string): string {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    return target;
+  }
+}
+
+export function isDirectExecution(
+  entryArg: string | undefined = process.argv[1],
+  moduleUrl: string = import.meta.url
+): boolean {
+  if (!entryArg) {
     return false;
   }
-  return (
-    fileURLToPath(import.meta.url) === entry ||
-    entry.endsWith('/cli.js') ||
-    entry.endsWith('\\cli.js')
-  );
+  const modulePath = fileURLToPath(moduleUrl);
+  return safeRealPath(modulePath) === safeRealPath(entryArg);
 }
 
 if (isDirectExecution()) {

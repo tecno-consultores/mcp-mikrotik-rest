@@ -64,12 +64,17 @@ function buildMask(bits: number, prefix: number): bigint {
   return (allOnes >> shift) << shift;
 }
 
+const DIGITS_ONLY_RE = /^\d+$/;
+
 function parseCidrPrefix(rawPrefix: string | undefined, bits: number, raw: string): number {
   if (rawPrefix === undefined) {
     return bits;
   }
-  const prefix = Number(rawPrefix);
-  if (!Number.isInteger(prefix) || prefix < 0 || prefix > bits) {
+  if (!DIGITS_ONLY_RE.test(rawPrefix)) {
+    throw new Error(`Invalid CIDR prefix length in '${raw}'`);
+  }
+  const prefix = Number.parseInt(rawPrefix, 10);
+  if (prefix > bits) {
     throw new Error(`Invalid CIDR prefix length in '${raw}'`);
   }
   return prefix;
@@ -83,10 +88,20 @@ function parseIpFamily(normalizedIp: string, raw: string): 4 | 6 {
   return family;
 }
 
+function splitCidrToken(trimmed: string): { readonly rawIp: string; readonly rawPrefix?: string } {
+  const parts = trimmed.split('/');
+  if (parts.length > 2) {
+    throw new Error(`Invalid CIDR syntax: '${trimmed}'`);
+  }
+  return parts[1] !== undefined
+    ? { rawIp: parts[0] ?? '', rawPrefix: parts[1] }
+    : { rawIp: parts[0] ?? '' };
+}
+
 function parseSingleCidr(token: string): CidrRule {
   const trimmed = token.trim();
-  const [rawIp, rawPrefix] = trimmed.split('/');
-  const normalizedIp = normalizeIpv4MappedIpv6(rawIp ?? '');
+  const { rawIp, rawPrefix } = splitCidrToken(trimmed);
+  const normalizedIp = normalizeIpv4MappedIpv6(rawIp);
   const family = parseIpFamily(normalizedIp, trimmed);
   const bits = family === 4 ? 32 : 128;
   const prefix = parseCidrPrefix(rawPrefix, bits, trimmed);

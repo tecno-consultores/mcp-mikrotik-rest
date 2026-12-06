@@ -174,12 +174,67 @@ describe('CLI Lifecycle Subcommands & QA-CLI-TTY-01', () => {
     expect(fs.existsSync(`${cursorPath}.bak`)).toBe(true);
     expect(fs.statSync(cursorPath).mode & 0o777).toBe(0o600);
 
-    // Install codex TOML, continue YAML, goose YAML, opencode, zed, claude-code (manual)
+    // Install codex TOML, continue YAML, goose YAML (preserving existing extensions), opencode, zed, claude-code (manual)
+    const goosePath = path.join(home, '.config', 'goose', 'config.yaml');
+    fs.mkdirSync(path.dirname(goosePath), { recursive: true });
+    fs.writeFileSync(
+      goosePath,
+      'extensions:\n  existing_ext:\n    name: Existing\n    enabled: true\n',
+      { mode: 0o600 }
+    );
     for (const c of ['codex', 'continue', 'goose', 'opencode', 'zed', 'claude-code', 'auto']) {
       expect(
         runMcpConfigCli(['-c', c, '--install'], { homeDir: home, platform: 'linux' }).exitCode
       ).toBe(0);
     }
+    const gooseContent = fs.readFileSync(goosePath, 'utf8');
+    expect(gooseContent.match(/^extensions:/gm)).toHaveLength(1);
+    expect(gooseContent).toContain('existing_ext');
+    expect(gooseContent).toContain(MCP_SERVER_KEY);
+
+    // Re-installing codex with --latest updates the existing section cleanly (no duplicate header)
+    expect(
+      runMcpConfigCli(['-c', 'codex', '--install', '--latest'], {
+        homeDir: home,
+        platform: 'linux',
+      }).exitCode
+    ).toBe(0);
+    const codexContent = fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8');
+    expect(codexContent.match(/\[mcp_servers\.mikrotik-rest\]/g)).toHaveLength(1);
+    expect(codexContent).toContain(`${PACKAGE_NAME}@latest`);
+
+    // Uninstall cleans codex TOML, continue YAML, goose YAML, and vscode servers JSON
+    const vscodePath = path.join(home, '.config', 'Code', 'User', 'mcp.json');
+    fs.mkdirSync(path.dirname(vscodePath), { recursive: true });
+    fs.writeFileSync(
+      vscodePath,
+      JSON.stringify({ servers: { [MCP_SERVER_KEY]: { command: 'npx' }, other: { command: 'x' } } })
+    );
+    const dryUn = runUninstallCli(['--scope', 'global', '--client', 'all', '--dry-run'], {
+      homeDir: home,
+      cwd: home,
+      platform: 'linux',
+    });
+    expect(dryUn.exitCode).toBe(0);
+    expect(fs.existsSync(path.join(home, '.continue', 'mcpServers', 'mikrotik-rest.yaml'))).toBe(
+      true
+    );
+    const fullUn = runUninstallCli(['--scope', 'global', '--client', 'all'], {
+      homeDir: home,
+      cwd: home,
+      platform: 'linux',
+    });
+    expect(fullUn.exitCode).toBe(0);
+    expect(fs.readFileSync(path.join(home, '.codex', 'config.toml'), 'utf8')).not.toContain(
+      MCP_SERVER_KEY
+    );
+    expect(fs.existsSync(path.join(home, '.continue', 'mcpServers', 'mikrotik-rest.yaml'))).toBe(
+      false
+    );
+    expect(fs.readFileSync(goosePath, 'utf8')).not.toContain(MCP_SERVER_KEY);
+    expect(fs.readFileSync(goosePath, 'utf8')).toContain('existing_ext');
+    expect(JSON.parse(fs.readFileSync(vscodePath, 'utf8')).servers[MCP_SERVER_KEY]).toBeUndefined();
+    expect(JSON.parse(fs.readFileSync(vscodePath, 'utf8')).servers.other).toBeDefined();
     expect(
       runMcpConfigCli(['-c', 'all', '--install', '--dry-run'], { homeDir: home, platform: 'linux' })
         .exitCode
@@ -302,6 +357,13 @@ describe('CLI Lifecycle Subcommands & QA-CLI-TTY-01', () => {
     const offline = await runDoctorCli(['--offline'], { homeDir: home, env: {} });
     expect(offline.exitCode).toBe(0);
     expect(offline.output).toContain('skipped_offline');
+
+    const envOffline = await runDoctorCli(['--json'], {
+      homeDir: home,
+      env: { MIKROTIK_OFFLINE: '1' },
+    });
+    expect(envOffline.exitCode).toBe(0);
+    expect(JSON.parse(envOffline.output).offline).toBe(true);
 
     const badEnv = await runDoctorCli(['--offline'], {
       homeDir: home,

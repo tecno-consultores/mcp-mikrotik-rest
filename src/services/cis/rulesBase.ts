@@ -282,14 +282,20 @@ async function evalCis114(
   );
 }
 
+function hasConfiguredRemoteSyslog(action: Record<string, unknown>): boolean {
+  if (readStr(action, 'target') !== 'remote') {
+    return false;
+  }
+  const remote = readStr(action, 'remote');
+  return remote !== '' && remote !== '0.0.0.0' && remote !== '::';
+}
+
 async function evalCis115(
   ctx: CisAuditContext,
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
   const actions = await ctx.client.print<Record<string, unknown>>('system/logging/action');
-  const remotes = actions.filter(
-    (a) => readStr(a, 'target') === 'remote' && readStr(a, 'remote') !== ''
-  );
+  const remotes = actions.filter(hasConfiguredRemoteSyslog);
   const ok = remotes.length > 0;
   return makeFinding(
     meta,
@@ -299,13 +305,22 @@ async function evalCis115(
   );
 }
 
+function isUnscopedDropTarget(rule: Record<string, unknown>): boolean {
+  return (
+    readStr(rule, 'src-address') === '' &&
+    readStr(rule, 'src-address-list') === '' &&
+    readStr(rule, 'protocol') === '' &&
+    readStr(rule, 'connection-state') === '' &&
+    readStr(rule, 'dst-port') === ''
+  );
+}
+
 function isInputCatchAllDrop(rule: Record<string, unknown>): boolean {
   return (
     isNonDynamicActive(rule) &&
     readStr(rule, 'chain') === 'input' &&
     readStr(rule, 'action') === 'drop' &&
-    readStr(rule, 'src-address') === '' &&
-    readStr(rule, 'protocol') === ''
+    isUnscopedDropTarget(rule)
   );
 }
 

@@ -38,4 +38,9 @@ jobs:
           ACTIONS_ID_TOKEN_REQUEST_TOKEN: ${{ env.ACTIONS_ID_TOKEN_REQUEST_TOKEN }}
         run: |
           set -euo pipefail
+          umask 077
+          trap 'rm -f /tmp/.npmrc' EXIT
+          printf '//registry.npmjs.org/:_authToken=%s\nregistry=https://registry.npmjs.org/\n' "${NODE_AUTH_TOKEN}" > /tmp/.npmrc
+          chmod 600 /tmp/.npmrc
+          export NPM_CONFIG_USERCONFIG=/tmp/.npmrc
           npm publish --provenance --access public

@@ -109,8 +109,21 @@ function assertPortsConsistent(embedded: number | undefined, explicit: number | 
   }
 }
 
-function resolveEffectivePort(embeddedPortStr: string, explicitPort?: number): number {
-  const embeddedPort = parsePortNumber(embeddedPortStr, 'MIKROTIK_HOST port');
+const EXPLICIT_DEFAULT_HTTPS_PORT_RE = /:443\/?$/;
+
+function extractEmbeddedPort(hostRaw: string, embeddedPortStr: string): number | undefined {
+  if (embeddedPortStr !== '') {
+    return parsePortNumber(embeddedPortStr, 'MIKROTIK_HOST port');
+  }
+  return EXPLICIT_DEFAULT_HTTPS_PORT_RE.test(hostRaw.trim()) ? 443 : undefined;
+}
+
+function resolveEffectivePort(
+  hostRaw: string,
+  embeddedPortStr: string,
+  explicitPort?: number
+): number {
+  const embeddedPort = extractEmbeddedPort(hostRaw, embeddedPortStr);
   assertPortsConsistent(embeddedPort, explicitPort);
   return embeddedPort ?? explicitPort ?? 443;
 }
@@ -122,10 +135,9 @@ export function parseRouterHostPort(
   const parsed = parseHttpsUrl(hostRaw);
   assertCleanRouterUrl(parsed);
   const explicitPort = parsePortNumber(portRaw, 'port');
-  const port = resolveEffectivePort(parsed.port, explicitPort);
+  const port = resolveEffectivePort(hostRaw, parsed.port, explicitPort);
   const host = parsed.hostname;
-  const hostHeader = host.includes(':') ? `[${host}]` : host;
-  return { host, port, origin: `https://${hostHeader}:${port}` };
+  return { host, port, origin: `https://${host}:${port}` };
 }
 
 const LOG_LEVEL_SCHEMA = z.enum(['error', 'warn', 'info', 'debug']);

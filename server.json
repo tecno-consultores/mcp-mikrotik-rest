@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.tecno-consultores/mcp-mikrotik-rest",
   "title": "MikroTik RouterOS v7 REST MCP",
-  "description": "Zero-trust standalone MCP server for MikroTik RouterOS v7.13+ fleets over HTTPS REST with Safe Mode 60s, 36-directive CIS audit, and NIST NVD CVE intelligence.",
+  "description": "Zero-trust RouterOS v7 HTTPS REST MCP server: Safe Mode 60s, 36 CIS rules & NVD CVE intel.",
   "version": "1.0.0",
   "websiteUrl": "https://github.com/tecno-consultores/mcp-mikrotik-rest",
   "repository": {
