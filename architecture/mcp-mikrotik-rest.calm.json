@@ -1,0 +1,236 @@
+{
+  "$schema": "https://calm.finos.org/release/1.2/meta/calm.json",
+  "metadata": [
+    {
+      "qa-11x": {
+        "standard": "QA-11X v3.17",
+        "tier": "enterprise",
+        "package": "@sinfallas/mcp-mikrotik-rest",
+        "version": "1.0.0",
+        "topology": "zero-infra-standalone",
+        "owner": "Tecno Consultores"
+      }
+    }
+  ],
+  "nodes": [
+    {
+      "unique-id": "mcp-ide-host",
+      "node-type": "actor",
+      "name": "AI IDE / Agent Host",
+      "description": "MCP client host (Claude Desktop, Claude Code, Antigravity, Cursor, Windsurf, Codex, Hermes) communicating with @sinfallas/mcp-mikrotik-rest.",
+      "interfaces": [
+        { "unique-id": "host-stdio-client" },
+        { "unique-id": "host-http-client" }
+      ]
+    },
+    {
+      "unique-id": "mcp-mikrotik-rest-server",
+      "node-type": "service",
+      "name": "MCP MikroTik REST Server",
+      "description": "Standalone zero-trust Node.js/TypeScript MCP server exposing 25 tools, 10 SOP prompts, and 3 mikrotik:// resources with fail-closed mutation gates and Safe Mode 60s.",
+      "interfaces": [
+        { "unique-id": "mcp-stdio-jsonrpc" },
+        { "unique-id": "mcp-http-streamable" },
+        { "unique-id": "routeros-rest-client" },
+        { "unique-id": "external-intel-client" }
+      ]
+    },
+    {
+      "unique-id": "local-inventory-store",
+      "node-type": "database",
+      "name": "Local Fleet Inventory & Baselines",
+      "description": "Local 0600 JSON/YAML fleet inventory (password_env only) and MIKROTIK_BASELINES_DIR golden snapshots with canonical realpath anti-traversal guards.",
+      "interfaces": [
+        { "unique-id": "posix-fs-0600" }
+      ]
+    },
+    {
+      "unique-id": "routeros-v7-fleet",
+      "node-type": "system",
+      "name": "MikroTik RouterOS v7.13+ Fleet",
+      "description": "Managed MikroTik RouterOS v7.13+ routers accessed exclusively over HTTPS /rest/* with TOFU SHA-256 certificate pinning and Safe Mode /system/scheduler rollback.",
+      "interfaces": [
+        { "unique-id": "routeros-https-rest" }
+      ]
+    },
+    {
+      "unique-id": "mikrotik-docs-and-nvd",
+      "node-type": "system",
+      "name": "Official MikroTik Docs & NIST NVD v2.0",
+      "description": "Read-only external knowledge sources (manual.mikrotik.com and services.nvd.nist.gov) accessed through strict SSRF allowlists with offline fallbacks.",
+      "interfaces": [
+        { "unique-id": "https-readonly-intel" }
+      ]
+    }
+  ],
+  "relationships": [
+    {
+      "unique-id": "rel-host-to-mcp-stdio",
+      "description": "Primary MCP stdio JSON-RPC 2.0 transport with strict Zod validation (-32602), secret redaction, and QA-CLI-TTY-01 anti-hang.",
+      "metadata": {
+        "protocol": "stdio",
+        "transport": "JSON-RPC 2.0"
+      },
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "mcp-ide-host",
+            "interfaces": ["host-stdio-client"]
+          },
+          "destination": {
+            "node": "mcp-mikrotik-rest-server",
+            "interfaces": ["mcp-stdio-jsonrpc"]
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "rel-host-to-mcp-http",
+      "description": "Optional stateless Streamable HTTP POST /mcp transport bound to 127.0.0.1 with timing-safe Bearer auth, CIDR allowlist, and rate limiting.",
+      "protocol": "HTTP",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "mcp-ide-host",
+            "interfaces": ["host-http-client"]
+          },
+          "destination": {
+            "node": "mcp-mikrotik-rest-server",
+            "interfaces": ["mcp-http-streamable"]
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "rel-server-to-inventory",
+      "description": "Split-credential local inventory loader enforcing chmod 0600 and rejecting literal passwords.",
+      "metadata": {
+        "protocol": "POSIX-FS",
+        "transport": "Local"
+      },
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "mcp-mikrotik-rest-server",
+            "interfaces": ["routeros-rest-client"]
+          },
+          "destination": {
+            "node": "local-inventory-store",
+            "interfaces": ["posix-fs-0600"]
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "rel-server-to-routeros",
+      "description": "Direct RouterOS v7.13+ HTTPS /rest/* communication via undici keep-alive Pool, TOFU SHA-256 pinning, 5 MiB anti-OOM cap, and Safe Mode 60s.",
+      "protocol": "HTTPS",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "mcp-mikrotik-rest-server",
+            "interfaces": ["routeros-rest-client"]
+          },
+          "destination": {
+            "node": "routeros-v7-fleet",
+            "interfaces": ["routeros-https-rest"]
+          }
+        }
+      }
+    },
+    {
+      "unique-id": "rel-server-to-intel",
+      "description": "SSRF-allowlisted HTTPS queries to manual.mikrotik.com and services.nvd.nist.gov with redirect:error and offline fallbacks.",
+      "protocol": "HTTPS",
+      "relationship-type": {
+        "connects": {
+          "source": {
+            "node": "mcp-mikrotik-rest-server",
+            "interfaces": ["external-intel-client"]
+          },
+          "destination": {
+            "node": "mikrotik-docs-and-nvd",
+            "interfaces": ["https-readonly-intel"]
+          }
+        }
+      }
+    }
+  ],
+  "controls": {
+    "zero-trust-readonly-guard": {
+      "description": "5-barrier universal read-only guard: 3x decodeURIComponent + NFKC, 32-path denylist, mutating verb blocker, 9-table anti-OOM cap, recursive redaction.",
+      "nodes": ["mcp-mikrotik-rest-server"],
+      "relationships": ["rel-server-to-routeros"],
+      "requirements": [
+        {
+          "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
+          "config": {
+            "control-id": "MTK-RO-GUARD",
+            "name": "Zero-Trust Read-Only Guard",
+            "description": "Enforce strict path normalization, 32-path denylist, verb blocking, anti-OOM row limits, and deep [REDACTED] scrubbing."
+          }
+        }
+      ]
+    },
+    "double-lock-safemode-60s": {
+      "description": "Fail-closed mutations gated by MIKROTIK_ENABLE_MUTATIONS=true and per-router allow_writes=true with two-phase confirmation and router-clock Safe Mode 60s rollback.",
+      "nodes": ["mcp-mikrotik-rest-server", "routeros-v7-fleet"],
+      "relationships": ["rel-server-to-routeros"],
+      "requirements": [
+        {
+          "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
+          "config": {
+            "control-id": "MTK-SAFEMODE-60S",
+            "name": "Double-Lock Safe Mode 60s",
+            "description": "Require plan->apply single-use proposals and arm least-privilege /system/scheduler rollback before applying any RouterOS mutation."
+          }
+        }
+      ]
+    },
+    "tofu-tls-and-split-credentials": {
+      "description": "HTTPS-only RouterOS REST transport with SHA-256 TOFU pinning, 0600 inventory permissions, and password_env split-credential isolation.",
+      "nodes": ["mcp-mikrotik-rest-server", "local-inventory-store"],
+      "relationships": ["rel-server-to-inventory", "rel-server-to-routeros"],
+      "requirements": [
+        {
+          "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
+          "config": {
+            "control-id": "MTK-TLS-TOFU",
+            "name": "TOFU TLS Pinning and Split Credentials",
+            "description": "Enforce constant-time SHA-256 certificate pinning and never expose router passwords or Authorization headers to the LLM or logs."
+          }
+        }
+      ]
+    },
+    "ssrf-and-http-auth-guard": {
+      "description": "Strict allowlist anti-SSRF guard for external docs/NVD lookups plus Bearer/CIDR/rate-limit controls in Streamable HTTP mode.",
+      "nodes": ["mcp-mikrotik-rest-server"],
+      "relationships": ["rel-host-to-mcp-http", "rel-server-to-intel"],
+      "requirements": [
+        {
+          "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
+          "config": {
+            "control-id": "MTK-SSRF-HTTP-AUTH",
+            "name": "SSRF Allowlist and HTTP Transport Hardening",
+            "description": "Restrict outbound HTTP to manual.mikrotik.com and services.nvd.nist.gov without redirects and enforce Bearer+CIDR+rate-limits on HTTP mode."
+          }
+        }
+      ]
+    },
+    "cli-tty-anti-hang-guard": {
+      "description": "QA-CLI-TTY-01 anti-hang guard printing usage help and exiting 0 when invoked interactively on a TTY without --stdio.",
+      "nodes": ["mcp-mikrotik-rest-server"],
+      "relationships": ["rel-host-to-mcp-stdio"],
+      "requirements": [
+        {
+          "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
+          "config": {
+            "control-id": "QA-CLI-TTY-01",
+            "name": "CLI TTY Anti-Hang Guard",
+            "description": "Exit 0 with CLI help on interactive TTY unless --stdio or explicit subcommand is passed; emit exclusively JSON-RPC on stdout in stdio mode."
+          }
+        }
+      ]
+    }
+  }
+}

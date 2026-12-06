@@ -1,0 +1,155 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tecno Consultores
+
+export const REDACTED_VALUE = '[REDACTED]';
+
+export const SECRET_KEY_SUBSTRINGS: readonly string[] = Object.freeze([
+  'password',
+  'passphrase',
+  'secret',
+  'private_key',
+  'preshared_key',
+  'pre_shared_key',
+  'tcp_md5_key',
+  'auth_key',
+  'encryption_key',
+  'wpa_pre_shared_key',
+  'wpa2_pre_shared_key',
+  'wpa_key',
+  'api_key',
+  'master_key',
+  'shared_key',
+  'signing_key',
+  'md5_key',
+  'hmac_key',
+  'tls_key',
+  'ssh_key',
+  'psk',
+  'token',
+  'community',
+  'authorization',
+  'jwt',
+]);
+
+export const BGP_COMMUNITY_ALLOWLIST: ReadonlySet<string> = new Set([
+  'bgp_communities',
+  'communities',
+  'ext_communities',
+  'large_communities',
+]);
+
+export interface RedactOptions {
+  readonly allowlistKeys?: ReadonlySet<string>;
+}
+
+const BEARER_RE = /\b(Bearer)\s+[a-z0-9._~+/-]+=*/gi;
+const BASIC_RE = /\b(Basic)\s+[a-z0-9+/]+=*/gi;
+const AUTH_KV_RE = /\b(authorization\s*[:=]\s*)\S+/gi;
+const GENERIC_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,31}\s*[:=]\s*)("[^"]*"|'[^']*'|[^\s,;]+)/g;
+
+export function hasControlCharacters(value: string): boolean {
+  for (let i = 0; i < value.length; i += 1) {
+    const code = value.charCodeAt(i);
+    if (code < 32 || code === 127) {
+      return true;
+    }
+  }
+  return false;
+}
+
+export function normalizeSecretKey(key: string): string {
+  return key.normalize('NFKC').replaceAll('-', '_').toLowerCase();
+}
+
+export function isSecretKey(key: string, allowlist?: ReadonlySet<string>): boolean {
+  const normalized = normalizeSecretKey(key);
+  if (allowlist?.has(normalized)) {
+    return false;
+  }
+  return SECRET_KEY_SUBSTRINGS.some((needle) => normalized.includes(needle));
+}
+
+function stripRightDelimiters(prefix: string): string {
+  let end = prefix.length;
+  while (
+    end > 0 &&
+    (prefix[end - 1] === ':' || prefix[end - 1] === '=' || prefix[end - 1] === ' ')
+  ) {
+    end -= 1;
+  }
+  return prefix.slice(0, end);
+}
+
+function replaceIfSecretKv(fullMatch: string, prefix: string): string {
+  const keyPart = stripRightDelimiters(prefix);
+  return isSecretKey(keyPart) ? `${prefix}${REDACTED_VALUE}` : fullMatch;
+}
+
+export function scrubSecretStrings(input: string): string {
+  return input
+    .replace(BEARER_RE, `$1 ${REDACTED_VALUE}`)
+    .replace(BASIC_RE, `$1 ${REDACTED_VALUE}`)
+    .replace(AUTH_KV_RE, `$1${REDACTED_VALUE}`)
+    .replace(GENERIC_KV_RE, (match, prefix: string) => replaceIfSecretKv(match, prefix));
+}
+
+function redactPlainObject(
+  input: Record<string, unknown>,
+  seen: WeakSet<object>,
+  options?: RedactOptions
+): Record<string, unknown> {
+  const output: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(input)) {
+    output[key] = isSecretKey(key, options?.allowlistKeys)
+      ? REDACTED_VALUE
+      : redactInner(val, seen, options);
+  }
+  return output;
+}
+
+function redactErrorObject(err: Error): Record<string, unknown> {
+  const record: Record<string, unknown> = {
+    name: err.name,
+    message: scrubSecretStrings(err.message),
+  };
+  const code = (err as { code?: unknown }).code;
+  if (typeof code === 'string') {
+    record.code = code;
+  }
+  return record;
+}
+
+function redactObject(value: object, seen: WeakSet<object>, options?: RedactOptions): unknown {
+  if (seen.has(value)) {
+    return '[Circular]';
+  }
+  seen.add(value);
+  if (Array.isArray(value)) {
+    return value.map((item) => redactInner(item, seen, options));
+  }
+  if (value instanceof Error) {
+    return redactErrorObject(value);
+  }
+  return redactPlainObject(value as Record<string, unknown>, seen, options);
+}
+
+function redactInner(value: unknown, seen: WeakSet<object>, options?: RedactOptions): unknown {
+  if (typeof value === 'string') {
+    return scrubSecretStrings(value);
+  }
+  if (value === null || typeof value !== 'object') {
+    return value;
+  }
+  return redactObject(value, seen, options);
+}
+
+export function redactSecrets<T>(value: T, options?: RedactOptions): T {
+  return redactInner(value, new WeakSet<object>(), options) as T;
+}
+
+export function redactErrorMessage(err: unknown): string {
+  if (err instanceof Error) {
+    return scrubSecretStrings(err.message);
+  }
+  return scrubSecretStrings(String(err));
+}

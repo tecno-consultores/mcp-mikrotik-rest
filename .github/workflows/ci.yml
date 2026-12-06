@@ -1,0 +1,40 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tecno Consultores
+
+name: CI — QA-11X Enterprise Gate
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  enterprise-qa:
+    name: Ephemeral Non-Root Docker QA (Rule Zero)
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies in ephemeral Docker
+        run: make qa-install
+
+      - name: Run typecheck, ESLint, Prettier, build, unit coverage (>=95%), pack smoke & governance
+        run: make qa-all
+
+      - name: Run security audit (npm audit + Trivy FS)
+        run: make qa-security

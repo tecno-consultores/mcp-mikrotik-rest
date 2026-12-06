@@ -1,0 +1,19 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-marketplace.json",
+  "name": "tecno-consultores-mcp-mikrotik-rest",
+  "owner": {
+    "name": "Tecno Consultores",
+    "email": "sinfallas@gmail.com"
+  },
+  "plugins": [
+    {
+      "name": "mcp-mikrotik-rest",
+      "version": "1.0.0",
+      "description": "Zero-trust standalone MCP server & NOC operator skill for MikroTik RouterOS v7.13+ fleets via HTTPS REST API.",
+      "author": {
+        "name": "Tecno Consultores"
+      },
+      "source": "./"
+    }
+  ]
+}

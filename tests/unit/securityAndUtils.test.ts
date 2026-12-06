@@ -1,0 +1,340 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tecno Consultores
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { afterEach, describe, expect, it } from 'vitest';
+import {
+  HttpAuditLogger,
+  SlidingWindowRateLimiter,
+  isIpAllowed,
+  parseCidrList,
+  resolveClientIp,
+  validateBearerToken,
+} from '../../src/security/httpAuth.js';
+import {
+  BGP_COMMUNITY_ALLOWLIST,
+  REDACTED_VALUE,
+  SECRET_KEY_SUBSTRINGS,
+  hasControlCharacters,
+  isSecretKey,
+  normalizeSecretKey,
+  redactErrorMessage,
+  redactSecrets,
+  scrubSecretStrings,
+} from '../../src/security/redactor.js';
+import {
+  MIKROTIK_LLMS_TXT_URL,
+  NVD_CVE_API_URL,
+  ResponseTooLargeError,
+  SsrfGuardError,
+  assertAllowedDocsUrl,
+  assertAllowedLlmsUrl,
+  assertAllowedNvdUrl,
+  safeExternalFetch,
+} from '../../src/security/ssrfGuard.js';
+import {
+  ANTIGRAVITY_FALLBACK_REL,
+  detectInstalledMcpClients,
+  getDoctorIdeMcpTargets,
+  resolveActiveJsonClientRelPath,
+  resolveClaudeDesktopRel,
+  resolveClineRel,
+  resolveDevinRel,
+  resolveGooseRel,
+  resolveJsonClientRelPath,
+  resolveKiloCodeRel,
+  resolveRooCodeRel,
+  resolveVsCodeRel,
+  resolveZedRel,
+} from '../../src/utils/ideConfigPaths.js';
+import { createStderrLogger } from '../../src/utils/logger.js';
+import {
+  PathGuardError,
+  assertNoNullByte,
+  assertNoSymlinkSegments,
+  isPathInsideRoot,
+  resolveContainedRealPath,
+} from '../../src/utils/pathGuard.js';
+import {
+  PACKAGE_NAME,
+  PACKAGE_VERSION,
+  getPackageRootDir,
+  readPackageVersion,
+} from '../../src/utils/version.js';
+
+const tempDirs: string[] = [];
+
+function makeTempDir(prefix: string): string {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
+  tempDirs.push(dir);
+  return dir;
+}
+
+afterEach(() => {
+  while (tempDirs.length > 0) {
+    const dir = tempDirs.pop()!;
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+describe('security/redactor', () => {
+  it('redacts all 25 secret key substrings with NFKC and hyphen normalization', () => {
+    expect(SECRET_KEY_SUBSTRINGS).toHaveLength(25);
+    expect(normalizeSecretKey('tcp-md5-key')).toBe('tcp_md5_key');
+    expect(normalizeSecretKey('ＰＡＳＳＷＯＲＤ')).toBe('password');
+    for (const sub of SECRET_KEY_SUBSTRINGS) {
+      expect(isSecretKey(sub)).toBe(true);
+      expect(isSecretKey(`my-${sub.replaceAll('_', '-')}-field`)).toBe(true);
+    }
+    expect(isSecretKey('snmp-community')).toBe(true);
+    expect(isSecretKey('bgp-community')).toBe(true);
+    expect(isSecretKey('bgp-communities', BGP_COMMUNITY_ALLOWLIST)).toBe(false);
+    expect(isSecretKey('ext-communities', BGP_COMMUNITY_ALLOWLIST)).toBe(false);
+  });
+
+  it('scrubs inline tokens, basic auth, and secret key-value patterns in strings', () => {
+    const raw =
+      'Authorization: Bearer eyJhbGci.secret.tok Basic dXNlcjpwYXNz password="my secret" tcp-md5-key=abc123 host=10.0.0.1';
+    const scrubbed = scrubSecretStrings(raw);
+    expect(scrubbed).not.toContain('eyJhbGci');
+    expect(scrubbed).not.toContain('dXNlcjpwYXNz');
+    expect(scrubbed).not.toContain('my secret');
+    expect(scrubbed).not.toContain('abc123');
+    expect(scrubbed).toContain('host=10.0.0.1');
+    expect(scrubbed).toContain(REDACTED_VALUE);
+  });
+
+  it('redacts deeply nested objects, arrays, Errors, and circular references', () => {
+    const circular: Record<string, unknown> = {
+      name: 'edge-01',
+      'tcp-md5-key': 'supersecret',
+      nested: [{ passphrase: 'hidden', safe: 42 }],
+    };
+    circular.self = circular;
+    const redacted = redactSecrets(circular);
+    expect(redacted['tcp-md5-key']).toBe(REDACTED_VALUE);
+    expect((redacted.nested as Record<string, unknown>[])[0]?.passphrase).toBe(REDACTED_VALUE);
+    expect((redacted.nested as Record<string, unknown>[])[0]?.safe).toBe(42);
+    expect(redacted.self).toBe('[Circular]');
+
+    const err = Object.assign(new Error('Failed with Bearer secret12345'), { code: 'E_FAIL' });
+    const redactedErr = redactSecrets(err) as unknown as Record<string, unknown>;
+    expect(redactedErr.code).toBe('E_FAIL');
+    expect(String(redactedErr.message)).not.toContain('secret12345');
+    expect(redactErrorMessage(err)).toContain(REDACTED_VALUE);
+    expect(redactErrorMessage('plain password=abc')).toContain(REDACTED_VALUE);
+    expect(hasControlCharacters('abc\x00def')).toBe(true);
+    expect(hasControlCharacters('abc\x7f')).toBe(true);
+    expect(hasControlCharacters('clean-text-123')).toBe(false);
+  });
+});
+
+describe('security/ssrfGuard', () => {
+  it('validates allowed MikroTik docs, llms.txt, and NVD URLs', () => {
+    expect(assertAllowedDocsUrl('/docs/spaces/ROS/pages/123').toString()).toBe(
+      'https://manual.mikrotik.com/docs/spaces/ROS/pages/123'
+    );
+    expect(assertAllowedDocsUrl('docs/spaces/ROS/pages/123').hostname).toBe('manual.mikrotik.com');
+    expect(assertAllowedDocsUrl('https://manual.mikrotik.com:443/docs/spaces/ROS').pathname).toBe(
+      '/docs/spaces/ROS'
+    );
+    expect(assertAllowedLlmsUrl().toString()).toBe(MIKROTIK_LLMS_TXT_URL);
+    expect(assertAllowedNvdUrl(`${NVD_CVE_API_URL}?keywordSearch=MikroTik`).hostname).toBe(
+      'services.nvd.nist.gov'
+    );
+  });
+
+  it('blocks SSRF bypass vectors', () => {
+    const blockedDocs = [
+      '',
+      'http://manual.mikrotik.com/docs/x',
+      'https://169.254.169.254/docs/x',
+      'https://evil.example/docs/x',
+      'https://manual.mikrotik.com@evil.example/docs/x',
+      'https://user:pass@manual.mikrotik.com/docs/x',
+      'https://manual.mikrotik.com:8443/docs/x',
+      'https://manual.mikrotik.com/not-docs/x',
+      'https://manual.mikrotik.com/docs/../admin',
+      'https://manual.mikrotik.com/docs/%252e%252e/admin',
+      'https://manual.mikrotik.com/docs/%ZZ',
+      'https://manual.mikrotik.com/docs/a\\b',
+      'https://manual.mikrotik.com/docs/a\x00b',
+      'https://manual.mikrotik.com/docs/%0a',
+      'https://[invalid',
+    ];
+    for (const candidate of blockedDocs) {
+      expect(() => assertAllowedDocsUrl(candidate)).toThrow(SsrfGuardError);
+    }
+    expect(() => assertAllowedLlmsUrl('https://manual.mikrotik.com/other.txt')).toThrow(
+      SsrfGuardError
+    );
+    expect(() => assertAllowedNvdUrl('https://services.nvd.nist.gov/rest/json/other')).toThrow(
+      SsrfGuardError
+    );
+  });
+
+  it('enforces safeExternalFetch byte cap and redirect:error', async () => {
+    const okFetch: typeof fetch = async (_input, init) => {
+      expect(init?.redirect).toBe('error');
+      return new Response('hello world', { status: 200 });
+    };
+    const res = await safeExternalFetch(assertAllowedLlmsUrl(), { fetchFn: okFetch });
+    expect(res).toEqual({ status: 200, body: 'hello world' });
+
+    const emptyFetch: typeof fetch = async () => new Response(null, { status: 204 });
+    expect(await safeExternalFetch(assertAllowedLlmsUrl(), { fetchFn: emptyFetch })).toEqual({
+      status: 204,
+      body: '',
+    });
+
+    const hugeFetch: typeof fetch = async () => new Response('X'.repeat(2048), { status: 200 });
+    await expect(
+      safeExternalFetch(assertAllowedLlmsUrl(), { maxBytes: 128, fetchFn: hugeFetch })
+    ).rejects.toThrow(ResponseTooLargeError);
+  });
+});
+
+describe('security/httpAuth', () => {
+  it('validates IPv4, IPv6, and IPv4-mapped CIDR allowlists', () => {
+    const rules = parseCidrList('127.0.0.1/32, 10.0.0.0/8, ::1/128, fc00::/7, 0.0.0.0/0');
+    expect(isIpAllowed('127.0.0.1', rules)).toBe(true);
+    expect(isIpAllowed('::ffff:127.0.0.1', rules)).toBe(true);
+    expect(isIpAllowed('10.20.30.40', rules)).toBe(true);
+    expect(isIpAllowed('::1', rules)).toBe(true);
+    expect(isIpAllowed('fd12:3456::1', rules)).toBe(true);
+    expect(isIpAllowed('not-an-ip', rules)).toBe(false);
+
+    const strictRules = parseCidrList('127.0.0.1, ::1');
+    expect(isIpAllowed('127.0.0.1', strictRules)).toBe(true);
+    expect(isIpAllowed('192.168.1.5', strictRules)).toBe(false);
+    expect(isIpAllowed('2001:db8::1', strictRules)).toBe(false);
+
+    expect(() => parseCidrList('')).toThrow();
+    expect(() => parseCidrList('invalid-ip/24')).toThrow();
+    expect(() => parseCidrList('10.0.0.1/99')).toThrow();
+    expect(() => parseCidrList('::1/129')).toThrow();
+  });
+
+  it('validates client IP proxy trust and constant-time Bearer token', () => {
+    expect(resolveClientIp('127.0.0.1', '203.0.113.5, 10.0.0.1', false)).toBe('127.0.0.1');
+    expect(resolveClientIp('127.0.0.1', '203.0.113.5, 10.0.0.1', true)).toBe('203.0.113.5');
+    expect(resolveClientIp('127.0.0.1', '   ', true)).toBe('127.0.0.1');
+    expect(resolveClientIp(undefined, undefined, false)).toBe('');
+
+    const token = 'a'.repeat(40);
+    expect(validateBearerToken(`Bearer ${token}`, token)).toBe(true);
+    expect(validateBearerToken(`Bearer ${'b'.repeat(40)}`, token)).toBe(false);
+    expect(validateBearerToken(`Basic ${token}`, token)).toBe(false);
+    expect(validateBearerToken(undefined, token)).toBe(false);
+    expect(validateBearerToken(`Bearer short`, 'short')).toBe(false);
+  });
+
+  it('enforces differentiated sliding-window rate limits and rotating audit logs', () => {
+    const rl = new SlidingWindowRateLimiter({ readLimit: 2, mutationLimit: 1, windowMs: 1000 });
+    expect(rl.check('127.0.0.1', false, 100).allowed).toBe(true);
+    expect(rl.check('127.0.0.1', false, 200).allowed).toBe(true);
+    expect(rl.check('127.0.0.1', false, 300).allowed).toBe(false);
+    expect(rl.check('127.0.0.1', false, 1500).allowed).toBe(true);
+    expect(rl.check('127.0.0.1', true, 1500).allowed).toBe(true);
+    expect(rl.check('127.0.0.1', true, 1600).allowed).toBe(false);
+
+    const dir = makeTempDir('mcp-audit-');
+    const logPath = path.join(dir, 'audit.ndjson');
+    const logger = new HttpAuditLogger({ filePath: logPath, maxBytes: 120 });
+    logger.log({
+      timestamp: '2026-12-06T00:00:00Z',
+      clientIp: '127.0.0.1',
+      method: 'POST',
+      toolName: 'mikrotik_list_routers',
+      status: 200,
+      outcome: 'Bearer secret123',
+      durationMs: 5,
+    });
+    logger.log({
+      timestamp: '2026-12-06T00:00:01Z',
+      clientIp: '127.0.0.1',
+      method: 'POST',
+      status: 200,
+      outcome: 'ok',
+      durationMs: 2,
+    });
+    expect(fs.existsSync(`${logPath}.1`)).toBe(true);
+    const rotated = fs.readFileSync(`${logPath}.1`, 'utf8');
+    expect(rotated).not.toContain('secret123');
+    expect(rotated).toContain(REDACTED_VALUE);
+  });
+});
+
+describe('utils (logger, version, pathGuard, ideConfigPaths)', () => {
+  it('writes redacted JSON strictly to writer respecting log levels', () => {
+    const chunks: string[] = [];
+    const logger = createStderrLogger('warn', (c) => chunks.push(c));
+    logger.debug('ignored');
+    logger.info('ignored');
+    logger.warn('warning Bearer tok123', { password: 'leak' });
+    logger.error('fatal');
+    expect(chunks).toHaveLength(2);
+    expect(chunks[0]).not.toContain('tok123');
+    expect(chunks[0]).not.toContain('leak');
+    expect(chunks[0]).toContain(REDACTED_VALUE);
+  });
+
+  it('reads package version and guards symlinks & traversal', () => {
+    expect(PACKAGE_NAME).toBe('@sinfallas/mcp-mikrotik-rest');
+    expect(PACKAGE_VERSION).toBe(readPackageVersion());
+    expect(fs.existsSync(path.join(getPackageRootDir(), 'package.json'))).toBe(true);
+
+    const root = makeTempDir('mcp-pathguard-');
+    const sub = path.join(root, 'sub');
+    fs.mkdirSync(sub);
+    const file = path.join(sub, 'golden.rsc');
+    fs.writeFileSync(file, '/ip dns\n');
+    const outside = makeTempDir('mcp-outside-');
+    const outsideFile = path.join(outside, 'secret.txt');
+    fs.writeFileSync(outsideFile, 'secret');
+    const sym = path.join(root, 'evil-link.rsc');
+    fs.symlinkSync(outsideFile, sym);
+
+    expect(isPathInsideRoot(root, file)).toBe(true);
+    expect(isPathInsideRoot(root, outsideFile)).toBe(false);
+    expect(resolveContainedRealPath(root, 'sub/golden.rsc')).toBe(fs.realpathSync(file));
+    expect(() => resolveContainedRealPath(root, '../escape.rsc')).toThrow(PathGuardError);
+    expect(() => resolveContainedRealPath(root, 'evil-link.rsc')).toThrow(PathGuardError);
+    expect(() => assertNoSymlinkSegments(root, sym)).toThrow(PathGuardError);
+    expect(() => assertNoSymlinkSegments(root, outsideFile)).toThrow(PathGuardError);
+    expect(() => assertNoNullByte('bad\x00path')).toThrow(PathGuardError);
+    assertNoSymlinkSegments(root, root);
+    assertNoSymlinkSegments(root, path.join(root, 'nonexistent', 'file.txt'));
+  });
+
+  it('resolves cross-platform IDE paths and detects installed clients', () => {
+    for (const platform of ['linux', 'darwin', 'win32'] as const) {
+      expect(resolveClaudeDesktopRel(platform)).toContain('claude_desktop_config.json');
+      expect(resolveVsCodeRel(platform)).toContain('mcp.json');
+      expect(resolveZedRel(platform)).toContain('settings.json');
+      expect(resolveClineRel(platform)).toContain('cline_mcp_settings.json');
+      expect(resolveRooCodeRel(platform)).toContain('mcp_settings.json');
+      expect(resolveKiloCodeRel(platform)).toContain('mcp_settings.json');
+      expect(resolveDevinRel(platform)).toContain('mcp_config.json');
+      expect(resolveGooseRel(platform)).toContain('config.yaml');
+      expect(resolveJsonClientRelPath('cursor', platform)).toContain('mcp.json');
+      expect(getDoctorIdeMcpTargets(platform).length).toBeGreaterThanOrEqual(21);
+    }
+
+    const fakeHome = makeTempDir('mcp-home-');
+    fs.mkdirSync(path.join(fakeHome, '.gemini', 'config'), { recursive: true });
+    fs.writeFileSync(path.join(fakeHome, ANTIGRAVITY_FALLBACK_REL), '{}');
+    fs.mkdirSync(path.join(fakeHome, '.cursor'), { recursive: true });
+    fs.mkdirSync(path.join(fakeHome, '.claude'), { recursive: true });
+
+    expect(resolveActiveJsonClientRelPath('antigravity', fakeHome, 'linux')).toBe(
+      ANTIGRAVITY_FALLBACK_REL
+    );
+    const detected = detectInstalledMcpClients(fakeHome, 'linux');
+    expect(detected).toContain('antigravity');
+    expect(detected).toContain('cursor');
+    expect(detected).toContain('claude-code');
+  });
+});

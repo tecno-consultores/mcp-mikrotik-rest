@@ -1,0 +1,70 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tecno Consultores
+
+import * as fs from 'node:fs';
+import * as path from 'node:path';
+
+export class PathGuardError extends Error {
+  readonly code = 'PATH_GUARD_VIOLATION';
+  constructor(message: string) {
+    super(message);
+    this.name = 'PathGuardError';
+  }
+}
+
+export function assertNoNullByte(raw: string): void {
+  if (raw.includes('\0')) {
+    throw new PathGuardError('Path contains NUL byte.');
+  }
+}
+
+export function isPathInsideRoot(rootDir: string, candidatePath: string): boolean {
+  const rel = path.relative(rootDir, candidatePath);
+  return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
+}
+
+function assertSegmentNotSymlink(segmentPath: string): boolean {
+  if (!fs.existsSync(segmentPath)) {
+    return false;
+  }
+  if (fs.lstatSync(segmentPath).isSymbolicLink()) {
+    throw new PathGuardError(`Symlink segment detected at '${segmentPath}'.`);
+  }
+  return true;
+}
+
+export function assertNoSymlinkSegments(rootDir: string, targetPath: string): void {
+  assertNoNullByte(rootDir);
+  assertNoNullByte(targetPath);
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedTarget = path.resolve(targetPath);
+  if (!isPathInsideRoot(resolvedRoot, resolvedTarget)) {
+    throw new PathGuardError(`Path '${targetPath}' escapes root '${rootDir}'.`);
+  }
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  if (rel === '') {
+    return;
+  }
+  let current = resolvedRoot;
+  for (const segment of rel.split(path.sep)) {
+    current = path.join(current, segment);
+    if (!assertSegmentNotSymlink(current)) {
+      return;
+    }
+  }
+}
+
+export function resolveContainedRealPath(rootDir: string, candidatePath: string): string {
+  assertNoNullByte(rootDir);
+  assertNoNullByte(candidatePath);
+  const realRoot = fs.realpathSync(path.resolve(rootDir));
+  const resolvedCandidate = path.resolve(realRoot, candidatePath);
+  if (!isPathInsideRoot(realRoot, resolvedCandidate)) {
+    throw new PathGuardError(`Path '${candidatePath}' escapes baselines directory.`);
+  }
+  const realTarget = fs.realpathSync(resolvedCandidate);
+  if (!isPathInsideRoot(realRoot, realTarget)) {
+    throw new PathGuardError(`Resolved symlink '${candidatePath}' escapes baselines directory.`);
+  }
+  return realTarget;
+}

@@ -1,0 +1,85 @@
+{
+  "rules_sets": [
+    {
+      "kind": "layers",
+      "root": "src",
+      "layers": [
+        "cli",
+        "mcp",
+        "services",
+        "mikrotik",
+        "config",
+        "utils",
+        "security"
+      ]
+    },
+    {
+      "kind": "forbidden",
+      "rules": [
+        {
+          "source": "src/utils",
+          "forbidden": [
+            "src/config",
+            "src/mikrotik",
+            "src/services",
+            "src/mcp",
+            "src/cli",
+            "src/server.ts",
+            "src/cli.ts"
+          ]
+        },
+        {
+          "source": "src/security",
+          "forbidden": [
+            "src/utils",
+            "src/config",
+            "src/mikrotik",
+            "src/services",
+            "src/mcp",
+            "src/cli",
+            "src/server.ts",
+            "src/cli.ts"
+          ]
+        },
+        {
+          "source": "src/config",
+          "forbidden": [
+            "src/mikrotik",
+            "src/services",
+            "src/mcp",
+            "src/cli",
+            "src/server.ts",
+            "src/cli.ts"
+          ]
+        },
+        {
+          "source": "src/mikrotik",
+          "forbidden": [
+            "src/services",
+            "src/mcp",
+            "src/cli",
+            "src/server.ts",
+            "src/cli.ts"
+          ]
+        },
+        {
+          "source": "src/services",
+          "forbidden": [
+            "src/mcp",
+            "src/cli",
+            "src/server.ts",
+            "src/cli.ts"
+          ]
+        },
+        {
+          "source": "src/mcp",
+          "forbidden": [
+            "src/cli",
+            "src/server.ts",
+            "src/cli.ts"
+          ]
+        }
+      ]
+    }
+  ]
+}

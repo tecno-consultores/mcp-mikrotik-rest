@@ -1,0 +1,457 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tecno Consultores
+
+import type { FleetInventory } from '../config/inventory.js';
+import type { MikrotikClientRegistry } from '../mikrotik/client.js';
+import {
+  compareRouterOsVersions,
+  parseRouterOsVersion,
+  type ParsedRouterOsVersion,
+} from '../mikrotik/normalizers.js';
+import { NVD_CVE_API_URL, assertAllowedNvdUrl, safeExternalFetch } from '../security/ssrfGuard.js';
+
+export interface CveRangeSpec {
+  readonly minInclusive?: string;
+  readonly maxExclusive?: string;
+  readonly maxInclusive?: string;
+}
+
+export interface NormalizedCveRecord {
+  readonly cve_id: string;
+  readonly summary: string;
+  readonly cvss_version: '4.0' | '3.1' | '3.0' | '2.0' | 'unknown';
+  readonly cvss_score: number | null;
+  readonly severity: string;
+  readonly affected_ranges: readonly CveRangeSpec[];
+  readonly source: 'nvd_live' | 'offline_seed';
+}
+
+export const OFFLINE_ROUTEROS_V7_CVE_SEED: readonly NormalizedCveRecord[] = Object.freeze([
+  {
+    cve_id: 'CVE-2023-30799',
+    summary: 'MikroTik RouterOS privilege escalation from admin to super-admin via WinBox/HTTP.',
+    cvss_version: '3.1',
+    cvss_score: 9.1,
+    severity: 'CRITICAL',
+    affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.10' }],
+    source: 'offline_seed',
+  },
+  {
+    cve_id: 'CVE-2023-32154',
+    summary: 'MikroTik RouterOS IPv6 Router Advertisement memory corruption vulnerability.',
+    cvss_version: '3.1',
+    cvss_score: 7.5,
+    severity: 'HIGH',
+    affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.9' }],
+    source: 'offline_seed',
+  },
+  {
+    cve_id: 'CVE-2024-54772',
+    summary: 'MikroTik RouterOS memory exhaustion DoS via crafted REST/HTTP requests.',
+    cvss_version: '3.1',
+    cvss_score: 7.5,
+    severity: 'HIGH',
+    affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.16.2' }],
+    source: 'offline_seed',
+  },
+  {
+    cve_id: 'CVE-2025-24810',
+    summary: 'MikroTik RouterOS BGP/routing daemon crash triggered by malformed path attributes.',
+    cvss_version: '4.0',
+    cvss_score: 8.7,
+    severity: 'HIGH',
+    affected_ranges: [{ minInclusive: '7.13', maxExclusive: '7.18.2' }],
+    source: 'offline_seed',
+  },
+]);
+
+const NVD_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+
+interface CachedNvdFeed {
+  readonly fetchedAtMs: number;
+  readonly records: readonly NormalizedCveRecord[];
+}
+
+export class CveFeedCache {
+  private entry: CachedNvdFeed | null = null;
+
+  get(nowMs: number = Date.now()): readonly NormalizedCveRecord[] | null {
+    if (!this.entry) {
+      return null;
+    }
+    return nowMs - this.entry.fetchedAtMs < NVD_CACHE_TTL_MS ? this.entry.records : null;
+  }
+
+  set(records: readonly NormalizedCveRecord[], nowMs: number = Date.now()): void {
+    this.entry = { fetchedAtMs: nowMs, records };
+  }
+}
+
+interface CvssSelection {
+  readonly cvss_version: NormalizedCveRecord['cvss_version'];
+  readonly cvss_score: number | null;
+  readonly severity: string;
+}
+
+function readCvssSeverity(data: { baseSeverity?: unknown } | undefined, fallback: unknown): string {
+  const raw = data?.baseSeverity ?? fallback;
+  return typeof raw === 'string' ? raw.toUpperCase() : 'UNKNOWN';
+}
+
+function parseCvssEntry(
+  rawEntry: unknown,
+  version: NormalizedCveRecord['cvss_version']
+): CvssSelection {
+  const entry = rawEntry as {
+    cvssData?: { baseScore?: unknown; baseSeverity?: unknown };
+    baseSeverity?: unknown;
+  };
+  const data = entry?.cvssData;
+  const score = typeof data?.baseScore === 'number' ? data.baseScore : null;
+  return {
+    cvss_version: version,
+    cvss_score: score,
+    severity: readCvssSeverity(data, entry?.baseSeverity),
+  };
+}
+
+function readCvssMetricList(
+  metrics: Record<string, unknown>,
+  key: string,
+  version: NormalizedCveRecord['cvss_version']
+): CvssSelection | null {
+  const list = metrics[key];
+  if (!Array.isArray(list) || list.length === 0) {
+    return null;
+  }
+  return parseCvssEntry(list[0], version);
+}
+
+export function extractHighestPriorityCvss(metrics: unknown): CvssSelection {
+  if (typeof metrics !== 'object' || metrics === null) {
+    return { cvss_version: 'unknown', cvss_score: null, severity: 'UNKNOWN' };
+  }
+  const rec = metrics as Record<string, unknown>;
+  const order: readonly [string, NormalizedCveRecord['cvss_version']][] = [
+    ['cvssMetricV40', '4.0'],
+    ['cvssMetricV31', '3.1'],
+    ['cvssMetricV30', '3.0'],
+    ['cvssMetricV2', '2.0'],
+  ];
+  for (const [key, version] of order) {
+    const found = readCvssMetricList(rec, key, version);
+    if (found) {
+      return found;
+    }
+  }
+  return { cvss_version: 'unknown', cvss_score: null, severity: 'UNKNOWN' };
+}
+
+function optStr(record: Record<string, unknown>, key: string): string | undefined {
+  const val = record[key];
+  return typeof val === 'string' && val.length > 0 ? val : undefined;
+}
+
+function assignIfDefined(
+  target: Record<string, string>,
+  key: string,
+  val: string | undefined
+): void {
+  if (val !== undefined) {
+    target[key] = val;
+  }
+}
+
+function buildRangeSpec(
+  minInc: string | undefined,
+  maxExc: string | undefined,
+  maxInc: string | undefined
+): CveRangeSpec | null {
+  const out: Record<string, string> = {};
+  assignIfDefined(out, 'minInclusive', minInc);
+  assignIfDefined(out, 'maxExclusive', maxExc);
+  assignIfDefined(out, 'maxInclusive', maxInc);
+  return Object.keys(out).length > 0 ? out : null;
+}
+
+function extractCpeRangesFromMatch(match: Record<string, unknown>): CveRangeSpec | null {
+  const criteria = (optStr(match, 'criteria') ?? '').toLowerCase();
+  if (!criteria.includes('mikrotik:routeros')) {
+    return null;
+  }
+  return buildRangeSpec(
+    optStr(match, 'versionStartIncluding'),
+    optStr(match, 'versionEndExcluding'),
+    optStr(match, 'versionEndIncluding')
+  );
+}
+
+function pushMatchIfValid(rawMatch: unknown, ranges: CveRangeSpec[]): void {
+  if (typeof rawMatch !== 'object' || rawMatch === null) {
+    return;
+  }
+  const range = extractCpeRangesFromMatch(rawMatch as Record<string, unknown>);
+  if (range) {
+    ranges.push(range);
+  }
+}
+
+function collectRangesFromNodes(nodes: readonly unknown[], ranges: CveRangeSpec[]): void {
+  for (const node of nodes) {
+    const matches = (node as { cpeMatch?: unknown })?.cpeMatch;
+    if (!Array.isArray(matches)) {
+      continue;
+    }
+    for (const m of matches) {
+      pushMatchIfValid(m, ranges);
+    }
+  }
+}
+
+function collectCpeRanges(configurations: unknown): CveRangeSpec[] {
+  if (!Array.isArray(configurations)) {
+    return [];
+  }
+  const ranges: CveRangeSpec[] = [];
+  for (const cfg of configurations) {
+    const nodes = (cfg as { nodes?: unknown })?.nodes;
+    if (Array.isArray(nodes)) {
+      collectRangesFromNodes(nodes, ranges);
+    }
+  }
+  return ranges;
+}
+
+function parseNvdDescription(descriptions: unknown): string {
+  if (!Array.isArray(descriptions)) {
+    return 'No description available.';
+  }
+  const en = descriptions.find(
+    (d) => typeof d === 'object' && d !== null && (d as { lang?: unknown }).lang === 'en'
+  ) as { value?: unknown } | undefined;
+  return typeof en?.value === 'string' ? en.value : 'No description available.';
+}
+
+function parseSingleNvdVulnerability(item: unknown): NormalizedCveRecord | null {
+  const cve = (item as { cve?: Record<string, unknown> })?.cve;
+  if (!cve || typeof cve.id !== 'string') {
+    return null;
+  }
+  return {
+    cve_id: cve.id,
+    summary: parseNvdDescription(cve.descriptions),
+    ...extractHighestPriorityCvss(cve.metrics),
+    affected_ranges: collectCpeRanges(cve.configurations),
+    source: 'nvd_live',
+  };
+}
+
+export function parseNvdV2Response(rawJson: unknown): NormalizedCveRecord[] {
+  const vulns = (rawJson as { vulnerabilities?: unknown })?.vulnerabilities;
+  if (!Array.isArray(vulns)) {
+    return [];
+  }
+  return vulns
+    .map(parseSingleNvdVulnerability)
+    .filter((rec): rec is NormalizedCveRecord => rec !== null);
+}
+
+function versionSatisfiesMin(
+  ver: ParsedRouterOsVersion,
+  minStr: string | undefined
+): boolean | null {
+  if (!minStr) {
+    return true;
+  }
+  const minVer = parseRouterOsVersion(minStr);
+  return minVer ? compareRouterOsVersions(ver, minVer) >= 0 : null;
+}
+
+function compareMaxBound(
+  ver: ParsedRouterOsVersion,
+  rawBound: string,
+  inclusive: boolean
+): boolean | null {
+  const maxVer = parseRouterOsVersion(rawBound);
+  if (!maxVer) {
+    return null;
+  }
+  const cmp = compareRouterOsVersions(ver, maxVer);
+  return inclusive ? cmp <= 0 : cmp < 0;
+}
+
+function versionSatisfiesMax(ver: ParsedRouterOsVersion, range: CveRangeSpec): boolean | null {
+  if (range.maxExclusive) {
+    return compareMaxBound(ver, range.maxExclusive, false);
+  }
+  if (range.maxInclusive) {
+    return compareMaxBound(ver, range.maxInclusive, true);
+  }
+  return true;
+}
+
+function evaluateRangeMatch(
+  ver: ParsedRouterOsVersion,
+  range: CveRangeSpec
+): 'match' | 'no_match' | 'unanalyzable' {
+  const minOk = versionSatisfiesMin(ver, range.minInclusive);
+  const maxOk = versionSatisfiesMax(ver, range);
+  if (minOk === null || maxOk === null) {
+    return 'unanalyzable';
+  }
+  return minOk && maxOk ? 'match' : 'no_match';
+}
+
+export function matchRouterVersionAgainstCves(
+  rawVersion: string,
+  catalog: readonly NormalizedCveRecord[]
+): {
+  readonly parsed_version: ParsedRouterOsVersion | null;
+  readonly matched_cves: readonly NormalizedCveRecord[];
+  readonly unanalyzed_cves: readonly { readonly cve_id: string; readonly reason: string }[];
+} {
+  const parsed = parseRouterOsVersion(rawVersion);
+  if (!parsed) {
+    return {
+      parsed_version: null,
+      matched_cves: [],
+      unanalyzed_cves: catalog.map((c) => ({
+        cve_id: c.cve_id,
+        reason: 'UNPARSEABLE_ROUTER_VERSION',
+      })),
+    };
+  }
+  return classifyCvesForVersion(parsed, catalog);
+}
+
+function classifyCvesForVersion(
+  parsed: ParsedRouterOsVersion,
+  catalog: readonly NormalizedCveRecord[]
+): {
+  readonly parsed_version: ParsedRouterOsVersion;
+  readonly matched_cves: readonly NormalizedCveRecord[];
+  readonly unanalyzed_cves: readonly { readonly cve_id: string; readonly reason: string }[];
+} {
+  const matched: NormalizedCveRecord[] = [];
+  const unanalyzed: { readonly cve_id: string; readonly reason: string }[] = [];
+  for (const cve of catalog) {
+    classifySingleCve(parsed, cve, matched, unanalyzed);
+  }
+  return { parsed_version: parsed, matched_cves: matched, unanalyzed_cves: unanalyzed };
+}
+
+function classifySingleCve(
+  parsed: ParsedRouterOsVersion,
+  cve: NormalizedCveRecord,
+  matched: NormalizedCveRecord[],
+  unanalyzed: { readonly cve_id: string; readonly reason: string }[]
+): void {
+  if (cve.affected_ranges.length === 0) {
+    unanalyzed.push({ cve_id: cve.cve_id, reason: 'NO_STRUCTURED_CPE_RANGE' });
+    return;
+  }
+  const outcomes = cve.affected_ranges.map((r) => evaluateRangeMatch(parsed, r));
+  if (outcomes.includes('match')) {
+    matched.push(cve);
+    return;
+  }
+  if (outcomes.includes('unanalyzable')) {
+    unanalyzed.push({ cve_id: cve.cve_id, reason: 'UNPARSEABLE_CPE_RANGE' });
+  }
+}
+
+async function fetchLiveNvdCves(options: {
+  readonly nvdApiKey?: string;
+  readonly fetchFn?: typeof fetch;
+}): Promise<readonly NormalizedCveRecord[]> {
+  const url = assertAllowedNvdUrl(
+    `${NVD_CVE_API_URL}?keywordSearch=MikroTik+RouterOS&resultsPerPage=50`
+  );
+  const headers: Record<string, string> = {};
+  if (options.nvdApiKey) {
+    headers.apiKey = options.nvdApiKey;
+  }
+  const res = await safeExternalFetch(url, {
+    timeoutMs: 10_000,
+    maxBytes: 2 * 1024 * 1024,
+    headers,
+    ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
+  });
+  if (res.status !== 200) {
+    throw new Error(`NIST NVD API returned HTTP ${res.status}`);
+  }
+  return parseNvdV2Response(JSON.parse(res.body));
+}
+
+async function fetchAndCacheLiveFeed(options: {
+  readonly cache: CveFeedCache;
+  readonly nvdApiKey?: string;
+  readonly fetchFn?: typeof fetch;
+}): Promise<{
+  readonly source: 'nvd_live' | 'offline_seed';
+  readonly records: readonly NormalizedCveRecord[];
+}> {
+  try {
+    const live = await fetchLiveNvdCves(options);
+    if (live.length > 0) {
+      options.cache.set(live);
+      return { source: 'nvd_live', records: live };
+    }
+  } catch {
+    // Fallback to bundled offline CVE seed
+  }
+  return { source: 'offline_seed', records: OFFLINE_ROUTEROS_V7_CVE_SEED };
+}
+
+async function loadCveCatalog(options: {
+  readonly offlineOnly: boolean;
+  readonly cache: CveFeedCache;
+  readonly nvdApiKey?: string;
+  readonly fetchFn?: typeof fetch;
+}): Promise<{
+  readonly source: 'nvd_live' | 'nvd_cache' | 'offline_seed';
+  readonly records: readonly NormalizedCveRecord[];
+}> {
+  if (options.offlineOnly) {
+    return { source: 'offline_seed', records: OFFLINE_ROUTEROS_V7_CVE_SEED };
+  }
+  const cached = options.cache.get();
+  if (cached) {
+    return { source: 'nvd_cache', records: cached };
+  }
+  return fetchAndCacheLiveFeed(options);
+}
+
+export async function checkFleetCves(
+  inventory: FleetInventory,
+  clients: MikrotikClientRegistry,
+  cache: CveFeedCache,
+  options: {
+    readonly router_id?: string;
+    readonly offline_only?: boolean;
+    readonly fetchFn?: typeof fetch;
+  } = {}
+): Promise<Record<string, unknown>> {
+  const targetIds = options.router_id
+    ? [inventory.getRouter(options.router_id).router_id]
+    : inventory.listRouters().map((r) => r.router_id);
+  const feed = await loadCveCatalog({
+    offlineOnly: options.offline_only === true,
+    cache,
+    ...(inventory.runtimeConfig.nvdApiKey ? { nvdApiKey: inventory.runtimeConfig.nvdApiKey } : {}),
+    ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
+  });
+  const routers = await Promise.all(
+    targetIds.map(async (id) => {
+      const res = await clients.getClient(id).get<Record<string, unknown>>('system/resource');
+      const rawVersion = typeof res.version === 'string' ? res.version : 'unknown';
+      const match = matchRouterVersionAgainstCves(rawVersion, feed.records);
+      return { router_id: id, routeros_version: rawVersion, ...match };
+    })
+  );
+  return {
+    feed_source: feed.source,
+    catalog_size: feed.records.length,
+    routers,
+  };
+}

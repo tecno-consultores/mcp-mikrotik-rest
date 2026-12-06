@@ -1,0 +1,294 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tecno Consultores
+
+import { afterAll, beforeAll, describe, expect, it } from 'vitest';
+import { parseRuntimeEnv } from '../../src/config/env.js';
+import { loadFleetInventory } from '../../src/config/inventory.js';
+import { MikrotikClientRegistry } from '../../src/mikrotik/client.js';
+import { SafeModeError } from '../../src/mikrotik/safeMode.js';
+import { MutationPlanner } from '../../src/services/mutationPlanner.js';
+import { WriteGateDeniedError } from '../../src/services/topology.js';
+import { MockRouterOsServer } from '../mocks/mockRouterOsServer.js';
+
+describe('Safe Mode 60s & Two-Phase Mutation Planner', () => {
+  let mock: MockRouterOsServer;
+
+  beforeAll(async () => {
+    mock = new MockRouterOsServer({ identity: 'edge-01.isp.local' });
+    await mock.start();
+  });
+
+  afterAll(async () => {
+    await mock.close();
+  });
+
+  function createPlanner(enableMutations = true) {
+    const env: NodeJS.ProcessEnv = {
+      MIKROTIK_HOST: mock.origin,
+      MIKROTIK_USERNAME: mock.username,
+      MIKROTIK_PASSWORD: mock.password,
+      MIKROTIK_ROUTER_ID: 'edge-01',
+      MIKROTIK_TLS_FINGERPRINT_SHA256: mock.fingerprintSha256,
+      MIKROTIK_ENABLE_MUTATIONS: enableMutations ? 'true' : 'false',
+    };
+    const inv = loadFleetInventory(parseRuntimeEnv(env), env);
+    const clients = new MikrotikClientRegistry(inv);
+    return { planner: new MutationPlanner(inv, clients), clients };
+  }
+
+  it('denies planning when mutations are disabled (fail-closed)', async () => {
+    const { planner, clients } = createPlanner(false);
+    try {
+      await expect(
+        planner.planNetworkChange({
+          router_id: 'edge-01',
+          ros_path: 'ip/firewall/address-list',
+          http_method: 'PUT',
+          payload: { list: 'ALLOW', address: '198.51.100.99' },
+          justification: 'Test blocked',
+        })
+      ).rejects.toThrow(WriteGateDeniedError);
+    } finally {
+      await clients.closeAll();
+    }
+  });
+
+  it('executes PUT create with [mcp-sm:<id>] comment marker, dry_run without consuming, single-use replay block, and least-privilege scheduler policy', async () => {
+    const { planner, clients } = createPlanner(true);
+    try {
+      const plan = await planner.planNetworkChange({
+        router_id: 'edge-01',
+        ros_path: 'ip/firewall/address-list',
+        http_method: 'PUT',
+        payload: { list: 'ALLOW', address: '198.51.100.99', comment: 'Partner' },
+        justification: 'Allow partner IP',
+      });
+      expect(plan.status).toBe('PLANNED');
+      expect(plan.router_mutated).toBe(false);
+      expect(String(plan.rollback_script_preview)).toContain(
+        '/ip/firewall/address-list remove [find comment~'
+      );
+      const proposalId = String(plan.proposal_id);
+      const confirmationCode = String(plan.confirmation_code);
+
+      // Wrong confirmation code rejected
+      await expect(
+        planner.applyPlannedChange({ proposal_id: proposalId, confirmation_code: 'wrong-code' })
+      ).rejects.toThrow(SafeModeError);
+
+      // dry_run=true does NOT consume proposal and does NOT mutate router
+      const dryRun = await planner.applyPlannedChange({
+        proposal_id: proposalId,
+        confirmation_code: confirmationCode,
+        dry_run: true,
+      });
+      expect(dryRun.status).toBe('DRY_RUN_PREVIEW');
+      expect(dryRun.proposal_consumed).toBe(false);
+
+      // Real apply arms least-privilege scheduler at router clock + 60s (midnight rollover!), applies, verifies, disarms
+      const reqCountBefore = mock.requests.length;
+      const applied = await planner.applyPlannedChange({
+        proposal_id: proposalId,
+        confirmation_code: confirmationCode,
+        safemode_seconds: 60,
+      });
+      expect(applied.status).toBe('APPLIED_AND_VERIFIED');
+      expect(applied.proposal_consumed).toBe(true);
+      expect(mock.state.tables['system/scheduler']).toHaveLength(0);
+
+      const schedulerAddReq = mock.requests
+        .slice(reqCountBefore)
+        .find((r) => r.path === 'system/scheduler/add');
+      expect(schedulerAddReq).toBeDefined();
+      const schedBody = schedulerAddReq!.body as Record<string, unknown>;
+      expect(schedBody.policy).toBe('read,write,policy,test');
+      expect(schedBody['start-date']).toBe('2026-12-07');
+      expect(schedBody['start-time']).toBe('00:00:30');
+
+      // Replay rejected because proposal was single-use
+      await expect(
+        planner.applyPlannedChange({ proposal_id: proposalId, confirmation_code: confirmationCode })
+      ).rejects.toThrow(SafeModeError);
+    } finally {
+      await clients.closeAll();
+    }
+  });
+
+  it('supports PATCH update (.id in path & payload), singleton POST /set, DELETE non-dynamic, and blocks dynamic [D] entries', async () => {
+    const { planner, clients } = createPlanner(true);
+    try {
+      // PATCH with .id at end of ros_path
+      const patchPlan = await planner.planNetworkChange({
+        router_id: 'edge-01',
+        ros_path: 'ip/firewall/filter/*2',
+        http_method: 'PATCH',
+        payload: { comment: 'Updated MGMT comment' },
+        justification: 'Clarify comment',
+      });
+      expect(String(patchPlan.rollback_script_preview)).toContain(
+        '/ip/firewall/filter set [find .id="*2"] comment="Allow MGMT rate-limited"'
+      );
+      const patched = await planner.applyPlannedChange({
+        proposal_id: String(patchPlan.proposal_id),
+        confirmation_code: String(patchPlan.confirmation_code),
+      });
+      expect(patched.status).toBe('APPLIED_AND_VERIFIED');
+
+      // Singleton POST ip/dns/set
+      const dnsPlan = await planner.planNetworkChange({
+        router_id: 'edge-01',
+        ros_path: 'ip/dns/set',
+        http_method: 'POST',
+        payload: { servers: '1.1.1.1,8.8.8.8' },
+        justification: 'Update upstream DNS',
+      });
+      expect(String(dnsPlan.rollback_script_preview)).toContain(
+        '/ip/dns set servers="1.1.1.1,9.9.9.9"'
+      );
+      const dnsApplied = await planner.applyPlannedChange({
+        proposal_id: String(dnsPlan.proposal_id),
+        confirmation_code: String(dnsPlan.confirmation_code),
+      });
+      expect(dnsApplied.status).toBe('APPLIED_AND_VERIFIED');
+
+      // DELETE non-dynamic entry strips runtime attrs
+      mock.state.tables['ip/firewall/address-list']!.push({
+        '.id': '*99',
+        list: 'TEMP',
+        address: '203.0.113.77',
+        dynamic: 'false',
+        running: 'true',
+      });
+      const delPlan = await planner.planNetworkChange({
+        router_id: 'edge-01',
+        ros_path: 'ip/firewall/address-list',
+        http_method: 'DELETE',
+        payload: { '.id': '*99' },
+        justification: 'Remove temp entry',
+      });
+      expect(String(delPlan.rollback_script_preview)).toContain('/ip/firewall/address-list add');
+      expect(String(delPlan.rollback_script_preview)).not.toContain('.id=');
+      const deleted = await planner.applyPlannedChange({
+        proposal_id: String(delPlan.proposal_id),
+        confirmation_code: String(delPlan.confirmation_code),
+      });
+      expect(deleted.status).toBe('APPLIED_AND_VERIFIED');
+
+      // Reject dynamic [D] entry mutation/delete
+      mock.state.tables['ip/firewall/address-list']!.push({
+        '.id': '*D1',
+        list: 'DYN',
+        address: '203.0.113.88',
+        dynamic: 'true',
+      });
+      await expect(
+        planner.planNetworkChange({
+          router_id: 'edge-01',
+          ros_path: 'ip/firewall/address-list/*D1',
+          http_method: 'DELETE',
+          payload: {},
+          justification: 'Attempt dynamic delete',
+        })
+      ).rejects.toThrow(/dynamic/i);
+
+      // Reject PUT on singleton menu (comment marker unsupported)
+      await expect(
+        planner.planNetworkChange({
+          router_id: 'edge-01',
+          ros_path: 'ip/dns',
+          http_method: 'PUT',
+          payload: { servers: '1.1.1.1' },
+          justification: 'Invalid PUT singleton',
+        })
+      ).rejects.toThrow(SafeModeError);
+    } finally {
+      await clients.closeAll();
+    }
+  });
+
+  it('preserves rollback scheduler intact on simulated network blackout (SAFE_MODE_ROLLBACK_TRIGGERED)', async () => {
+    const { planner, clients } = createPlanner(true);
+    try {
+      const plan = await planner.planNetworkChange({
+        router_id: 'edge-01',
+        ros_path: 'ip/firewall/filter/*2',
+        http_method: 'PATCH',
+        payload: { comment: 'Risky firewall edit' },
+        justification: 'Simulate lockout',
+      });
+      mock.simulateBlackoutOnPath = 'system/identity';
+      await expect(
+        planner.applyPlannedChange({
+          proposal_id: String(plan.proposal_id),
+          confirmation_code: String(plan.confirmation_code),
+          safemode_seconds: 45,
+        })
+      ).rejects.toThrow(/Rollback scheduler 'mcp-safemode-/);
+      // Rollback scheduler MUST remain intact on the router!
+      expect(mock.state.tables['system/scheduler']!.length).toBeGreaterThanOrEqual(1);
+      const surviving = mock.state.tables['system/scheduler']![0]!;
+      expect(String(surviving.name)).toMatch(/^mcp-safemode-/);
+      expect(String(surviving['on-event'])).toContain('/ip/firewall/filter set');
+    } finally {
+      mock.simulateBlackoutOnPath = null;
+      mock.state.tables['system/scheduler'] = [];
+      await clients.closeAll();
+    }
+  });
+
+  it('supports PPPoE session preview and confirmed disconnect plus proposal TTL expiration', async () => {
+    const { planner, clients } = createPlanner(true);
+    try {
+      // TTL expiration test
+      const t0 = 1_000_000;
+      const expiring = await planner.planNetworkChange(
+        {
+          router_id: 'edge-01',
+          ros_path: 'ip/dns/set',
+          http_method: 'POST',
+          payload: { servers: '9.9.9.9' },
+          justification: 'TTL check',
+        },
+        t0
+      );
+      await expect(
+        planner.applyPlannedChange(
+          {
+            proposal_id: String(expiring.proposal_id),
+            confirmation_code: String(expiring.confirmation_code),
+          },
+          t0 + 6 * 60 * 1000
+        )
+      ).rejects.toThrow(SafeModeError);
+
+      // PPPoE preview & confirmed disconnect
+      const preview = await planner.reconnectPppoeSession({
+        router_id: 'edge-01',
+        pppoe_username: 'cust-pppoe-01',
+        reason: 'Customer IP refresh',
+        confirm: false,
+      });
+      expect(preview.status).toBe('PREVIEW_ONLY');
+      expect(preview.disconnected).toBe(false);
+
+      const disconnected = await planner.reconnectPppoeSession({
+        router_id: 'edge-01',
+        pppoe_username: 'cust-pppoe-01',
+        reason: 'Customer IP refresh',
+        confirm: true,
+      });
+      expect(disconnected.status).toBe('DISCONNECTED');
+      expect(disconnected.disconnected).toBe(true);
+
+      const missing = await planner.reconnectPppoeSession({
+        router_id: 'edge-01',
+        pppoe_username: 'cust-pppoe-01',
+        reason: 'Already disconnected',
+        confirm: true,
+      });
+      expect(missing.status).toBe('SESSION_NOT_FOUND');
+    } finally {
+      await clients.closeAll();
+    }
+  });
+});

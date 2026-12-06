@@ -1,0 +1,186 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tecno Consultores
+
+import * as fs from 'node:fs';
+import * as os from 'node:os';
+import * as path from 'node:path';
+import { readEmbeddedSkillMarkdown } from '../mcp/resources.js';
+import { assertNoSymlinkSegments } from '../utils/pathGuard.js';
+import { PACKAGE_VERSION } from '../utils/version.js';
+import {
+  formatCliErrorOutput,
+  formatUnknownOptionError,
+  hasHelpFlag,
+  matchFlagValue,
+  type CliCommandOutput,
+} from './argHelpers.js';
+import { renderSubcommandHelpText } from './commandCatalog.js';
+
+export const SKILL_FOLDER_NAME = 'mikrotik-noc-operator';
+export const SKILL_VERSION_STAMP_FILE = '.mikrotik-mcp-version';
+
+const TARGET_FLAGS = new Set(['--target', '-t', '--client']);
+const KNOWN_FLAGS = ['--target', '-t', '--client', '--dry-run', '--json', '--help', '-h'] as const;
+
+export const GLOBAL_SKILL_TARGET_REL_DIRS: Readonly<Record<string, string>> = Object.freeze({
+  antigravity: path.join('.gemini', 'config', 'skills'),
+  'gemini-cli': path.join('.gemini', 'skills'),
+  claude: path.join('.claude', 'skills'),
+  cursor: path.join('.cursor', 'skills'),
+  windsurf: path.join('.codeium', 'windsurf', 'skills'),
+  codex: path.join('.codex', 'skills'),
+  hermes: path.join('.hermes', 'skills'),
+  opencode: path.join('.config', 'opencode', 'skills'),
+  copilot: path.join('.copilot', 'skills'),
+  agents: path.join('.agents', 'skills'),
+});
+
+export interface SkillInstallItem {
+  readonly target: string;
+  readonly skill_path: string;
+  readonly stamp_path: string;
+  readonly status: 'installed' | 'dry-run';
+}
+
+interface ParsedInstallArgs {
+  target: string;
+  dryRun: boolean;
+  json: boolean;
+}
+
+function applyInstallBoolFlag(arg: string, state: ParsedInstallArgs): boolean {
+  if (arg === '--dry-run') {
+    state.dryRun = true;
+    return true;
+  }
+  if (arg === '--json') {
+    state.json = true;
+    return true;
+  }
+  return false;
+}
+
+function consumeInstallArg(
+  args: readonly string[],
+  index: number,
+  state: ParsedInstallArgs
+): number {
+  const arg = args[index] ?? '';
+  if (applyInstallBoolFlag(arg, state)) {
+    return 0;
+  }
+  const targetMatch = matchFlagValue(args, index, TARGET_FLAGS);
+  if (targetMatch) {
+    state.target = targetMatch.value;
+    return targetMatch.consumed;
+  }
+  throw new Error(formatUnknownOptionError('install-skill', arg, KNOWN_FLAGS));
+}
+
+function parseInstallSkillArgs(args: readonly string[]): ParsedInstallArgs {
+  const state: ParsedInstallArgs = { target: 'auto', dryRun: false, json: false };
+  for (let i = 0; i < args.length; i += 1) {
+    i += consumeInstallArg(args, i, state);
+  }
+  return state;
+}
+
+function detectAutoSkillTargets(homeDir: string): { target: string; rootDir: string }[] {
+  const found: { target: string; rootDir: string }[] = [];
+  for (const [name, relDir] of Object.entries(GLOBAL_SKILL_TARGET_REL_DIRS)) {
+    const parentRoot = path.join(homeDir, path.dirname(relDir));
+    if (fs.existsSync(parentRoot)) {
+      found.push({ target: name, rootDir: path.join(homeDir, relDir) });
+    }
+  }
+  if (found.length === 0) {
+    found.push({ target: 'agents', rootDir: path.join(homeDir, '.agents', 'skills') });
+  }
+  return found;
+}
+
+function resolveInstallDestinations(
+  target: string,
+  homeDir: string,
+  cwd: string
+): { target: string; rootDir: string }[] {
+  if (target === 'auto') {
+    return detectAutoSkillTargets(homeDir);
+  }
+  if (target === 'all') {
+    return Object.entries(GLOBAL_SKILL_TARGET_REL_DIRS).map(([name, rel]) => ({
+      target: name,
+      rootDir: path.join(homeDir, rel),
+    }));
+  }
+  if (target === 'workspace') {
+    return [{ target: 'workspace', rootDir: path.join(cwd, '.agents', 'skills') }];
+  }
+  const rel = GLOBAL_SKILL_TARGET_REL_DIRS[target];
+  if (rel) {
+    return [{ target, rootDir: path.join(homeDir, rel) }];
+  }
+  return [{ target: 'custom', rootDir: path.resolve(cwd, target) }];
+}
+
+function installSkillToDestination(
+  dest: { target: string; rootDir: string },
+  skillContent: string,
+  dryRun: boolean,
+  baseBoundary: string
+): SkillInstallItem {
+  const skillDir = path.join(dest.rootDir, SKILL_FOLDER_NAME);
+  const skillPath = path.join(skillDir, 'SKILL.md');
+  const stampPath = path.join(skillDir, SKILL_VERSION_STAMP_FILE);
+  assertNoSymlinkSegments(baseBoundary, skillPath);
+  if (dryRun) {
+    return { target: dest.target, skill_path: skillPath, stamp_path: stampPath, status: 'dry-run' };
+  }
+  fs.mkdirSync(skillDir, { recursive: true, mode: 0o755 });
+  fs.writeFileSync(skillPath, skillContent, 'utf8');
+  fs.writeFileSync(stampPath, `${PACKAGE_VERSION}\n`, 'utf8');
+  return { target: dest.target, skill_path: skillPath, stamp_path: stampPath, status: 'installed' };
+}
+
+function formatInstallOutput(
+  items: readonly SkillInstallItem[],
+  dryRun: boolean,
+  json: boolean
+): string {
+  if (json) {
+    return `${JSON.stringify({ version: PACKAGE_VERSION, dry_run: dryRun, installed: items }, null, 2)}\n`;
+  }
+  const header = `Skill ${SKILL_FOLDER_NAME} v${PACKAGE_VERSION} (${dryRun ? 'dry-run' : 'installed'}):`;
+  const lines = [header, ...items.map((i) => `  - [${i.status}] ${i.target}: ${i.skill_path}`)];
+  return `${lines.join('\n')}\n`;
+}
+
+function executeInstallSkill(
+  args: readonly string[],
+  deps: { readonly homeDir?: string; readonly cwd?: string }
+): CliCommandOutput {
+  const homeDir = deps.homeDir ?? os.homedir();
+  const cwd = deps.cwd ?? process.cwd();
+  const parsed = parseInstallSkillArgs(args);
+  const skillContent = readEmbeddedSkillMarkdown();
+  const dests = resolveInstallDestinations(parsed.target, homeDir, cwd);
+  const items = dests.map((dest) => {
+    const boundary = dest.rootDir.startsWith(homeDir) ? homeDir : path.dirname(dest.rootDir);
+    return installSkillToDestination(dest, skillContent, parsed.dryRun, boundary);
+  });
+  return { exitCode: 0, output: formatInstallOutput(items, parsed.dryRun, parsed.json) };
+}
+
+export function runInstallSkillCli(
+  args: readonly string[],
+  deps: { readonly homeDir?: string; readonly cwd?: string } = {}
+): CliCommandOutput {
+  if (hasHelpFlag(args)) {
+    return { exitCode: 0, output: renderSubcommandHelpText('install-skill') };
+  }
+  try {
+    return executeInstallSkill(args, deps);
+  } catch (err) {
+    return formatCliErrorOutput('install-skill', err);
+  }
+}

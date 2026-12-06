@@ -1,0 +1,37 @@
+# Dependencies & build output
+node_modules/
+dist/
+coverage/
+reports/
+.stryker-tmp/
+*.tgz
+*.tsbuildinfo
+
+# Local secrets & environment
+.env
+.env.*
+!.env.example
+
+# Working internal specification (excluded from public repo)
+implementacion.md
+
+# OS / editor artifacts
+.DS_Store
+Thumbs.db
+*.swp
+*.swo
+
+# QA-11X Canonical Hygiene
+.agents/ACTIVE_TASK.md
+.agents/.qa-evidence.json
+.agents/.qa-11x-version
+.agents/.cache/
+.agents/backups/
+.agents/proposals/
+.agents/artifacts/
+.agents/tmp/
+.agents/mcp_config.json
+graphify-out/
+*.11x-backup
+*.11x-incoming
+.agents/**/*.bak

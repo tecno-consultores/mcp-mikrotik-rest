@@ -1,0 +1,10 @@
+dist/
+coverage/
+reports/
+node_modules/
+.stryker-tmp/
+graphify-out/
+package-lock.json
+pnpm-lock.yaml
+implementacion.md
+docs/superpowers/

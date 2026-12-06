@@ -1,0 +1,27 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tecno Consultores
+
+services:
+  qa-runner:
+    image: sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
+    hostname: mcp_mikrotik_qa
+    pull_policy: if_not_present
+    mem_limit: 4g
+    restart: "no"
+    cpus: "${QA_CPU_LIMIT:-2.0}"
+    pids_limit: 512
+    network_mode: none
+    user: "${QA_UID:-1000}:${QA_GID:-1000}"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      TZ: "${TZ:-UTC}"
+      HOME: /tmp
+      NPM_CONFIG_CACHE: /tmp/.npm
+      NODE_OPTIONS: "--max-old-space-size=4096"
+    volumes:
+      - .:/app
+    working_dir: /app
+    command: ["pnpm", "run", "test:unit"]

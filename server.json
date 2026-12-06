@@ -1,0 +1,61 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "io.github.tecno-consultores/mcp-mikrotik-rest",
+  "title": "MikroTik RouterOS v7 REST MCP",
+  "description": "Zero-trust standalone MCP server for MikroTik RouterOS v7.13+ fleets over HTTPS REST with Safe Mode 60s, 36-directive CIS audit, and NIST NVD CVE intelligence.",
+  "version": "1.0.0",
+  "websiteUrl": "https://github.com/tecno-consultores/mcp-mikrotik-rest",
+  "repository": {
+    "url": "https://github.com/tecno-consultores/mcp-mikrotik-rest",
+    "source": "github"
+  },
+  "packages": [
+    {
+      "registryType": "npm",
+      "registryBaseUrl": "https://registry.npmjs.org",
+      "identifier": "@sinfallas/mcp-mikrotik-rest",
+      "version": "1.0.0",
+      "runtimeHint": "npx",
+      "transport": {
+        "type": "stdio"
+      },
+      "environmentVariables": [
+        {
+          "name": "MIKROTIK_HOST",
+          "description": "Target MikroTik RouterOS v7.13+ HTTPS host or URL (single-router mode).",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "https://192.168.88.1"
+        },
+        {
+          "name": "MIKROTIK_USERNAME",
+          "description": "Least-privilege RouterOS REST API username.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "mcp-ro"
+        },
+        {
+          "name": "MIKROTIK_PASSWORD",
+          "description": "RouterOS REST API password (kept strictly in process memory).",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "MIKROTIK_INVENTORY_FILE",
+          "description": "Path to 0600 JSON or YAML multi-router fleet inventory file using password_env references.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "~/.config/mcp-mikrotik-rest/routers.yaml"
+        },
+        {
+          "name": "MIKROTIK_ENABLE_MUTATIONS",
+          "description": "Fail-closed global mutation gate (default false).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "false",
+          "choices": ["false", "true"]
+        }
+      ]
+    }
+  ]
+}

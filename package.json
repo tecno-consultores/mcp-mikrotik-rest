@@ -1,0 +1,101 @@
+{
+  "name": "@sinfallas/mcp-mikrotik-rest",
+  "version": "1.0.0",
+  "mcpName": "io.github.tecno-consultores/mcp-mikrotik-rest",
+  "description": "Zero-trust standalone MCP server for MikroTik RouterOS v7.13+ fleets via native HTTPS REST API with Safe Mode 60s, 36-directive CIS audit, NIST NVD CVE intelligence, and 25 NOC tools.",
+  "keywords": [
+    "mcp",
+    "model-context-protocol",
+    "mikrotik",
+    "routeros",
+    "routeros-v7",
+    "rest-api",
+    "networking",
+    "noc",
+    "isp",
+    "bgp",
+    "ospf",
+    "cis-benchmark",
+    "safe-mode",
+    "cve",
+    "nvd",
+    "mcp-server",
+    "claude",
+    "cursor",
+    "antigravity",
+    "windsurf",
+    "vscode",
+    "codex",
+    "hermes-agent",
+    "gemini-cli"
+  ],
+  "homepage": "https://github.com/tecno-consultores/mcp-mikrotik-rest#readme",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/tecno-consultores/mcp-mikrotik-rest.git"
+  },
+  "bugs": {
+    "url": "https://github.com/tecno-consultores/mcp-mikrotik-rest/issues"
+  },
+  "author": "Tecno Consultores <sinfallas@gmail.com>",
+  "license": "MIT",
+  "type": "module",
+  "main": "./dist/server.js",
+  "types": "./dist/server.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/server.d.ts",
+      "default": "./dist/server.js"
+    }
+  },
+  "bin": {
+    "mcp-mikrotik-rest": "./dist/cli.js"
+  },
+  "files": [
+    "dist",
+    "assets/SKILL.md",
+    "README.md",
+    "LICENSE",
+    "CHANGELOG.md"
+  ],
+  "packageManager": "pnpm@12.25.1",
+  "engines": {
+    "node": ">=20.19.0"
+  },
+  "publishConfig": {
+    "access": "public",
+    "provenance": true
+  },
+  "scripts": {
+    "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli.js",
+    "prepublishOnly": "npm run build",
+    "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
+    "lint": "eslint \"src/**/*.ts\" \"tests/**/*.ts\" --max-warnings 0",
+    "format:check": "prettier --check \"src/**/*.ts\" \"tests/**/*.ts\" \"*.json\" \"*.md\"",
+    "format": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\"",
+    "test": "pnpm run build && vitest run",
+    "test:unit": "pnpm run build && vitest run --coverage",
+    "test:mutation": "stryker run",
+    "pack:check": "npm pack --dry-run"
+  },
+  "dependencies": {
+    "@modelcontextprotocol/sdk": "^1.27.1",
+    "undici": "^7.16.0",
+    "yaml": "^2.7.1",
+    "zod": "^4.6.6"
+  },
+  "devDependencies": {
+    "@eslint/js": "^9.39.2",
+    "@stryker-mutator/core": "^9.0.1",
+    "@stryker-mutator/vitest-runner": "^9.0.1",
+    "@types/node": "^22.19.0",
+    "@vitest/coverage-v8": "^3.2.4",
+    "eslint": "^9.39.2",
+    "eslint-plugin-security": "^3.0.1",
+    "eslint-plugin-sonarjs": "^3.0.6",
+    "prettier": "^3.6.2",
+    "typescript": "^5.9.3",
+    "typescript-eslint": "^8.49.0",
+    "vitest": "^3.2.4"
+  }
+}

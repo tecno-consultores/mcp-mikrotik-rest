@@ -1,0 +1,8 @@
+# SPDX-License-Identifier: MIT
+# Default code owners for @sinfallas/mcp-mikrotik-rest
+
+* @sinfallas
+/src/security/ @sinfallas
+/src/mikrotik/ @sinfallas
+/.github/ @sinfallas
+/architecture/ @sinfallas

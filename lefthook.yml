@@ -1,0 +1,18 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tecno Consultores
+
+min_version: 1.7.0
+
+pre-commit:
+  parallel: false
+  commands:
+    lint-and-typecheck:
+      run: make qa-lint
+    format-check:
+      run: make qa-format
+
+pre-push:
+  parallel: false
+  commands:
+    full-qa:
+      run: make qa-all

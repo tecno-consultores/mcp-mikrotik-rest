@@ -1,0 +1,9 @@
+{
+  "schemaVersion": 3,
+  "tier": "enterprise",
+  "tierConfirmedByUser": true,
+  "lang": "en",
+  "stacks": ["node-backend"],
+  "governanceDocs": {},
+  "ruleZeroEphemeralDocker": true
+}

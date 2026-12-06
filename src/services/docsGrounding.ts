@@ -1,0 +1,270 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tecno Consultores
+
+import {
+  MIKROTIK_LLMS_TXT_URL,
+  assertAllowedDocsUrl,
+  assertAllowedLlmsUrl,
+  safeExternalFetch,
+} from '../security/ssrfGuard.js';
+
+export interface DocIndexEntry {
+  readonly title: string;
+  readonly url: string;
+  readonly category: string;
+  readonly summary: string;
+}
+
+export const OFFLINE_MIKROTIK_DOCS_INDEX: readonly DocIndexEntry[] = Object.freeze([
+  {
+    title: 'REST API',
+    url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/47579162/REST+API',
+    category: 'management',
+    summary:
+      'RouterOS v7 HTTPS REST API endpoints, HTTP verbs PUT/PATCH/DELETE/POST, .proplist and .query RPN syntax.',
+  },
+  {
+    title: 'BGP',
+    url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/328220/BGP',
+    category: 'routing',
+    summary:
+      'RouterOS v7 BGP connection templates, sessions, filters, communities, and BFD integration.',
+  },
+  {
+    title: 'OSPF',
+    url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/328206/OSPF',
+    category: 'routing',
+    summary:
+      'RouterOS v7 OSPF instances, areas, interface templates, authentication, and neighbor state.',
+  },
+  {
+    title: 'Routing Filters',
+    url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/74678285/Route+Selection+and+Filters',
+    category: 'routing',
+    summary: 'RouterOS v7 rule-based routing filter syntax for BGP and OSPF.',
+  },
+  {
+    title: 'Firewall Filter',
+    url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/48660574/Filter',
+    category: 'security',
+    summary: 'Input, forward, output chains, connection-state tracking, and FastTrack rules.',
+  },
+  {
+    title: 'Securing Your Router',
+    url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/328353/Securing+your+router',
+    category: 'security',
+    summary:
+      'Hardening MikroTik services, SSH strong-crypto, MAC server restrictions, and protected-routerboot.',
+  },
+  {
+    title: 'Scheduler',
+    url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/328238/Scheduler',
+    category: 'automation',
+    summary:
+      'RouterOS /system/scheduler policy masks, start-date/start-time, and on-event scripts.',
+  },
+  {
+    title: 'PoE-Out',
+    url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/19136718/PoE-Out',
+    category: 'hardware',
+    summary: 'PoE-out auto-on, forced-on hazards, power budgets, and voltage monitoring.',
+  },
+  {
+    title: 'SFP and Optical Interfaces',
+    url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/220233794/MikroTik+wired+interface+compatibility',
+    category: 'hardware',
+    summary: 'SFP/SFP+/QSFP optical transceiver DDM telemetry and interface compatibility.',
+  },
+  {
+    title: 'Bridging and Switching',
+    url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/328068/Bridging+and+Switching',
+    category: 'switching',
+    summary: 'VLAN filtering, DHCP snooping, L3 hardware offloading, and bridge host tables.',
+  },
+  {
+    title: 'PPPoE',
+    url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/2031625/PPPoE',
+    category: 'isp',
+    summary: 'PPPoE server BRAS sessions, RADIUS accounting, and active session management.',
+  },
+  {
+    title: 'WiFi',
+    url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/224559120/WiFi',
+    category: 'wireless',
+    summary: 'RouterOS v7 wifiwave2/WiFi security WPA3, management-protection, and CAPsMAN.',
+  },
+]);
+
+const DOCS_INDEX_TTL_MS = 24 * 60 * 60 * 1000;
+const DOCS_URL_PREFIX = 'https://manual.mikrotik.com/docs/';
+
+export class DocsIndexCache {
+  private entry: { readonly fetchedAtMs: number; readonly items: readonly DocIndexEntry[] } | null =
+    null;
+
+  get(nowMs: number = Date.now()): readonly DocIndexEntry[] | null {
+    if (!this.entry) {
+      return null;
+    }
+    return nowMs - this.entry.fetchedAtMs < DOCS_INDEX_TTL_MS ? this.entry.items : null;
+  }
+
+  set(items: readonly DocIndexEntry[], nowMs: number = Date.now()): void {
+    this.entry = { fetchedAtMs: nowMs, items };
+  }
+}
+
+function extractLinkBounds(line: string): { closeBracket: number; closeParen: number } | null {
+  if (!line.startsWith('- [')) {
+    return null;
+  }
+  const closeBracket = line.indexOf('](');
+  const closeParen = closeBracket > 0 ? line.indexOf(')', closeBracket + 2) : -1;
+  return closeBracket > 0 && closeParen > closeBracket ? { closeBracket, closeParen } : null;
+}
+
+function parseMarkdownDocLine(line: string, category: string): DocIndexEntry | null {
+  const bounds = extractLinkBounds(line);
+  if (!bounds) {
+    return null;
+  }
+  const url = line.slice(bounds.closeBracket + 2, bounds.closeParen).trim();
+  if (!url.startsWith(DOCS_URL_PREFIX)) {
+    return null;
+  }
+  const tail = line.slice(bounds.closeParen + 1).trim();
+  const summary = tail.startsWith(':') ? tail.slice(1).trim() : '';
+  return { title: line.slice(3, bounds.closeBracket).trim(), url, category, summary };
+}
+
+export function parseLlmsTxt(rawText: string): DocIndexEntry[] {
+  const entries: DocIndexEntry[] = [];
+  let currentCategory = 'general';
+  for (const rawLine of rawText.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (line.startsWith('## ')) {
+      currentCategory = line.slice(3).trim().toLowerCase();
+      continue;
+    }
+    const parsed = parseMarkdownDocLine(line, currentCategory);
+    if (parsed) {
+      entries.push(parsed);
+    }
+  }
+  return entries;
+}
+
+function scoreTitleMatch(titleLower: string, queryLower: string): number {
+  if (titleLower === queryLower) {
+    return 100;
+  }
+  return titleLower.startsWith(queryLower) ? 60 : 0;
+}
+
+function scoreTokenHits(titleLower: string, hay: string, tokens: readonly string[]): number {
+  let score = 0;
+  for (const token of tokens) {
+    if (!hay.includes(token)) {
+      continue;
+    }
+    score += titleLower.includes(token) ? 20 : 10;
+  }
+  return score;
+}
+
+function scoreEntry(entry: DocIndexEntry, queryLower: string, tokens: readonly string[]): number {
+  const titleLower = entry.title.toLowerCase();
+  const hay = `${titleLower} ${entry.category.toLowerCase()} ${entry.summary.toLowerCase()}`;
+  return scoreTitleMatch(titleLower, queryLower) + scoreTokenHits(titleLower, hay, tokens);
+}
+
+function rankDocs(
+  entries: readonly DocIndexEntry[],
+  query: string,
+  category: string | undefined,
+  maxResults: number
+): DocIndexEntry[] {
+  const queryLower = query.trim().toLowerCase();
+  const tokens = queryLower.split(/\s+/).filter((t) => t.length > 0);
+  const catLower = category?.trim().toLowerCase();
+  return entries
+    .filter((e) => !catLower || e.category.toLowerCase().includes(catLower))
+    .map((entry) => ({ entry, score: scoreEntry(entry, queryLower, tokens) }))
+    .filter((x) => x.score > 0)
+    .toSorted((a, b) => b.score - a.score)
+    .slice(0, maxResults)
+    .map((x) => x.entry);
+}
+
+async function fetchLiveDocsIndex(fetchFn?: typeof fetch): Promise<DocIndexEntry[]> {
+  try {
+    const url = assertAllowedLlmsUrl(MIKROTIK_LLMS_TXT_URL);
+    const res = await safeExternalFetch(url, {
+      timeoutMs: 10_000,
+      maxBytes: 1024 * 1024,
+      ...(fetchFn ? { fetchFn } : {}),
+    });
+    return res.status === 200 ? parseLlmsTxt(res.body) : [];
+  } catch {
+    return [];
+  }
+}
+
+async function loadDocsIndex(
+  cache: DocsIndexCache,
+  fetchFn?: typeof fetch
+): Promise<{
+  readonly source: 'live' | 'cache' | 'offline_fallback';
+  readonly items: readonly DocIndexEntry[];
+}> {
+  const cached = cache.get();
+  if (cached) {
+    return { source: 'cache', items: cached };
+  }
+  const live = await fetchLiveDocsIndex(fetchFn);
+  if (live.length > 0) {
+    cache.set(live);
+    return { source: 'live', items: live };
+  }
+  return { source: 'offline_fallback', items: OFFLINE_MIKROTIK_DOCS_INDEX };
+}
+
+export async function searchMikrotikDocs(
+  cache: DocsIndexCache,
+  params: { readonly query: string; readonly category?: string; readonly max_results?: number },
+  fetchFn?: typeof fetch
+): Promise<Record<string, unknown>> {
+  const maxResults = Math.min(Math.max(1, params.max_results ?? 5), 10);
+  const loaded = await loadDocsIndex(cache, fetchFn);
+  const results = rankDocs(loaded.items, params.query, params.category, maxResults);
+  return {
+    query: params.query,
+    source: loaded.source,
+    total_returned: results.length,
+    results,
+  };
+}
+
+export async function getMikrotikDocTopic(
+  params: { readonly doc_path_or_url: string; readonly max_characters?: number },
+  fetchFn?: typeof fetch
+): Promise<Record<string, unknown>> {
+  const url = assertAllowedDocsUrl(params.doc_path_or_url);
+  const maxChars = Math.min(Math.max(256, params.max_characters ?? 8000), 32_000);
+  const res = await safeExternalFetch(url, {
+    timeoutMs: 10_000,
+    maxBytes: 1024 * 1024,
+    ...(fetchFn ? { fetchFn } : {}),
+  });
+  if (res.status !== 200) {
+    throw new Error(`MikroTik documentation returned HTTP ${res.status} for ${url.toString()}`);
+  }
+  const truncated = res.body.length > maxChars;
+  const content = truncated ? res.body.slice(0, maxChars) : res.body;
+  return {
+    url: url.toString(),
+    truncated,
+    character_count: content.length,
+    content,
+  };
+}

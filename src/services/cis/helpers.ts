@@ -1,0 +1,96 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tecno Consultores
+
+import { MikrotikRestError } from '../../mikrotik/client.js';
+import {
+  compareRouterOsVersions,
+  parseRouterOsBool,
+  parseRouterOsVersion,
+  type ParsedRouterOsVersion,
+} from '../../mikrotik/normalizers.js';
+import { REDACTED_VALUE, redactErrorMessage, redactSecrets } from '../../security/redactor.js';
+import type { CisDirectiveFinding, CisDirectiveMeta, CisDirectiveStatus } from './types.js';
+
+const ROS_7_24: ParsedRouterOsVersion = {
+  major: 7,
+  minor: 24,
+  patch: 0,
+  prereleaseKind: 'stable',
+  prereleaseNum: 0,
+  raw: '7.24.0',
+};
+
+export function isChrHardware(resource: Record<string, unknown>): boolean {
+  const board = readStr(resource, 'board-name').toLowerCase();
+  const arch = readStr(resource, 'architecture-name').toLowerCase();
+  const virtualBoard = board.includes('chr') || board.includes('x86');
+  return virtualBoard || arch === 'x86_64' || arch === 'x86';
+}
+
+export function isVersionAtLeast724(rawVersion: unknown): {
+  readonly version: ParsedRouterOsVersion | null;
+  readonly atLeast724: boolean;
+} {
+  const version = typeof rawVersion === 'string' ? parseRouterOsVersion(rawVersion) : null;
+  const atLeast724 = version !== null && compareRouterOsVersions(version, ROS_7_24) >= 0;
+  return { version, atLeast724 };
+}
+
+export function makeFinding(
+  meta: CisDirectiveMeta,
+  status: CisDirectiveStatus,
+  reason: string,
+  evidence: readonly Record<string, unknown>[] = []
+): CisDirectiveFinding {
+  return {
+    id: meta.id,
+    category: meta.category,
+    title: meta.title,
+    status,
+    reason,
+    remediation: meta.remediation,
+    evidence: redactSecrets(evidence.slice(0, 10)),
+  };
+}
+
+export function makeFailClosedFinding(meta: CisDirectiveMeta, err: unknown): CisDirectiveFinding {
+  const isForbidden = err instanceof MikrotikRestError && err.status === 403;
+  const reason = isForbidden
+    ? `INSUFFICIENT_POLICY: HTTP 403 querying RouterOS menu (${redactErrorMessage(err)})`
+    : `ERROR_FAIL_CLOSED: ${redactErrorMessage(err)}`;
+  const remediation = isForbidden
+    ? `${meta.remediation} Grant RouterOS policy "read,policy,rest-api" to evaluate this directive.`
+    : meta.remediation;
+  return {
+    id: meta.id,
+    category: meta.category,
+    title: meta.title,
+    status: 'FAIL_CLOSED',
+    reason,
+    remediation,
+    evidence: [],
+  };
+}
+
+export function isNonDynamicActive(row: Record<string, unknown>): boolean {
+  return !parseRouterOsBool(row.dynamic) && !parseRouterOsBool(row.disabled);
+}
+
+export function scrubSnmpCommunityEvidence(
+  rows: readonly Record<string, unknown>[]
+): Record<string, unknown>[] {
+  return rows.map((row) => redactSecrets({ ...row, name: REDACTED_VALUE }));
+}
+
+export function hasNonEmptyRestriction(value: unknown): boolean {
+  if (typeof value !== 'string') {
+    return false;
+  }
+  const trimmed = value.trim();
+  return trimmed.length > 0 && trimmed !== '0.0.0.0/0' && trimmed !== '::/0';
+}
+
+export function readStr(row: Record<string, unknown>, key: string): string {
+  const val = row[key];
+  return typeof val === 'string' ? val.trim() : '';
+}

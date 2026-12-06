@@ -1,0 +1,122 @@
+// SPDX-License-Identifier: MIT
+// Copyright (C) 2026 Tecno Consultores
+
+import type { MikrotikRestClient } from '../../mikrotik/client.js';
+import {
+  CIS_BASE_CATALOG,
+  CIS_CORP_CATALOG,
+  CIS_ISP_CATALOG,
+  FULL_CIS_CATALOG,
+} from './catalog.js';
+import { isChrHardware, isVersionAtLeast724, makeFailClosedFinding } from './helpers.js';
+import { BASE_RULE_EVALUATORS } from './rulesBase.js';
+import { CORP_RULE_EVALUATORS } from './rulesCorp.js';
+import { ISP_RULE_EVALUATORS } from './rulesIsp.js';
+import type {
+  CisAuditContext,
+  CisDirectiveFinding,
+  CisDirectiveMeta,
+  CisProfile,
+  CisRuleEvaluator,
+} from './types.js';
+
+const ALL_EVALUATORS: Readonly<Record<string, CisRuleEvaluator>> = {
+  ...BASE_RULE_EVALUATORS,
+  ...ISP_RULE_EVALUATORS,
+  ...CORP_RULE_EVALUATORS,
+};
+
+const PROFILE_CATALOGS: Readonly<Record<CisProfile, readonly CisDirectiveMeta[]>> = {
+  all: FULL_CIS_CATALOG,
+  base: CIS_BASE_CATALOG,
+  isp: CIS_ISP_CATALOG,
+  corp: CIS_CORP_CATALOG,
+};
+
+export interface CisAuditReport {
+  readonly router_id: string;
+  readonly profile: CisProfile;
+  readonly routeros_version: string;
+  readonly is_chr: boolean;
+  readonly score: number;
+  readonly summary: {
+    readonly total: number;
+    readonly applicable: number;
+    readonly passed: number;
+    readonly warned: number;
+    readonly failed: number;
+    readonly fail_closed: number;
+    readonly exempt_or_na: number;
+  };
+  readonly findings: readonly CisDirectiveFinding[];
+}
+
+async function evaluateSingleDirective(
+  ctx: CisAuditContext,
+  meta: CisDirectiveMeta
+): Promise<CisDirectiveFinding> {
+  const fn = ALL_EVALUATORS[meta.id];
+  if (!fn) {
+    return makeFailClosedFinding(meta, new Error(`Missing CIS evaluator for ${meta.id}`));
+  }
+  try {
+    return await fn(ctx, meta);
+  } catch (err) {
+    return makeFailClosedFinding(meta, err);
+  }
+}
+
+export function computeCisScore(findings: readonly CisDirectiveFinding[]): {
+  readonly score: number;
+  readonly summary: CisAuditReport['summary'];
+} {
+  const passed = findings.filter((f) => f.status === 'PASS').length;
+  const warned = findings.filter((f) => f.status === 'WARN').length;
+  const failed = findings.filter((f) => f.status === 'FAIL').length;
+  const failClosed = findings.filter((f) => f.status === 'FAIL_CLOSED').length;
+  const exemptOrNa = findings.filter(
+    (f) => f.status === 'EXEMPT_CHR' || f.status === 'NOT_APPLICABLE'
+  ).length;
+  const applicable = findings.length - exemptOrNa;
+  const earned = passed + warned * 0.5;
+  const score = applicable > 0 ? Math.round((earned / applicable) * 100) : 100;
+  return {
+    score,
+    summary: {
+      total: findings.length,
+      applicable,
+      passed,
+      warned,
+      failed,
+      fail_closed: failClosed,
+      exempt_or_na: exemptOrNa,
+    },
+  };
+}
+
+export async function runCisAudit(
+  client: MikrotikRestClient,
+  profile: CisProfile = 'all'
+): Promise<CisAuditReport> {
+  const resource = await client.get<Record<string, unknown>>('system/resource');
+  const { version, atLeast724 } = isVersionAtLeast724(resource.version);
+  const ctx: CisAuditContext = {
+    client,
+    isChr: isChrHardware(resource),
+    isAtLeast724: atLeast724,
+    version,
+    resource,
+  };
+  const directives = PROFILE_CATALOGS[profile];
+  const findings = await Promise.all(directives.map((meta) => evaluateSingleDirective(ctx, meta)));
+  const { score, summary } = computeCisScore(findings);
+  return {
+    router_id: client.router.router_id,
+    profile,
+    routeros_version: typeof resource.version === 'string' ? resource.version : 'unknown',
+    is_chr: ctx.isChr,
+    score,
+    summary,
+    findings,
+  };
+}
