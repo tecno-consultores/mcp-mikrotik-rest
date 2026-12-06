@@ -14,6 +14,7 @@ import {
   parseStrictEnvBoolean,
 } from '../../src/config/env.js';
 import { loadFleetInventory } from '../../src/config/inventory.js';
+import { ALL_TOOL_SPECS } from '../../src/mcp/tools.js';
 import {
   MikrotikClientRegistry,
   MikrotikRestClient,
@@ -398,7 +399,7 @@ describe('mikrotik/client against MockRouterOsServer', () => {
     expect(router.tags).toEqual(['bgp', 'pop-central']);
     expect(router.tls_mode).toBe('system_ca');
 
-    // Guard against doc-vs-code env var drift across README.md and SECURITY.md
+    // Guard against doc-vs-code env var and tool-catalog drift across README.md and SECURITY.md
     expect(readme).toContain('MIKROTIK_USERNAME=');
     expect(readme).toContain('MIKROTIK_TLS_FINGERPRINT_SHA256=');
     expect(readme).toContain('MCP_HTTP_ALLOWED_CIDRS=');
@@ -409,8 +410,18 @@ describe('mikrotik/client against MockRouterOsServer', () => {
     expect(readme).not.toContain('MCP_HTTP_ALLOWLIST_CIDRS');
     expect(readme).not.toContain('MCP_HTTP_BIND_HOST');
     expect(readme).not.toMatch(/MCP_HTTP_AUDIT_LOG=/);
+    expect(readme).not.toContain('bandwidth-test');
+    expect(readme).not.toContain('CPU `>= 75%`');
+    expect(readme).not.toContain('120s TTL');
+    expect(readme).not.toContain('confirm_session_id');
+    expect(readme).not.toContain('256 KiB');
+    expect(readme).not.toContain('Hotspot');
+    for (const spec of ALL_TOOL_SPECS) {
+      expect(readme).toContain(`\`${spec.name}\``);
+    }
     expect(securityDoc).toContain('MIKROTIK_TLS_FINGERPRINT_SHA256');
     expect(securityDoc).not.toMatch(/`MIKROTIK_TLS_FINGERPRINT`/);
     expect(securityDoc).not.toContain('256 KiB');
+    expect(securityDoc).not.toContain('120-second TTL');
   });
 });

@@ -98,17 +98,24 @@ function buildTraceroutePayload(params: LiveDiagnosticParams): Record<string, un
   return payload;
 }
 
+function detectIpv6WithOptionalZone(value: string): 0 | 6 {
+  if (net.isIP(value) === 6) {
+    return 6;
+  }
+  const pct = value.indexOf('%');
+  return pct > 0 && net.isIP(value.slice(0, pct)) === 6 ? 6 : 0;
+}
+
 function detectLiteralIpFamily(raw: string): 0 | 4 | 6 {
   const trimmed = raw.trim();
+  if (trimmed.startsWith('[') && trimmed.endsWith(']')) {
+    return detectIpv6WithOptionalZone(trimmed.slice(1, -1));
+  }
   const direct = net.isIP(trimmed);
   if (direct !== 0) {
     return direct as 4 | 6;
   }
-  const pct = trimmed.indexOf('%');
-  if (pct <= 0) {
-    return 0;
-  }
-  return net.isIP(trimmed.slice(0, pct)) === 6 ? 6 : 0;
+  return detectIpv6WithOptionalZone(trimmed);
 }
 
 function assertAddressMatchesIpVersion(

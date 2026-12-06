@@ -47,6 +47,7 @@ const BEARER_RE = /\b(Bearer)\s+[a-z0-9._~+/-]+=*/gi;
 const BASIC_RE = /\b(Basic)\s+[a-z0-9+/]+=*/gi;
 const AUTH_SCHEME_KV_RE = /\b(authorization\s*[:=]\s*)(?:Bearer|Basic|Token|ApiKey|Digest)\s+\S+/gi;
 const AUTH_KV_RE = /\b(authorization\s*[:=]\s*)\S+/gi;
+const JSON_STRING_KV_RE = /"([A-Za-z][A-Za-z0-9_-]{1,47})"(\s*:\s*)"(?:[^"\\]|\\.)*"/g;
 const DOUBLE_QUOTED_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,47})(\s*[:=]\s*)"(?:[^"\\]|\\.)*"/g;
 const SINGLE_QUOTED_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,47})(\s*[:=]\s*)'(?:[^'\\]|\\.)*'/g;
 const BARE_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,47})(\s*[:=]\s*)[^\s,;]+/g;
@@ -77,6 +78,10 @@ function replaceIfSecretKv(fullMatch: string, key: string, sep: string): string 
   return isSecretKey(key) ? `${key}${sep}${REDACTED_VALUE}` : fullMatch;
 }
 
+function replaceIfSecretJsonKv(fullMatch: string, key: string, sep: string): string {
+  return isSecretKey(key) ? `"${key}"${sep}"${REDACTED_VALUE}"` : fullMatch;
+}
+
 export function scrubSecretStrings(input: string): string {
   return input
     .replace(URL_CREDS_RE, `$1${REDACTED_VALUE}@`)
@@ -84,6 +89,9 @@ export function scrubSecretStrings(input: string): string {
     .replace(BASIC_RE, `$1 ${REDACTED_VALUE}`)
     .replace(AUTH_SCHEME_KV_RE, `$1${REDACTED_VALUE}`)
     .replace(AUTH_KV_RE, `$1${REDACTED_VALUE}`)
+    .replace(JSON_STRING_KV_RE, (match, key: string, sep: string) =>
+      replaceIfSecretJsonKv(match, key, sep)
+    )
     .replace(DOUBLE_QUOTED_KV_RE, (match, key: string, sep: string) =>
       replaceIfSecretKv(match, key, sep)
     )

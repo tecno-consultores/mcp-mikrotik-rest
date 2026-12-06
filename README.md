@@ -139,18 +139,18 @@ Create a dedicated HTTPS REST group and user on each RouterOS v7.13+ router:
 | `mikrotik_list_routers`               | List configured fleet metadata and optional live reachability probe (zero secrets).                                                           |
 | `mikrotik_get_router_health`          | CPU, RAM, uptime, board, RouterOS version, RouterBOARD firmware, temperature, voltage, PSU, fan.                                              |
 | `mikrotik_check_sfp_optical_ddm`      | SFP/SFP+/QSFP optical DOM/DDM Rx/Tx power, temperature, bias, alarms, and thresholds.                                                         |
-| `mikrotik_inspect_interfaces_and_l1`  | Interface status, link-downs, FCS/CRC/pause errors, bridge VLANs, and PoE-out telemetry.                                                      |
+| `mikrotik_inspect_interfaces_and_l1`  | Ethernet L1/L2 counters (flags, degraded speed, MTU/L2MTU, link-downs, RX FCS/CRC errors, drops) and optional bounded traffic sample.         |
 | `mikrotik_get_l2_topology`            | Consolidated MNDP/LLDP/PoE L2 topology graph across single or multiple routers.                                                               |
 | `mikrotik_query_readonly`             | Guarded generic read-only REST query (`GET` / `POST .../print`) with `.proplist`, `.query`, and 5-barrier guard.                              |
-| `mikrotik_inspect_routing_bgp_ospf`   | BGP sessions/templates, OSPF instances/areas/neighbors, and active route summary.                                                             |
+| `mikrotik_inspect_routing_bgp_ospf`   | BGP sessions/connections (redacting `tcp-md5-key`) and OSPF neighbors/instances.                                                              |
 | `mikrotik_query_bgp_looking_glass`    | Exact prefix lookup across RIB/FIB preserving BGP communities (`bgp-communities`, `communities`, `ext-communities`, `large-communities`).     |
-| `mikrotik_inspect_routing_deep`       | VRF, BFD, VRRP, ECMP, MPLS/LDP/VPLS, WireGuard, IPsec, and RADIUS status.                                                                     |
+| `mikrotik_inspect_routing_deep`       | BFD sessions, BGP connections, v7 routing filters, inactive IPv4/IPv6 routes, MPLS/LDP/VPLS, sanitized RADIUS, and passive DNS cache.         |
 | `mikrotik_run_live_diagnostic`        | Bounded `ping` (1..5 packets) or `traceroute` (1..30 hops) with RTT/loss summary and optional `ip_version` (`ipv4`/`ipv6`) target validation. |
-| `mikrotik_run_360_diagnostics`        | Multi-layer L1/L2/L3/health consolidated diagnostic sweep.                                                                                    |
+| `mikrotik_run_360_diagnostics`        | Composite path diagnostic: multi-MTU DF pings (64/512/1472B), correlated recent logs, and bounded Torch on dynamically resolved egress.       |
 | `mikrotik_profile_router_performance` | CPU profiler (`/tool/profile` gated when CPU `>= 95%` unless forced), FastPath/FastTrack/L3HW status, single-core alerts (`>= 90%`).          |
 | `mikrotik_detect_traffic_anomalies`   | Conntrack table utilization, top source/destination talkers, SYN/UDP flood indicators.                                                        |
-| `mikrotik_inspect_isp_services`       | BRAS PPPoE/DHCP/Hotspot sessions, IPAM pool exhaustion, and Simple/Tree QoS queues.                                                           |
-| `mikrotik_get_router_logs`            | Time/topic/severity-filtered RouterOS log entries with secret scrubbing.                                                                      |
+| `mikrotik_inspect_isp_services`       | Scoped ISP/enterprise subsystems (`ppp_bras`, `ipam_pools`, `qos_queues`, `switching_rogue_dhcp`, `sdwan_tunnels`, `wifi_rf`).                |
+| `mikrotik_get_router_logs`            | Severity-, topic-, and text-filtered RouterOS log entries with secret scrubbing.                                                              |
 | `mikrotik_run_cis_audit`              | Canonical 36-directive RouterOS v7 CIS benchmark (`base`, `isp`, `corp`, or `all`), fail-closed.                                              |
 | `mikrotik_check_fleet_cves`           | Correlate fleet RouterOS versions with NIST NVD v2.0 + offline seed CVEs (CVSS `v4.0 -> v3.1 -> v3.0 -> v2.0`).                               |
 | `mikrotik_router_triage_snapshot`     | Rapid single-call NOC triage snapshot (health, critical logs, L1 drops, routing state).                                                       |

@@ -50,13 +50,37 @@ jobs:
             "${NODE_IMAGE}" \
             node -e '
               const fs = require("node:fs");
-              const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+              const { execFileSync } = require("node:child_process");
+              const readJson = (p) => JSON.parse(fs.readFileSync(p, "utf8"));
+              const pkg = readJson("package.json");
+              const srv = readJson("server.json");
+              const claude = readJson(".claude-plugin/plugin.json");
+              const market = readJson(".claude-plugin/marketplace.json");
+              const gemini = readJson("gemini-extension.json");
+              const checks = [
+                ["server.json version", srv.version],
+                ["server.json packages[0].version", srv.packages?.[0]?.version],
+                [".claude-plugin/plugin.json version", claude.version],
+                [".claude-plugin/marketplace.json plugins[0].version", market.plugins?.[0]?.version],
+                ["gemini-extension.json version", gemini.version],
+              ];
+              for (const [label, actual] of checks) {
+                if (actual !== pkg.version) {
+                  console.error(`Version mismatch in ${label}: expected ${pkg.version}, got ${actual}`);
+                  process.exit(1);
+                }
+              }
+              const cliVer = execFileSync(process.execPath, ["dist/cli.js", "--version"], { encoding: "utf8" }).trim();
+              if (cliVer !== pkg.version) {
+                console.error(`Built dist/cli.js --version mismatch: expected ${pkg.version}, got ${cliVer}`);
+                process.exit(1);
+              }
               const expectedTag = `v${pkg.version}`;
               if (process.env.GITHUB_REF_NAME && process.env.GITHUB_REF_NAME !== expectedTag) {
                 console.error(`Tag mismatch: expected ${expectedTag}, got ${process.env.GITHUB_REF_NAME}`);
                 process.exit(1);
               }
-              console.log(`Verified dist/cli.js and tag parity for ${pkg.name}@${pkg.version}`);
+              console.log(`Verified dist/cli.js, manifests, and tag parity for ${pkg.name}@${pkg.version}`);
             '
 
       - name: Publish verified build to npmjs with OIDC provenance (Rule Zero Docker)
@@ -70,6 +94,8 @@ jobs:
             -e HOME=/tmp \
             -e XDG_DATA_HOME=/tmp/.local/share \
             -e NPM_CONFIG_CACHE=/tmp/.npm \
+            -e NPM_CONFIG_UPDATE_NOTIFIER=false \
+            -e CI \
             -e NODE_AUTH_TOKEN \
             -e GITHUB_ACTIONS \
             -e ACTIONS_ID_TOKEN_REQUEST_URL \
@@ -96,5 +122,18 @@ jobs:
                 chmod 600 /tmp/.npmrc
                 export NPM_CONFIG_USERCONFIG=/tmp/.npmrc
               fi
-              npm publish --provenance --access public --ignore-scripts
+              DIST_TAG=$(node -e '\''
+                const fs = require("node:fs");
+                const ver = JSON.parse(fs.readFileSync("package.json", "utf8")).version;
+                const pre = ver.split("+")[0].split("-").slice(1).join("-");
+                if (pre) {
+                  const first = pre.split(".")[0];
+                  process.stdout.write(/^[A-Za-z][A-Za-z0-9-]*$/.test(first) ? first : "next");
+                }
+              '\'')
+              TAG_ARGS=()
+              if [ -n "${DIST_TAG}" ]; then
+                TAG_ARGS=(--tag "${DIST_TAG}")
+              fi
+              npm publish --provenance --access public --ignore-scripts "${TAG_ARGS[@]}"
             '

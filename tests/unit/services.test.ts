@@ -10,7 +10,11 @@ import { parseRuntimeEnv } from '../../src/config/env.js';
 import { loadFleetInventory } from '../../src/config/inventory.js';
 import { MikrotikClientRegistry } from '../../src/mikrotik/client.js';
 import { REDACTED_VALUE } from '../../src/security/redactor.js';
-import { FULL_CIS_CATALOG, runCisAudit } from '../../src/services/cisAudit.js';
+import {
+  FULL_CIS_CATALOG,
+  createMemoizedAuditClient,
+  runCisAudit,
+} from '../../src/services/cisAudit.js';
 import { buildUnifiedDiff, diffRouterConfig } from '../../src/services/configDiff.js';
 import {
   CveFeedCache,
@@ -201,12 +205,36 @@ describe('Domain Services against MockRouterOsServer', () => {
         ip_version: 'ipv6',
       });
       expect(pingLinkLocalV6.ip_version).toBe('ipv6');
+      const pingBracketV6 = await runLiveDiagnostic(edge, {
+        tool: 'ping',
+        target: '[2001:db8::1]',
+        ip_version: 'ipv6',
+      });
+      expect(pingBracketV6.ip_version).toBe('ipv6');
+      const pingBracketZoneV6 = await runLiveDiagnostic(edge, {
+        tool: 'ping',
+        target: '[fe80::1%ether1]',
+        ip_version: 'ipv6',
+      });
+      expect(pingBracketZoneV6.ip_version).toBe('ipv6');
+      const pingMappedV6 = await runLiveDiagnostic(edge, {
+        tool: 'ping',
+        target: '::ffff:192.0.2.1',
+        ip_version: 'ipv6',
+      });
+      expect(pingMappedV6.ip_version).toBe('ipv6');
       const pingHostV4 = await runLiveDiagnostic(edge, {
         tool: 'ping',
         target: 'bad%zone',
         ip_version: 'ipv4',
       });
       expect(pingHostV4.ip_version).toBe('ipv4');
+      const pingNonV6Bracket = await runLiveDiagnostic(edge, {
+        tool: 'ping',
+        target: '[1.1.1.1]',
+        ip_version: 'ipv6',
+      });
+      expect(pingNonV6Bracket.ip_version).toBe('ipv6');
 
       const isInvalidParamsError = (err: unknown): boolean =>
         err instanceof McpError && Number(err.code) === Number(ErrorCode.InvalidParams);
@@ -221,10 +249,19 @@ describe('Domain Services against MockRouterOsServer', () => {
         runLiveDiagnostic(edge, { tool: 'ping', target: 'fe80::1%ether1', ip_version: 'ipv4' })
       ).rejects.toSatisfy(isInvalidParamsError);
       await expect(
+        runLiveDiagnostic(edge, { tool: 'ping', target: '[2001:db8::1]', ip_version: 'ipv4' })
+      ).rejects.toSatisfy(isInvalidParamsError);
+      await expect(
+        runLiveDiagnostic(edge, { tool: 'ping', target: '[fe80::1%ether1]', ip_version: 'ipv4' })
+      ).rejects.toSatisfy(isInvalidParamsError);
+      await expect(
+        runLiveDiagnostic(edge, { tool: 'ping', target: '::ffff:192.0.2.1', ip_version: 'ipv4' })
+      ).rejects.toSatisfy(isInvalidParamsError);
+      await expect(
         runLiveDiagnostic(edge, {
           tool: 'ping',
           target: 'example.com',
-          src_address: '2001:db8::1',
+          src_address: '[2001:db8::1]',
           ip_version: 'ipv4',
         })
       ).rejects.toSatisfy(isInvalidParamsError);
@@ -487,6 +524,46 @@ describe('Domain Services against MockRouterOsServer', () => {
       for (const id of ['CIS-1.04', 'CIS-1.05', 'CIS-1.06']) {
         expect(denied.findings.find((f) => f.id === id)?.status).toBe('FAIL_CLOSED');
       }
+
+      // Canonical cache keys collapse leading '/', default timeoutTier, and equivalent print options
+      getSpy.mockClear();
+      printSpy.mockClear();
+      hwSpy.mockClear();
+      const memo = createMemoizedAuditClient(edge);
+      await Promise.all([
+        memo.get('ip/settings'),
+        memo.get('/ip/settings', 'standard'),
+        memo.get('///ip/settings'),
+      ]);
+      expect(getSpy).toHaveBeenCalledTimes(1);
+      await memo.get('ip/settings', 'diagnostic');
+      expect(getSpy).toHaveBeenCalledTimes(2);
+
+      await Promise.all([
+        memo.getHardwareOptional('interface/wifi'),
+        memo.getHardwareOptional('/interface/wifi', 'standard'),
+      ]);
+      expect(hwSpy).toHaveBeenCalledTimes(1);
+      await memo.getHardwareOptional('interface/wifi', 'diagnostic');
+      expect(hwSpy).toHaveBeenCalledTimes(2);
+
+      await Promise.all([
+        memo.print('user'),
+        memo.print('/user', {}),
+        memo.print('user', { timeoutTier: 'standard', proplist: [], query: [] }),
+      ]);
+      expect(printSpy).toHaveBeenCalledTimes(1);
+      await Promise.all([
+        memo.print('user', { proplist: ['name'], query: ['=disabled=false'] }),
+        memo.print('/user', {
+          query: ['=disabled=false'],
+          proplist: ['name'],
+          timeoutTier: 'standard',
+        }),
+      ]);
+      expect(printSpy).toHaveBeenCalledTimes(2);
+      await memo.print('user', { timeoutTier: 'diagnostic' });
+      expect(printSpy).toHaveBeenCalledTimes(3);
 
       getSpy.mockRestore();
       printSpy.mockRestore();

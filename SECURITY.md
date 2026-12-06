@@ -34,7 +34,7 @@ Every read-only tool request passes through `src/mikrotik/readonlyGuard.ts`:
 1. **Method allowlist:** only `GET` and `POST` to `/print` endpoints.
 2. **Path normalization & traversal rejection:** rejects `..`, encoded slashes (`%2f`, `%5c`), control characters, and query injection.
 3. **Sensitive path denylist:** blocks 32 sensitive/DoS paths including `/user`, `/certificate`, `/file`, `/snmp/community`, `/ip/ipsec/key`, `/system/backup`, `/system/script`, `/system/scheduler`, `/tool/fetch`, `/tool/bandwidth-test`, and `/tool/flood-ping`.
-4. **Action suffix denylist:** blocks mutating REST actions (`/add`, `/set`, `/remove`, `/reset`, `/reboot`, `/shutdown`, `/export`, `/import`, `/enable`, `/disable`, `/run`).
+4. **Mutating verb denylist:** blocks 33 exact mutating REST verbs and 12 mutating prefixes across any path segment (including `/add`, `/set`, `/remove`, `/reset`, `/reboot`, `/shutdown`, `/export`, `/import`, `/enable`, `/disable`, `/run`).
 5. **Response size ceiling:** caps every HTTP response stream at `5 MiB` to prevent router/host memory exhaustion.
 
 ### 4. Double-Lock Mutation Gate & Safe Mode 60s

@@ -7,6 +7,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { parseRuntimeEnv } from '../../src/config/env.js';
 import { loadFleetInventory } from '../../src/config/inventory.js';
@@ -114,12 +115,25 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
       ).rejects.toThrow(/Invalid params/);
 
       // Live diagnostic ip_version validation (-32602 on mismatch, echoed when valid)
+      const isInvalidParamsCode = (err: unknown): boolean =>
+        err instanceof McpError && Number(err.code) === Number(ErrorCode.InvalidParams);
       await expect(
         client.callTool({
           name: 'mikrotik_run_live_diagnostic',
           arguments: { router_id: 'edge-01', tool: 'ping', target: '1.1.1.1', ip_version: 'ipv6' },
         })
-      ).rejects.toThrow(/Invalid params/);
+      ).rejects.toSatisfy(isInvalidParamsCode);
+      await expect(
+        client.callTool({
+          name: 'mikrotik_run_live_diagnostic',
+          arguments: {
+            router_id: 'edge-01',
+            tool: 'ping',
+            target: '[2001:db8::1]',
+            ip_version: 'ipv4',
+          },
+        })
+      ).rejects.toSatisfy(isInvalidParamsCode);
 
       const pingV4Call = await client.callTool({
         name: 'mikrotik_run_live_diagnostic',

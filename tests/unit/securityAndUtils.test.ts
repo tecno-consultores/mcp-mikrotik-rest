@@ -182,6 +182,9 @@ describe('security/redactor', () => {
     expect(scrubSecretStrings('password : "escaped \\"val\\"" api-key = \'it\\\'s\'')).toBe(
       'password : [REDACTED] api-key = [REDACTED]'
     );
+    expect(
+      scrubSecretStrings('{"password": "my \\"secret\\"", "api-key":"tok99", "host": "10.0.0.1"}')
+    ).toBe('{"password": "[REDACTED]", "api-key":"[REDACTED]", "host": "10.0.0.1"}');
     expect(redactSecrets(null)).toBeNull();
     expect(redactSecrets(undefined)).toBeUndefined();
     expect(redactSecrets(42)).toBe(42);

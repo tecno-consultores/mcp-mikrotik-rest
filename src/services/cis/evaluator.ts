@@ -99,6 +99,25 @@ export function computeCisScore(findings: readonly CisDirectiveFinding[]): {
   };
 }
 
+function normalizeAuditMenuPath(menuPath: string): string {
+  let clean = menuPath;
+  while (clean.startsWith('/')) {
+    clean = clean.slice(1);
+  }
+  return clean;
+}
+
+function toCanonicalList(items?: readonly string[]): readonly string[] {
+  return items && items.length > 0 ? items : [];
+}
+
+function buildPrintCacheKey(menuPath: string, options: PrintQueryOptions = {}): string {
+  const cleanPath = normalizeAuditMenuPath(menuPath);
+  const tier = options.timeoutTier ?? 'standard';
+  const parts = [toCanonicalList(options.proplist), toCanonicalList(options.query)];
+  return `print:${cleanPath}:${tier}:${JSON.stringify(parts)}`;
+}
+
 function memoizeAuditRead<T>(
   cache: Map<string, Promise<unknown>>,
   key: string,
@@ -113,25 +132,29 @@ function memoizeAuditRead<T>(
   return pending;
 }
 
-function createMemoizedAuditClient(client: MikrotikRestClient): MikrotikRestClient {
+export function createMemoizedAuditClient(client: MikrotikRestClient): MikrotikRestClient {
   const cache = new Map<string, Promise<unknown>>();
   return Object.assign(Object.create(client) as MikrotikRestClient, {
     get: <T = unknown>(menuPath: string, timeoutTier?: TimeoutTier): Promise<T> =>
-      memoizeAuditRead(cache, `get:${menuPath}:${String(timeoutTier)}`, () =>
-        client.get<T>(menuPath, timeoutTier)
+      memoizeAuditRead(
+        cache,
+        `get:${normalizeAuditMenuPath(menuPath)}:${timeoutTier ?? 'standard'}`,
+        () => client.get<T>(menuPath, timeoutTier)
       ),
     getHardwareOptional: <T = unknown>(
       menuPath: string,
       timeoutTier?: TimeoutTier
     ): Promise<HardwareOptionalResult<T>> =>
-      memoizeAuditRead(cache, `hw:${menuPath}:${String(timeoutTier)}`, () =>
-        client.getHardwareOptional<T>(menuPath, timeoutTier)
+      memoizeAuditRead(
+        cache,
+        `hw:${normalizeAuditMenuPath(menuPath)}:${timeoutTier ?? 'standard'}`,
+        () => client.getHardwareOptional<T>(menuPath, timeoutTier)
       ),
     print: <T = Record<string, unknown>>(
       menuPath: string,
       options?: PrintQueryOptions
     ): Promise<T[]> =>
-      memoizeAuditRead(cache, `print:${menuPath}:${JSON.stringify(options)}`, () =>
+      memoizeAuditRead(cache, buildPrintCacheKey(menuPath, options), () =>
         client.print<T>(menuPath, options)
       ),
   });
