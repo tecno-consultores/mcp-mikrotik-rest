@@ -30,6 +30,7 @@ import {
 } from './cli/commandCatalog.js';
 import { runCompletionCli } from './cli/completion.js';
 import { runDoctorCli } from './cli/doctor.js';
+import { runExportComplianceCli } from './cli/exportCompliance.js';
 import { runInitInventoryCli } from './cli/initInventory.js';
 import { runInstallSkillCli } from './cli/installSkill.js';
 import { runMcpConfigCli } from './cli/mcpConfig.js';
@@ -209,6 +210,7 @@ async function dispatchSubcommand(
     uninstall: () => runUninstallCli(rest),
     completion: () => runCompletionCli(rest),
     doctor: () => runDoctorCli(rest, { env }),
+    'export-compliance': () => runExportComplianceCli(rest, { env }),
     serve: () => runServeCommand(rest, env, isTTY),
   };
   const handler = handlers[spec.name] ?? (() => runServeCommand(rest, env, isTTY));

@@ -8,6 +8,7 @@ import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js'
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import {
   CallToolRequestSchema,
+  ElicitResultSchema,
   ErrorCode,
   GetPromptRequestSchema,
   ListPromptsRequestSchema,
@@ -15,6 +16,9 @@ import {
   ListToolsRequestSchema,
   McpError,
   ReadResourceRequestSchema,
+  type ClientCapabilities,
+  type ElicitRequestFormParams,
+  type ElicitResult,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { FleetInventory } from './config/inventory.js';
 import { getSopPrompt, listSopPrompts } from './mcp/prompts.js';
@@ -26,44 +30,85 @@ import {
   type ToolRuntimeContext,
 } from './mcp/tools.js';
 import { MikrotikClientRegistry } from './mikrotik/client.js';
+import { ConsoleSchemaInspector } from './mikrotik/consoleInspect.js';
 import {
   HttpAuditLogger,
+  HttpRequestAuthenticator,
   SlidingWindowRateLimiter,
   isIpAllowed,
   parseCidrList,
   resolveClientIp,
-  validateBearerToken,
   type CidrRule,
+  type HttpAuditEvent,
+  type ScopedPrincipal,
 } from './security/httpAuth.js';
-import { redactErrorMessage, redactSecrets } from './security/redactor.js';
+import { hasControlCharacters, redactErrorMessage, redactSecrets } from './security/redactor.js';
 import { CveFeedCache } from './services/cveMatcher.js';
 import { FleetStatusCache } from './services/diagnostics.js';
 import { DocsIndexCache } from './services/docsGrounding.js';
-import { MutationPlanner } from './services/mutationPlanner.js';
+import {
+  MutationPlanner,
+  type ApprovalProposalSummary,
+  type HumanApprovalCallback,
+  type HumanApprovalDecision,
+} from './services/mutationPlanner.js';
 import { createStderrLogger, type Logger } from './utils/logger.js';
+import { OtlpSpanRecorder } from './utils/otlpExporter.js';
 import { PACKAGE_NAME, PACKAGE_VERSION } from './utils/version.js';
 
 const MAX_HTTP_JSON_BYTES = 1024 * 1024;
 const HTTP_HEADERS_TIMEOUT_MS = 15_000;
 const HTTP_REQUEST_TIMEOUT_MS = 40_000;
+const OAUTH_METADATA_PATH = '/.well-known/oauth-protected-resource';
+const OAUTH_BEARER_CHALLENGE = `Bearer resource_metadata="${OAUTH_METADATA_PATH}"`;
+
+type RawMcpServer = McpServer['server'];
+
+export interface McpServerInstanceOptions {
+  readonly transportMode?: 'stdio' | 'http';
+  readonly principal?: ScopedPrincipal;
+}
 
 export interface MikrotikServerBundle {
   readonly ctx: ToolRuntimeContext;
   readonly logger: Logger;
-  createMcpServer(): McpServer;
+  readonly otlpRecorder: OtlpSpanRecorder;
+  createMcpServer(options?: McpServerInstanceOptions): McpServer;
   close(): Promise<void>;
+}
+
+export interface RuntimeBundleOptions {
+  readonly logger?: Logger;
+  readonly externalFetchFn?: typeof fetch;
+  readonly otlpRecorder?: OtlpSpanRecorder;
+}
+
+function createOtlpRecorder(
+  inventory: FleetInventory,
+  options: RuntimeBundleOptions
+): OtlpSpanRecorder {
+  if (options.otlpRecorder) {
+    return options.otlpRecorder;
+  }
+  const endpoint = inventory.runtimeConfig.otlpEndpoint;
+  return new OtlpSpanRecorder({
+    ...(endpoint !== undefined ? { endpoint } : {}),
+    ...(options.externalFetchFn ? { fetchFn: options.externalFetchFn } : {}),
+  });
 }
 
 export function createMikrotikRuntimeBundle(
   inventory: FleetInventory,
-  options: { readonly logger?: Logger; readonly externalFetchFn?: typeof fetch } = {}
+  options: RuntimeBundleOptions = {}
 ): MikrotikServerBundle {
   const logger = options.logger ?? createStderrLogger(inventory.runtimeConfig.logLevel);
   const clients = new MikrotikClientRegistry(inventory, logger);
   const statusCache = new FleetStatusCache();
   const cveCache = new CveFeedCache();
   const docsCache = new DocsIndexCache();
-  const mutationPlanner = new MutationPlanner(inventory, clients);
+  const schemaInspector = new ConsoleSchemaInspector();
+  const mutationPlanner = new MutationPlanner(inventory, clients, { schemaInspector });
+  const otlpRecorder = createOtlpRecorder(inventory, options);
   const ctx: ToolRuntimeContext = {
     inventory,
     clients,
@@ -71,13 +116,19 @@ export function createMikrotikRuntimeBundle(
     cveCache,
     docsCache,
     mutationPlanner,
+    schemaInspector,
+    otlpRecorder,
     ...(options.externalFetchFn ? { externalFetchFn: options.externalFetchFn } : {}),
   };
   return {
     ctx,
     logger,
-    createMcpServer: () => buildMcpServerInstance(ctx),
-    close: () => clients.closeAll(),
+    otlpRecorder,
+    createMcpServer: (serverOptions?: McpServerInstanceOptions) =>
+      buildMcpServerInstance(ctx, serverOptions),
+    close: async () => {
+      await Promise.all([clients.closeAll(), otlpRecorder.shutdown()]);
+    },
   };
 }
 
@@ -105,18 +156,85 @@ function formatToolErrorResult(err: unknown): {
   };
 }
 
+function readNonEmptyStringProp(obj: Record<string, unknown>, key: string): string | undefined {
+  const raw = obj[key];
+  return typeof raw === 'string' && raw.length > 0 ? raw : undefined;
+}
+
+function extractOptionalRouterIdFromArgs(args: unknown): string | undefined {
+  if (typeof args !== 'object' || args === null) {
+    return undefined;
+  }
+  return readNonEmptyStringProp(args as Record<string, unknown>, 'router_id');
+}
+
+function buildPrincipalSpanAttributes(
+  principal: ScopedPrincipal | undefined
+): Record<string, unknown> {
+  if (!principal) {
+    return {};
+  }
+  return {
+    'mcp.principal.id': principal.principalId,
+    'mcp.principal.role': principal.role,
+    'mcp.principal.auth_method': principal.authMethod,
+  };
+}
+
+function buildToolSpanAttributes(
+  ctx: ToolRuntimeContext,
+  toolName: string,
+  args: unknown
+): Record<string, unknown> {
+  const routerId = extractOptionalRouterIdFromArgs(args);
+  const profile = ctx.principal?.toolsetProfile ?? ctx.inventory.runtimeConfig.toolsetProfile;
+  return {
+    'mcp.tool.name': toolName,
+    'mcp.method': 'tools/call',
+    'mcp.transport': ctx.transportMode ?? 'stdio',
+    'mcp.toolset.profile': profile,
+    ...buildPrincipalSpanAttributes(ctx.principal),
+    ...(routerId !== undefined ? { 'mikrotik.router_id': routerId } : {}),
+  };
+}
+
+function readStructuredErrorCode(payload: Record<string, unknown>): string {
+  return typeof payload.code === 'string' ? payload.code : 'TOOL_EXECUTION_ERROR';
+}
+
 async function handleToolExecution(
   ctx: ToolRuntimeContext,
   name: string,
   args: unknown
 ): Promise<Record<string, unknown>> {
+  const span = ctx.otlpRecorder?.startSpan(
+    'mcp.tools.call',
+    buildToolSpanAttributes(ctx, name, args),
+    'server'
+  );
   try {
-    return (await dispatchToolCall(ctx, name, args)) as unknown as Record<string, unknown>;
+    const result = (await dispatchToolCall(ctx, name, args)) as unknown as Record<string, unknown>;
+    span?.end({ status: 'ok', attributes: { 'mcp.outcome': 'ok' } });
+    return result;
   } catch (err) {
     if (err instanceof McpError) {
+      span?.end({
+        status: 'error',
+        statusMessage: err.message,
+        attributes: { 'mcp.outcome': 'error', 'mcp.error.code': String(err.code) },
+      });
       throw err;
     }
-    return formatToolErrorResult(err);
+    const formatted = formatToolErrorResult(err);
+    span?.end({
+      status: 'error',
+      statusMessage: redactErrorMessage(err),
+      attributes: {
+        'mcp.outcome': 'error',
+        'mcp.error.code': readStructuredErrorCode(formatted.structuredContent),
+      },
+    });
+    return formatted;
   }
 }
 
@@ -127,7 +245,100 @@ function rethrowRedactedMcpError(err: unknown): never {
   throw new McpError(ErrorCode.InternalError, redactErrorMessage(err));
 }
 
-export function buildMcpServerInstance(ctx: ToolRuntimeContext): McpServer {
+function clientSupportsFormElicitation(caps: ClientCapabilities | undefined): boolean {
+  const elicit = caps?.elicitation;
+  if (!elicit) {
+    return false;
+  }
+  return elicit.form !== undefined || elicit.url === undefined;
+}
+
+function buildElicitationFormParams(proposal: ApprovalProposalSummary): ElicitRequestFormParams {
+  const paths = proposal.rest_paths.join(', ');
+  const message = [
+    `Approve MikroTik Safe Mode change (${proposal.safemode_seconds}s rollback timer)`,
+    `Router: ${proposal.router_id} | Proposal: ${proposal.proposal_id} | Mode: ${proposal.plan_mode} (${proposal.steps_count} step(s))`,
+    `Paths: ${paths}`,
+    `Justification: ${proposal.justification}`,
+    `Rollback script preview:\n${proposal.rollback_script_preview}`,
+  ].join('\n');
+  return {
+    mode: 'form',
+    message,
+    requestedSchema: {
+      type: 'object',
+      properties: {
+        approve: {
+          type: 'boolean',
+          title: 'Approve network change',
+          description: 'Confirm execution of this Safe Mode change and its rollback script.',
+          default: false,
+        },
+        operator_note: {
+          type: 'string',
+          title: 'Operator note (optional)',
+          description: 'Optional change ticket or approval comment.',
+        },
+      },
+      required: ['approve'],
+    },
+  };
+}
+
+function interpretElicitationResult(result: ElicitResult): HumanApprovalDecision {
+  if (result.action !== 'accept') {
+    return { approved: false, reason: `Operator ${result.action}ed elicitation prompt.` };
+  }
+  return result.content?.approve === true
+    ? { approved: true }
+    : { approved: false, reason: 'Operator did not check the approval confirmation box.' };
+}
+
+async function sendFormElicitationRequest(
+  rawServer: RawMcpServer,
+  params: ElicitRequestFormParams
+): Promise<ElicitResult> {
+  if (rawServer.getClientCapabilities()?.elicitation?.form !== undefined) {
+    return await rawServer.elicitInput(params);
+  }
+  return await rawServer.request({ method: 'elicitation/create', params }, ElicitResultSchema);
+}
+
+function createElicitationApprovalCallback(rawServer: RawMcpServer): HumanApprovalCallback {
+  return async (proposal) => {
+    const result = await sendFormElicitationRequest(
+      rawServer,
+      buildElicitationFormParams(proposal)
+    );
+    return interpretElicitationResult(result);
+  };
+}
+
+function resolveCallContext(
+  baseCtx: ToolRuntimeContext,
+  rawServer: RawMcpServer,
+  transportMode: 'stdio' | 'http'
+): ToolRuntimeContext {
+  // REVIEW FOCUS #1: Never attach interactive elicitation on stateless HTTP transport
+  if (transportMode !== 'stdio') {
+    return baseCtx;
+  }
+  if (!clientSupportsFormElicitation(rawServer.getClientCapabilities())) {
+    return baseCtx;
+  }
+  return { ...baseCtx, requestHumanApproval: createElicitationApprovalCallback(rawServer) };
+}
+
+export function buildMcpServerInstance(
+  ctx: ToolRuntimeContext,
+  options: McpServerInstanceOptions = {}
+): McpServer {
+  const transportMode = options.transportMode ?? 'stdio';
+  const effectiveCtx: ToolRuntimeContext = {
+    ...ctx,
+    transportMode,
+    ...(options.principal ? { principal: options.principal } : {}),
+  };
   const mcpServer = new McpServer(
     { name: PACKAGE_NAME, version: PACKAGE_VERSION },
     { capabilities: { tools: {}, prompts: {}, resources: {} } }
@@ -135,12 +346,17 @@ export function buildMcpServerInstance(ctx: ToolRuntimeContext): McpServer {
   const raw = mcpServer.server;
 
   raw.setRequestHandler(ListToolsRequestSchema, () => ({
-    tools: listExposedTools(ctx.inventory.runtimeConfig.enableMutations),
+    tools: listExposedTools({
+      enableMutations: effectiveCtx.inventory.runtimeConfig.enableMutations,
+      toolsetProfile: effectiveCtx.inventory.runtimeConfig.toolsetProfile,
+      ...(effectiveCtx.principal ? { principal: effectiveCtx.principal } : {}),
+    }),
   }));
 
-  raw.setRequestHandler(CallToolRequestSchema, async (request) =>
-    handleToolExecution(ctx, request.params.name, request.params.arguments)
-  );
+  raw.setRequestHandler(CallToolRequestSchema, async (request) => {
+    const callCtx = resolveCallContext(effectiveCtx, raw, transportMode);
+    return await handleToolExecution(callCtx, request.params.name, request.params.arguments);
+  });
 
   raw.setRequestHandler(ListPromptsRequestSchema, () => ({
     prompts: listSopPrompts(),
@@ -160,7 +376,7 @@ export function buildMcpServerInstance(ctx: ToolRuntimeContext): McpServer {
 
   raw.setRequestHandler(ReadResourceRequestSchema, async (request) => {
     try {
-      return await readMikrotikResource(ctx, request.params.uri);
+      return await readMikrotikResource(effectiveCtx, request.params.uri);
     } catch (err) {
       return rethrowRedactedMcpError(err);
     }
@@ -170,34 +386,77 @@ export function buildMcpServerInstance(ctx: ToolRuntimeContext): McpServer {
 }
 
 export async function startStdioMcpServer(bundle: MikrotikServerBundle): Promise<McpServer> {
-  const server = bundle.createMcpServer();
+  const server = bundle.createMcpServer({ transportMode: 'stdio' });
   const transport = new StdioServerTransport();
   await server.connect(transport);
   bundle.logger.info('MCP MikroTik REST server started in stdio mode', {
     version: PACKAGE_VERSION,
     mutations_enabled: bundle.ctx.inventory.runtimeConfig.enableMutations,
+    toolset_profile: bundle.ctx.inventory.runtimeConfig.toolsetProfile,
+    approval_mode: bundle.ctx.inventory.runtimeConfig.approvalMode,
     routers_count: bundle.ctx.inventory.listRouters().length,
   });
   return server;
 }
 
 interface HttpSecurityState {
-  readonly bearerToken: string;
+  readonly authenticator: HttpRequestAuthenticator;
   readonly cidrRules: readonly CidrRule[];
+  readonly host: string;
+  port: number;
   readonly trustProxy: boolean;
   readonly trustedProxyHops: number;
   readonly rateLimiter: SlidingWindowRateLimiter;
   readonly auditLogger: HttpAuditLogger;
 }
 
-function buildHttpSecurityState(bundle: MikrotikServerBundle): HttpSecurityState {
-  const httpCfg = bundle.ctx.inventory.runtimeConfig.http;
-  if (!httpCfg.bearerToken || httpCfg.bearerToken.length < 32) {
+function pickDefinedStrings<T extends Record<string, string | undefined>>(
+  entries: T
+): Partial<Record<keyof T, string>> {
+  const out: Partial<Record<keyof T, string>> = {};
+  for (const [k, v] of Object.entries(entries)) {
+    if (v !== undefined) {
+      out[k as keyof T] = v;
+    }
+  }
+  return out;
+}
+
+function buildHttpAuthenticator(bundle: MikrotikServerBundle): HttpRequestAuthenticator {
+  const cfg = bundle.ctx.inventory.runtimeConfig;
+  const httpCfg = cfg.http;
+  if (httpCfg.bearerToken !== undefined && httpCfg.bearerToken.length < 32) {
     throw new McpError(
       ErrorCode.InvalidParams,
       'HTTP mode requires MCP_HTTP_BEARER_TOKEN with at least 32 characters.'
     );
   }
+  const authenticator = new HttpRequestAuthenticator({
+    ...pickDefinedStrings({
+      bearerToken: httpCfg.bearerToken,
+      scopedTokensFile: httpCfg.scopedTokensFile,
+      jwtPubkeyPath: httpCfg.jwtPubkeyPath,
+      jwtIssuer: httpCfg.jwtIssuer,
+      jwtAudience: httpCfg.jwtAudience,
+    }),
+    defaultToolsetProfile: cfg.toolsetProfile,
+    skipPermsCheck: cfg.skipPermsCheck,
+  });
+  if (!authenticator.isConfigured) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      'HTTP mode requires MCP_HTTP_BEARER_TOKEN with at least 32 characters, MCP_HTTP_SCOPED_TOKENS_FILE, or MCP_HTTP_JWT_PUBKEY_PATH.'
+    );
+  }
+  return authenticator;
+}
+
+function buildHttpSecurityState(
+  bundle: MikrotikServerBundle,
+  targetPort: number
+): HttpSecurityState {
+  const httpCfg = bundle.ctx.inventory.runtimeConfig.http;
+  const authenticator = buildHttpAuthenticator(bundle);
   if (!httpCfg.allowedCidrs) {
     throw new McpError(
       ErrorCode.InvalidParams,
@@ -205,8 +464,10 @@ function buildHttpSecurityState(bundle: MikrotikServerBundle): HttpSecurityState
     );
   }
   return {
-    bearerToken: httpCfg.bearerToken,
+    authenticator,
     cidrRules: parseCidrList(httpCfg.allowedCidrs),
+    host: httpCfg.host,
+    port: targetPort,
     trustProxy: httpCfg.trustProxy,
     trustedProxyHops: httpCfg.trustedProxyHops,
     rateLimiter: new SlidingWindowRateLimiter({ readLimit: 60, mutationLimit: 15 }),
@@ -314,13 +575,18 @@ interface AccessDenial {
   readonly status: number;
   readonly error: string;
   readonly headers?: Readonly<Record<string, string>>;
+  readonly principal?: ScopedPrincipal;
 }
 
-function checkHttpRouteAndMethod(req: IncomingMessage): AccessDenial | null {
-  if ((req.url ?? '').split('?')[0] !== '/mcp') {
+function extractRequestPathname(req: IncomingMessage): string {
+  return (req.url ?? '').split('?')[0] ?? '';
+}
+
+function checkMcpRouteAndMethod(pathname: string, method: string | undefined): AccessDenial | null {
+  if (pathname !== '/mcp') {
     return { status: 404, error: 'Not Found' };
   }
-  if (req.method !== 'POST') {
+  if (method !== 'POST') {
     return {
       status: 405,
       error: 'Method Not Allowed: stateless HTTP accepts POST /mcp only.',
@@ -335,32 +601,118 @@ function isJsonContentType(raw: string | undefined): boolean {
   return mediaType === 'application/json';
 }
 
-function checkHttpAccessControl(
+type HttpAuthOutcome =
+  | { readonly ok: true; readonly principal: ScopedPrincipal }
+  | { readonly ok: false; readonly denial: AccessDenial };
+
+function resolveBearerChallengeHeader(sec: HttpSecurityState): string {
+  return sec.authenticator.hasJwtVerifier ? OAUTH_BEARER_CHALLENGE : 'Bearer';
+}
+
+function authenticateMcpPostRequest(
   req: IncomingMessage,
-  sec: HttpSecurityState,
-  clientIp: string
-): AccessDenial | null {
-  if (!isIpAllowed(clientIp, sec.cidrRules)) {
-    return { status: 403, error: 'Forbidden: client IP outside MCP_HTTP_ALLOWED_CIDRS.' };
-  }
-  const routeErr = checkHttpRouteAndMethod(req);
+  sec: HttpSecurityState
+): HttpAuthOutcome {
+  const routeErr = checkMcpRouteAndMethod(extractRequestPathname(req), req.method);
   if (routeErr) {
-    return routeErr;
+    return { ok: false, denial: routeErr };
   }
-  if (!validateBearerToken(req.headers.authorization, sec.bearerToken)) {
+  const principal = sec.authenticator.authenticate(req.headers.authorization);
+  if (!principal) {
     return {
-      status: 401,
-      error: 'Unauthorized: missing or invalid Bearer token.',
-      headers: { 'WWW-Authenticate': 'Bearer' },
+      ok: false,
+      denial: {
+        status: 401,
+        error: 'Unauthorized: missing or invalid Bearer token.',
+        headers: { 'WWW-Authenticate': resolveBearerChallengeHeader(sec) },
+      },
     };
   }
   if (!isJsonContentType(req.headers['content-type'])) {
     return {
-      status: 415,
-      error: 'Unsupported Media Type: Content-Type must be application/json.',
+      ok: false,
+      denial: {
+        status: 415,
+        error: 'Unsupported Media Type: Content-Type must be application/json.',
+        principal,
+      },
     };
   }
-  return null;
+  return { ok: true, principal };
+}
+
+function buildPrincipalAuditFields(
+  principal: ScopedPrincipal | undefined
+): Pick<HttpAuditEvent, 'principalId' | 'authMethod' | 'role'> {
+  if (!principal) {
+    return {};
+  }
+  return {
+    principalId: principal.principalId,
+    authMethod: principal.authMethod,
+    role: principal.role,
+  };
+}
+
+function isCleanHostHeader(rawHost: string): boolean {
+  return rawHost.length > 0 && !hasControlCharacters(rawHost) && !rawHost.includes('/');
+}
+
+function resolveOAuthResourceUrl(req: IncomingMessage, sec: HttpSecurityState): string {
+  const rawHost = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
+  const hostAuthority = isCleanHostHeader(rawHost) ? rawHost : `${sec.host}:${sec.port}`;
+  return `http://${hostAuthority}/mcp`;
+}
+
+function writeOAuthMethodNotAllowed(
+  req: IncomingMessage,
+  res: ServerResponse,
+  sec: HttpSecurityState,
+  meta: { readonly clientIp: string; readonly startedAt: number }
+): void {
+  writeJsonHttpResponse(res, 405, { error: 'Method Not Allowed' }, { Allow: 'GET' });
+  sec.auditLogger.log({
+    timestamp: new Date().toISOString(),
+    clientIp: meta.clientIp,
+    method: req.method ?? 'UNKNOWN',
+    status: 405,
+    outcome: 'denied',
+    durationMs: Date.now() - meta.startedAt,
+  });
+}
+
+function writeOAuthMetadataResult(
+  res: ServerResponse,
+  sec: HttpSecurityState,
+  meta: { readonly clientIp: string; readonly startedAt: number },
+  doc: Record<string, unknown> | null
+): void {
+  const status = doc ? 200 : 404;
+  writeJsonHttpResponse(res, status, doc ?? { error: 'Not Found' });
+  sec.auditLogger.log({
+    timestamp: new Date().toISOString(),
+    clientIp: meta.clientIp,
+    method: 'GET',
+    status,
+    outcome: doc ? 'ok' : 'denied',
+    durationMs: Date.now() - meta.startedAt,
+  });
+}
+
+function handleOAuthMetadataRequest(
+  req: IncomingMessage,
+  res: ServerResponse,
+  sec: HttpSecurityState,
+  meta: { readonly clientIp: string; readonly startedAt: number }
+): void {
+  if (req.method !== 'GET') {
+    writeOAuthMethodNotAllowed(req, res, sec, meta);
+    return;
+  }
+  const doc = sec.authenticator.getOAuthProtectedResourceMetadata(
+    resolveOAuthResourceUrl(req, sec)
+  );
+  writeOAuthMetadataResult(res, sec, meta, doc);
 }
 
 async function closeSilently(closer: { close(): Promise<void> }): Promise<void> {
@@ -369,17 +721,16 @@ async function closeSilently(closer: { close(): Promise<void> }): Promise<void> 
 
 async function dispatchStatelessMcpPost(
   bundle: MikrotikServerBundle,
-  req: IncomingMessage,
-  res: ServerResponse,
+  ctx: AuthorizedHttpContext,
   parsedBody: unknown
 ): Promise<void> {
-  const server = bundle.createMcpServer();
+  const server = bundle.createMcpServer({ transportMode: 'http', principal: ctx.principal });
   const transport = new StreamableHTTPServerTransport({
     enableJsonResponse: true,
   });
   try {
     await server.connect(transport);
-    await transport.handleRequest(req, res, parsedBody);
+    await transport.handleRequest(ctx.req, ctx.res, parsedBody);
   } finally {
     await closeSilently(transport);
     await closeSilently(server);
@@ -465,6 +816,24 @@ function resolveRequestClientIp(req: IncomingMessage, sec: HttpSecurityState): s
   return resolveClientIp(req.socket.remoteAddress, xff, sec.trustProxy, sec.trustedProxyHops);
 }
 
+function writeDeniedHttpResponse(
+  res: ServerResponse,
+  sec: HttpSecurityState,
+  meta: { readonly req: IncomingMessage; readonly clientIp: string; readonly startedAt: number },
+  denial: AccessDenial
+): void {
+  writeJsonHttpResponse(res, denial.status, { error: denial.error }, denial.headers);
+  sec.auditLogger.log({
+    timestamp: new Date().toISOString(),
+    clientIp: meta.clientIp,
+    method: meta.req.method ?? 'UNKNOWN',
+    ...buildPrincipalAuditFields(denial.principal),
+    status: denial.status,
+    outcome: 'denied',
+    durationMs: Date.now() - meta.startedAt,
+  });
+}
+
 async function handleStatelessHttpRequest(
   bundle: MikrotikServerBundle,
   sec: HttpSecurityState,
@@ -473,25 +842,43 @@ async function handleStatelessHttpRequest(
 ): Promise<void> {
   const startedAt = Date.now();
   const clientIp = resolveRequestClientIp(req, sec);
-  const denied = checkHttpAccessControl(req, sec, clientIp);
-  if (denied) {
-    writeJsonHttpResponse(res, denied.status, { error: denied.error }, denied.headers);
-    sec.auditLogger.log({
-      timestamp: new Date().toISOString(),
-      clientIp,
-      method: req.method ?? 'UNKNOWN',
-      status: denied.status,
-      outcome: 'denied',
-      durationMs: Date.now() - startedAt,
-    });
+  if (!isIpAllowed(clientIp, sec.cidrRules)) {
+    const cidrDenial: AccessDenial = {
+      status: 403,
+      error: 'Forbidden: client IP outside MCP_HTTP_ALLOWED_CIDRS.',
+    };
+    writeDeniedHttpResponse(res, sec, { req, clientIp, startedAt }, cidrDenial);
     return;
   }
-  await processAuthorizedHttpRequest(bundle, sec, { req, res, clientIp, startedAt });
+  if (extractRequestPathname(req) === OAUTH_METADATA_PATH) {
+    handleOAuthMetadataRequest(req, res, sec, { clientIp, startedAt });
+    return;
+  }
+  const authOutcome = authenticateMcpPostRequest(req, sec);
+  if (!authOutcome.ok) {
+    writeDeniedHttpResponse(res, sec, { req, clientIp, startedAt }, authOutcome.denial);
+    return;
+  }
+  await processAuthorizedHttpRequest(bundle, sec, {
+    req,
+    res,
+    clientIp,
+    startedAt,
+    principal: authOutcome.principal,
+  });
+}
+
+interface AuthorizedHttpContext {
+  readonly req: IncomingMessage;
+  readonly res: ServerResponse;
+  readonly clientIp: string;
+  readonly startedAt: number;
+  readonly principal: ScopedPrincipal;
 }
 
 function writeRejectedHttpOutcome(
   sec: HttpSecurityState,
-  ctx: { req: IncomingMessage; res: ServerResponse; clientIp: string; startedAt: number },
+  ctx: AuthorizedHttpContext,
   parsed: Extract<ParsedHttpBodyOutcome, { readonly ok: false }>
 ): void {
   writeJsonHttpResponse(ctx.res, parsed.status, { error: parsed.error }, parsed.headers);
@@ -503,6 +890,7 @@ function writeRejectedHttpOutcome(
     clientIp: ctx.clientIp,
     method: 'POST',
     ...(parsed.toolName ? { toolName: parsed.toolName } : {}),
+    ...buildPrincipalAuditFields(ctx.principal),
     status: parsed.status,
     outcome: 'rejected',
     durationMs: Date.now() - ctx.startedAt,
@@ -512,19 +900,20 @@ function writeRejectedHttpOutcome(
 async function processAuthorizedHttpRequest(
   bundle: MikrotikServerBundle,
   sec: HttpSecurityState,
-  ctx: { req: IncomingMessage; res: ServerResponse; clientIp: string; startedAt: number }
+  ctx: AuthorizedHttpContext
 ): Promise<void> {
   const parsed = await parseAndRateLimitHttpBody(ctx.req, sec, ctx.clientIp);
   if (!parsed.ok) {
     writeRejectedHttpOutcome(sec, ctx, parsed);
     return;
   }
-  await dispatchStatelessMcpPost(bundle, ctx.req, ctx.res, parsed.body);
+  await dispatchStatelessMcpPost(bundle, ctx, parsed.body);
   sec.auditLogger.log({
     timestamp: new Date().toISOString(),
     clientIp: ctx.clientIp,
     method: 'POST',
     ...(parsed.toolName ? { toolName: parsed.toolName } : {}),
+    ...buildPrincipalAuditFields(ctx.principal),
     status: ctx.res.statusCode,
     outcome: ctx.res.statusCode >= 400 ? 'error' : 'ok',
     durationMs: Date.now() - ctx.startedAt,
@@ -577,9 +966,9 @@ export async function startStatelessHttpMcpServer(
   bundle: MikrotikServerBundle,
   overridePort?: number
 ): Promise<StartedHttpServer> {
-  const sec = buildHttpSecurityState(bundle);
   const host = bundle.ctx.inventory.runtimeConfig.http.host;
   const targetPort = overridePort ?? bundle.ctx.inventory.runtimeConfig.http.port;
+  const sec = buildHttpSecurityState(bundle, targetPort);
   const httpServer = http.createServer((req, res) => {
     applyOshpSecurityHeaders(res);
     handleStatelessHttpRequest(bundle, sec, req, res).catch((err: unknown) => {
@@ -591,11 +980,15 @@ export async function startStatelessHttpMcpServer(
   await listenHttpServer(httpServer, targetPort, host);
   const addr = httpServer.address();
   const actualPort = addr && typeof addr === 'object' ? addr.port : targetPort;
+  sec.port = actualPort;
   bundle.logger.info('MCP MikroTik REST server started in stateless HTTP mode', {
     host,
     port: actualPort,
     endpoint: '/mcp',
+    oauth_metadata_endpoint: OAUTH_METADATA_PATH,
     mutations_enabled: bundle.ctx.inventory.runtimeConfig.enableMutations,
+    toolset_profile: bundle.ctx.inventory.runtimeConfig.toolsetProfile,
+    approval_mode: bundle.ctx.inventory.runtimeConfig.approvalMode,
   });
   return {
     host,

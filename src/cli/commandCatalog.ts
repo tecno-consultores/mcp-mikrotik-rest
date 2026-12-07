@@ -6,6 +6,7 @@ import { CLI_BIN_NAME, PACKAGE_NAME, PACKAGE_VERSION } from '../utils/version.js
 export type CanonicalSubcommandName =
   | 'serve'
   | 'doctor'
+  | 'export-compliance'
   | 'init-inventory'
   | 'install-skill'
   | 'mcp-config'
@@ -60,11 +61,55 @@ export const CLI_COMMAND_CATALOG: readonly CliSubcommandSpec[] = Object.freeze([
     aliases: [],
     usage: '[--offline] [--json]',
     summary:
-      'Verify inventory, 0600 perms, HTTPS/TOFU, RouterOS >=7.13, npx caches, IDE & skill drift',
+      'Verify inventory, 0600 perms, HTTPS/TOFU, RouterOS >=7.13, TLS certs, npx caches, IDE & skill drift',
     flags: [
       { long: '--offline', desc: 'Skip remote npmjs and manual.mikrotik.com network checks' },
       { long: '--json', desc: 'Emit machine-readable JSON output' },
       { long: '--help', short: '-h', desc: 'Show help for doctor' },
+    ],
+  },
+  {
+    name: 'export-compliance',
+    aliases: [],
+    usage:
+      '[--format sarif|rosgrid-bundle] [--output <file>] [--router <id>] [--profile all|base|isp|corp] [--online-cve] [--fail-on-critical]',
+    summary:
+      'Export fleet CIS + CVE + TLS certificate compliance to local 0600 SARIF 2.1.0 or RoSGrid bundle',
+    flags: [
+      {
+        long: '--format',
+        short: '-f',
+        argLabel: '<format>',
+        values: ['sarif', 'rosgrid-bundle'],
+        desc: 'Export format: sarif (default) or rosgrid-bundle',
+      },
+      {
+        long: '--output',
+        short: '-o',
+        argLabel: '<file>',
+        desc: 'Write compliance report locally with 0600 permissions (prints JSON summary)',
+      },
+      {
+        long: '--router',
+        short: '-r',
+        argLabel: '<router_id>',
+        desc: 'Optional single router_id to evaluate (default: entire fleet)',
+      },
+      {
+        long: '--profile',
+        argLabel: '<profile>',
+        values: ['all', 'base', 'isp', 'corp'],
+        desc: 'CIS benchmark profile (default: all)',
+      },
+      {
+        long: '--online-cve',
+        desc: 'Query live NIST NVD v2.0 API instead of offline CVE seed catalog',
+      },
+      {
+        long: '--fail-on-critical',
+        desc: 'Exit with code 2 when any critical CIS, CVE, or TLS certificate finding is detected',
+      },
+      { long: '--help', short: '-h', desc: 'Show help for export-compliance' },
     ],
   },
   {

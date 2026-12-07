@@ -2,6 +2,9 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import { ErrorCode, McpError, type Tool } from '@modelcontextprotocol/sdk/types.js';
+import type { ScopedPrincipal, ToolsetProfileName } from '../security/rbac.js';
+import type { DualToolResult } from './schemas.js';
+import { assertToolAuthorizedForRequest, isToolAuthorizedForRequest } from './toolProfiles.js';
 import { MUTATION_TOOL_NAMES, TOOL_ANNOTATIONS } from './tools/annotations.js';
 import { DIAGNOSTIC_TOOLS } from './tools/diagnostics.js';
 import { INVENTORY_TOOLS } from './tools/inventory.js';
@@ -9,7 +12,6 @@ import { MUTATION_TOOLS } from './tools/mutations.js';
 import { ROUTING_TOOLS } from './tools/routing.js';
 import { SECURITY_AND_DOCS_TOOLS } from './tools/security.js';
 import type { RegisteredToolSpec, ToolRuntimeContext } from './tools/types.js';
-import type { DualToolResult } from './schemas.js';
 
 export { MUTATION_TOOL_NAMES, TOOL_ANNOTATIONS };
 export type { RegisteredToolSpec, ToolRuntimeContext };
@@ -28,9 +30,26 @@ export const ALL_TOOL_SPECS: readonly RegisteredToolSpec[] = Object.freeze([
 
 const TOOL_MAP = new Map<string, RegisteredToolSpec>(ALL_TOOL_SPECS.map((t) => [t.name, t]));
 
-export function listExposedTools(enableMutations: boolean): Tool[] {
-  const specs = enableMutations ? ALL_TOOL_SPECS : READONLY_TOOL_SPECS;
-  return specs.map((spec) => spec.definition);
+export interface ToolExposureOptions {
+  readonly enableMutations: boolean;
+  readonly toolsetProfile?: ToolsetProfileName;
+  readonly principal?: ScopedPrincipal;
+}
+
+function normalizeExposureOptions(input: boolean | ToolExposureOptions): ToolExposureOptions {
+  return typeof input === 'boolean' ? { enableMutations: input } : input;
+}
+
+function isSpecExposed(spec: RegisteredToolSpec, opts: ToolExposureOptions): boolean {
+  if (spec.category === 'mutation' && !opts.enableMutations) {
+    return false;
+  }
+  return isToolAuthorizedForRequest(spec.name, opts.toolsetProfile ?? 'full', opts.principal);
+}
+
+export function listExposedTools(input: boolean | ToolExposureOptions): Tool[] {
+  const opts = normalizeExposureOptions(input);
+  return ALL_TOOL_SPECS.filter((spec) => isSpecExposed(spec, opts)).map((spec) => spec.definition);
 }
 
 export async function dispatchToolCall(
@@ -48,5 +67,10 @@ export async function dispatchToolCall(
       `Mutation tool '${toolName}' is disabled (MIKROTIK_ENABLE_MUTATIONS=false or --read-only).`
     );
   }
-  return spec.handler(ctx, rawArgs);
+  assertToolAuthorizedForRequest(
+    toolName,
+    ctx.inventory.runtimeConfig.toolsetProfile,
+    ctx.principal
+  );
+  return await spec.handler(ctx, rawArgs);
 }

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import { z } from 'zod';
+import { ConsoleSchemaInspector } from '../../mikrotik/consoleInspect.js';
 import {
   detectTrafficAnomalies,
   executeReadonlyQuery,
@@ -11,6 +12,8 @@ import {
   run360Diagnostics,
   runLiveDiagnostic,
 } from '../../services/diagnostics.js';
+import { MODERN_V7_DOMAINS, inspectModernRouterOsV7 } from '../../services/modernV7.js';
+import { TOOL_OUTPUT_SCHEMAS } from '../outputSchemas.js';
 import {
   ROUTER_ID_SCHEMA,
   STRICT_BOOL,
@@ -20,6 +23,7 @@ import {
   stripUndefinedKeys,
   toDualToolResult,
 } from '../schemas.js';
+import { getAuthorizedRouterClient } from '../toolProfiles.js';
 import { TOOL_ANNOTATIONS } from './annotations.js';
 import type { RegisteredToolSpec } from './types.js';
 
@@ -30,6 +34,8 @@ const READONLY_QUERY_SCHEMA = z
     filters: z.record(z.string().min(1).max(64), z.string().max(256)).optional(),
     proplist: z.array(strictNonEmptyString(64)).max(32).optional(),
     limit: strictIntRange(1, 100).optional(),
+    offset: strictIntRange(0, 10_000).optional(),
+    compact: STRICT_BOOL.optional(),
   })
   .strict();
 
@@ -100,6 +106,22 @@ const LOGS_SCHEMA = z
   })
   .strict();
 
+const INSPECT_MENU_SCHEMA = z
+  .object({
+    router_id: ROUTER_ID_SCHEMA,
+    menu_path: strictNonEmptyString(256),
+    routeros_version: strictNonEmptyString(64).optional(),
+  })
+  .strict();
+
+const INSPECT_MODERN_V7_SCHEMA = z
+  .object({
+    router_id: ROUTER_ID_SCHEMA,
+    domain: z.enum(MODERN_V7_DOMAINS),
+    stale_handshake_seconds: strictIntRange(0, 86_400).optional(),
+  })
+  .strict();
+
 export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
   {
     name: 'mikrotik_query_readonly',
@@ -107,7 +129,7 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
     definition: {
       name: 'mikrotik_query_readonly',
       description:
-        'Universal zero-trust RouterOS v7 read-only REST query guarded by 5 security barriers (34-path denylist, verb blocker, anti-OOM, deep redaction).',
+        'Universal zero-trust RouterOS v7 read-only REST query guarded by 5 security barriers (denylist, verb blocker, anti-OOM pagination/compact mode, deep redaction).',
       annotations: TOOL_ANNOTATIONS.mikrotik_query_readonly!,
       inputSchema: {
         type: 'object',
@@ -119,13 +141,16 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
           filters: { type: 'object', additionalProperties: { type: 'string' } },
           proplist: { type: 'array', items: { type: 'string' }, maxItems: 32 },
           limit: { type: 'integer', minimum: 1, maximum: 100 },
+          offset: { type: 'integer', minimum: 0, maximum: 10000 },
+          compact: { type: 'boolean' },
         },
       },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_query_readonly!,
     },
     handler: async (ctx, rawArgs) => {
       const { router_id, ...rest } = parseStrictToolArgs(READONLY_QUERY_SCHEMA, rawArgs);
       const data = await executeReadonlyQuery(
-        ctx.clients.getClient(router_id),
+        getAuthorizedRouterClient(ctx, router_id),
         stripUndefinedKeys(rest) as unknown as Parameters<typeof executeReadonlyQuery>[1]
       );
       return toDualToolResult(data);
@@ -157,6 +182,7 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
           ip_version: { type: 'string', enum: ['ipv4', 'ipv6'] },
         },
       },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_run_live_diagnostic!,
     },
     handler: async (ctx, rawArgs) => {
       const args = parseStrictToolArgs(LIVE_DIAG_SCHEMA, rawArgs);
@@ -164,7 +190,7 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
       const cleanParams = stripUndefinedKeys(rest) as unknown as Parameters<
         typeof runLiveDiagnostic
       >[1];
-      const data = await runLiveDiagnostic(ctx.clients.getClient(router_id), cleanParams);
+      const data = await runLiveDiagnostic(getAuthorizedRouterClient(ctx, router_id), cleanParams);
       return toDualToolResult(data);
     },
   },
@@ -186,11 +212,12 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
           interface: { type: 'string' },
         },
       },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_run_360_diagnostics!,
     },
     handler: async (ctx, rawArgs) => {
       const args = parseStrictToolArgs(DIAG_360_SCHEMA, rawArgs);
       const data = await run360Diagnostics(
-        ctx.clients.getClient(args.router_id),
+        getAuthorizedRouterClient(ctx, args.router_id),
         args.target_ip,
         args.interface
       );
@@ -216,11 +243,12 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
           force_on_high_cpu: { type: 'boolean' },
         },
       },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_profile_router_performance!,
     },
     handler: async (ctx, rawArgs) => {
       const { router_id, ...rest } = parseStrictToolArgs(PROFILE_SCHEMA, rawArgs);
       const data = await profileRouterPerformance(
-        ctx.clients.getClient(router_id),
+        getAuthorizedRouterClient(ctx, router_id),
         stripUndefinedKeys(rest)
       );
       return toDualToolResult(data);
@@ -245,11 +273,12 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
           threshold_conns: { type: 'integer', minimum: 1, maximum: 10000000 },
         },
       },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_detect_traffic_anomalies!,
     },
     handler: async (ctx, rawArgs) => {
       const { router_id, ...rest } = parseStrictToolArgs(ANOMALY_SCHEMA, rawArgs);
       const data = await detectTrafficAnomalies(
-        ctx.clients.getClient(router_id),
+        getAuthorizedRouterClient(ctx, router_id),
         stripUndefinedKeys(rest)
       );
       return toDualToolResult(data);
@@ -283,11 +312,12 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
           limit: { type: 'integer', minimum: 1, maximum: 100 },
         },
       },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_inspect_isp_services!,
     },
     handler: async (ctx, rawArgs) => {
       const args = parseStrictToolArgs(ISP_SERVICES_SCHEMA, rawArgs);
       const data = await inspectIspServices(
-        ctx.clients.getClient(args.router_id),
+        getAuthorizedRouterClient(ctx, args.router_id),
         args.scope,
         args.limit
       );
@@ -314,11 +344,91 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
           search_text: { type: 'string' },
         },
       },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_get_router_logs!,
     },
     handler: async (ctx, rawArgs) => {
       const { router_id, ...rest } = parseStrictToolArgs(LOGS_SCHEMA, rawArgs);
-      const data = await getRouterLogs(ctx.clients.getClient(router_id), stripUndefinedKeys(rest));
+      const data = await getRouterLogs(
+        getAuthorizedRouterClient(ctx, router_id),
+        stripUndefinedKeys(rest)
+      );
       return toDualToolResult(data);
+    },
+  },
+  {
+    name: 'mikrotik_inspect_menu_schema',
+    category: 'readonly',
+    definition: {
+      name: 'mikrotik_inspect_menu_schema',
+      description:
+        'Inspect RouterOS v7 menu syntax and child commands via cached /rest/console/inspect with automatic HTTP 403/404 fallback to the offline 7.13..7.25+ compatibility dictionary.',
+      annotations: TOOL_ANNOTATIONS.mikrotik_inspect_menu_schema!,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['router_id', 'menu_path'],
+        properties: {
+          router_id: { type: 'string' },
+          menu_path: { type: 'string' },
+          routeros_version: { type: 'string' },
+        },
+      },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_inspect_menu_schema!,
+    },
+    handler: async (ctx, rawArgs) => {
+      const args = parseStrictToolArgs(INSPECT_MENU_SCHEMA, rawArgs);
+      const inspector = ctx.schemaInspector ?? new ConsoleSchemaInspector();
+      const inspection = await inspector.inspectMenu(
+        getAuthorizedRouterClient(ctx, args.router_id),
+        args.menu_path,
+        args.routeros_version
+      );
+      return toDualToolResult({ router_id: args.router_id, ...inspection });
+    },
+  },
+  {
+    name: 'mikrotik_inspect_modern_v7',
+    category: 'readonly',
+    definition: {
+      name: 'mikrotik_inspect_modern_v7',
+      description:
+        'Inspect modern RouterOS v7.13–v7.25+ domains (certificates, wireguard_vpn, ipsec_ikev2, containers without /container/envs, netwatch_v7, bgp_evpn_rpki) with hardware graceful degradation.',
+      annotations: TOOL_ANNOTATIONS.mikrotik_inspect_modern_v7!,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['router_id', 'domain'],
+        properties: {
+          router_id: { type: 'string' },
+          domain: {
+            type: 'string',
+            enum: [
+              'certificates',
+              'wireguard_vpn',
+              'ipsec_ikev2',
+              'containers',
+              'netwatch_v7',
+              'bgp_evpn_rpki',
+            ],
+          },
+          stale_handshake_seconds: { type: 'integer', minimum: 0, maximum: 86400 },
+        },
+      },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_inspect_modern_v7!,
+    },
+    handler: async (ctx, rawArgs) => {
+      const args = parseStrictToolArgs(INSPECT_MODERN_V7_SCHEMA, rawArgs);
+      const opts =
+        args.stale_handshake_seconds !== undefined
+          ? { staleHandshakeSeconds: args.stale_handshake_seconds }
+          : {};
+      const report = await inspectModernRouterOsV7(
+        getAuthorizedRouterClient(ctx, args.router_id),
+        args.router_id,
+        args.domain,
+        opts
+      );
+      return toDualToolResult(report as unknown as Record<string, unknown>);
     },
   },
 ];
