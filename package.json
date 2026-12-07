@@ -1,6 +1,6 @@
 {
   "name": "@sinfallas/mcp-mikrotik-rest",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "mcpName": "io.github.tecno-consultores/mcp-mikrotik-rest",
   "description": "Zero-trust standalone MCP server for MikroTik RouterOS v7.13+ fleets via native HTTPS REST API with Safe Mode 60s, 36-directive CIS audit, NIST NVD CVE intelligence, and 25 NOC tools.",
   "keywords": [

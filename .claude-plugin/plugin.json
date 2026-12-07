@@ -1,7 +1,7 @@
 {
   "name": "mcp-mikrotik-rest",
   "displayName": "MikroTik RouterOS v7 REST MCP",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Zero-trust standalone MCP server & NOC operator skill for MikroTik RouterOS v7.13+ fleets via HTTPS REST API.",
   "author": {
     "name": "Tecno Consultores",
@@ -13,7 +13,7 @@
   "mcpServers": {
     "mikrotik-rest": {
       "command": "npx",
-      "args": ["-y", "@sinfallas/mcp-mikrotik-rest@1.1.0", "--stdio"],
+      "args": ["-y", "@sinfallas/mcp-mikrotik-rest@1.1.1", "--stdio"],
       "env": {
         "MIKROTIK_HOST": "${MIKROTIK_HOST}",
         "MIKROTIK_USERNAME": "${MIKROTIK_USERNAME}",

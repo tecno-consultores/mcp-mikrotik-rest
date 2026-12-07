@@ -6,6 +6,8 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [No publicado]
 
+## [1.1.1] - 2026-12-07
+
 ### Corregido
 
 - **Expansión `~/` en Instalación Limpia y Diagnóstico de `doctor` (`src/config/env.ts`, `src/config/inventory.ts`, `src/cli/doctor.ts`):**

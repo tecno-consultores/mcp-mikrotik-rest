@@ -1,12 +1,12 @@
 {
   "name": "mcp-mikrotik-rest",
-  "version": "1.1.0",
+  "version": "1.1.1",
   "description": "Zero-trust standalone MCP server for MikroTik RouterOS v7.13+ fleets via native HTTPS REST API.",
   "contextFileName": "GEMINI_EXTENSION.md",
   "mcpServers": {
     "mikrotik-rest": {
       "command": "npx",
-      "args": ["-y", "@sinfallas/mcp-mikrotik-rest@1.1.0", "--stdio"]
+      "args": ["-y", "@sinfallas/mcp-mikrotik-rest@1.1.1", "--stdio"]
     }
   }
 }
