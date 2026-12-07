@@ -3,44 +3,111 @@
 
 import * as crypto from 'node:crypto';
 import type { FleetInventory } from '../config/inventory.js';
-import type { MikrotikClientRegistry } from '../mikrotik/client.js';
+import type { MikrotikClientRegistry, MikrotikRestClient } from '../mikrotik/client.js';
+import { ConsoleSchemaInspector } from '../mikrotik/consoleInspect.js';
 import {
   SafeModeError,
+  assertValidVerifyPingTarget,
+  executeMultiStepSafeMode,
   executeSafeModeMutation,
+  prepareMultiStepRollbackPlan,
   prepareRollbackPlan,
+  type BuiltMultiStepRollbackPlan,
   type BuiltRollbackPlan,
+  type MultiStepExecutionStep,
   type MutationHttpMethod,
+  type SafeModeStepInput,
 } from '../mikrotik/safeMode.js';
-import { redactSecrets } from '../security/redactor.js';
+import type { ApprovalMode, AuthMethod, OperatorRole, ScopedPrincipal } from '../security/rbac.js';
+import { redactErrorMessage, redactSecrets } from '../security/redactor.js';
+import { compileChangeBlueprint, type BlueprintName } from './changeBlueprints.js';
+import { runCisAudit, type CisAuditReport } from './cis/evaluator.js';
+import {
+  buildCisRemediationSteps,
+  type CisRemediationOptions,
+  type CisRemediationPlanResult,
+} from './cis/remediation.js';
+import type { CisProfile } from './cis/types.js';
 import { WriteGateDeniedError } from './topology.js';
 
 const PROPOSAL_TTL_MS = 5 * 60 * 1000;
 const MAX_ACTIVE_PROPOSALS = 100;
 
-interface StoredProposal {
-  readonly proposalId: string;
-  readonly confirmationCode: string;
-  readonly shortId: string;
-  readonly routerId: string;
-  readonly httpMethod: MutationHttpMethod;
-  readonly justification: string;
-  readonly plan: BuiltRollbackPlan;
-  readonly expiresAtMs: number;
+export type PlanMode = 'single_step' | 'multi_step' | 'blueprint';
+
+export interface MutationActorMetadata {
+  readonly principal_id: string;
+  readonly role?: OperatorRole;
+  readonly auth_method?: AuthMethod;
+}
+
+export interface PlanSnakeStepInput {
+  readonly ros_path: string;
+  readonly http_method: MutationHttpMethod;
+  readonly payload: Record<string, unknown>;
+}
+
+export type PlanNetworkChangeStepInput = PlanSnakeStepInput | SafeModeStepInput;
+
+export interface BlueprintPlanInput {
+  readonly name: string;
+  readonly params: Record<string, unknown>;
+}
+
+export interface PlanSchemaValidationSummary {
+  readonly valid: boolean;
+  readonly unknown_keys: readonly string[];
+  readonly suggestions: readonly string[];
+  readonly warnings: readonly string[];
 }
 
 export interface PlanNetworkChangeParams {
   readonly router_id: string;
-  readonly ros_path: string;
-  readonly http_method: MutationHttpMethod;
-  readonly payload: Record<string, unknown>;
+  readonly ros_path?: string;
+  readonly http_method?: MutationHttpMethod;
+  readonly payload?: Record<string, unknown>;
+  readonly steps?: readonly PlanNetworkChangeStepInput[];
+  readonly blueprint?: BlueprintPlanInput;
   readonly justification: string;
+  readonly verify_ping_target?: string;
+  readonly routeros_version?: string;
+  readonly strict_schema_validation?: boolean;
+  readonly actor?: MutationActorMetadata;
+  readonly principal?: ScopedPrincipal;
 }
+
+export interface ApprovalProposalSummary {
+  readonly proposal_id: string;
+  readonly router_id: string;
+  readonly plan_mode: PlanMode;
+  readonly justification: string;
+  readonly safemode_seconds: number;
+  readonly steps_count: number;
+  readonly rest_paths: readonly string[];
+  readonly rollback_script_preview: string;
+  readonly blueprint?: BlueprintName;
+  readonly verify_ping_target?: string;
+  readonly actor?: MutationActorMetadata;
+}
+
+export interface HumanApprovalDecision {
+  readonly approved: boolean;
+  readonly reason?: string;
+}
+
+export type HumanApprovalCallback = (
+  proposal: ApprovalProposalSummary
+) => Promise<HumanApprovalDecision>;
 
 export interface ApplyPlannedChangeParams {
   readonly proposal_id: string;
   readonly confirmation_code: string;
   readonly safemode_seconds?: number;
   readonly dry_run?: boolean;
+  readonly approvalMode?: ApprovalMode;
+  readonly requestHumanApproval?: HumanApprovalCallback;
+  readonly actor?: MutationActorMetadata;
+  readonly principal?: ScopedPrincipal;
 }
 
 export interface ReconnectPppoeParams {
@@ -48,6 +115,75 @@ export interface ReconnectPppoeParams {
   readonly pppoe_username: string;
   readonly reason: string;
   readonly confirm?: boolean;
+  readonly actor?: MutationActorMetadata;
+  readonly principal?: ScopedPrincipal;
+}
+
+export interface PlanCisRemediationOptions {
+  readonly profile?: CisProfile;
+  readonly audit_report?: CisAuditReport;
+  readonly routeros_version?: string;
+  readonly control_ids?: readonly string[];
+  readonly max_steps?: number;
+  readonly management_cidr?: string;
+  readonly mgmt_interface_list?: string;
+  readonly ntp_servers?: readonly string[];
+  readonly justification?: string;
+  readonly verify_ping_target?: string;
+  readonly strict_schema_validation?: boolean;
+  readonly actor?: MutationActorMetadata;
+  readonly principal?: ScopedPrincipal;
+}
+
+export interface MutationPlannerOptions {
+  readonly schemaInspector?: ConsoleSchemaInspector;
+  readonly approvalMode?: ApprovalMode;
+}
+
+interface StoredBaseProposal {
+  readonly proposalId: string;
+  readonly confirmationCode: string;
+  readonly shortId: string;
+  readonly routerId: string;
+  readonly justification: string;
+  readonly expiresAtMs: number;
+  readonly verifyPingTarget?: string;
+  readonly plannedBy?: MutationActorMetadata;
+}
+
+interface StoredSingleProposal extends StoredBaseProposal {
+  readonly planMode: 'single_step';
+  readonly httpMethod: MutationHttpMethod;
+  readonly plan: BuiltRollbackPlan;
+}
+
+interface StoredMultiProposal extends StoredBaseProposal {
+  readonly planMode: 'multi_step' | 'blueprint';
+  readonly blueprint?: BlueprintName;
+  readonly steps: readonly MultiStepExecutionStep[];
+  readonly combinedRollbackScript: string;
+}
+
+type StoredProposal = StoredSingleProposal | StoredMultiProposal;
+
+interface ProposalMeta {
+  readonly proposalId: string;
+  readonly confirmationCode: string;
+  readonly shortId: string;
+  readonly expiresAtMs: number;
+  readonly actor?: MutationActorMetadata;
+}
+
+type ApprovalMethodUsed = 'elicitation+confirmation_code' | 'confirmation_code';
+
+function pickDefined(entries: Readonly<Record<string, unknown>>): Record<string, unknown> {
+  const out: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(entries)) {
+    if (value !== undefined) {
+      out[key] = value;
+    }
+  }
+  return out;
 }
 
 function timingSafeHexEqual(a: string, b: string): boolean {
@@ -56,18 +192,507 @@ function timingSafeHexEqual(a: string, b: string): boolean {
   return crypto.timingSafeEqual(hashA, hashB);
 }
 
+function resolveActorMetadata(
+  principal?: ScopedPrincipal,
+  actor?: MutationActorMetadata
+): MutationActorMetadata | undefined {
+  if (principal !== undefined) {
+    return {
+      principal_id: principal.principalId,
+      role: principal.role,
+      auth_method: principal.authMethod,
+    };
+  }
+  return actor;
+}
+
+function normalizeStepInput(step: PlanNetworkChangeStepInput): SafeModeStepInput {
+  if ('ros_path' in step) {
+    return {
+      rosPath: step.ros_path,
+      httpMethod: step.http_method,
+      payload: step.payload,
+    };
+  }
+  return step;
+}
+
+function countSpecifiedPlanModes(params: PlanNetworkChangeParams): number {
+  let count = 0;
+  if (params.ros_path !== undefined) {
+    count += 1;
+  }
+  if (params.steps !== undefined) {
+    count += 1;
+  }
+  if (params.blueprint !== undefined) {
+    count += 1;
+  }
+  return count;
+}
+
+function detectPlanMode(params: PlanNetworkChangeParams): PlanMode {
+  const count = countSpecifiedPlanModes(params);
+  if (count !== 1) {
+    throw new SafeModeError(
+      'INVALID_PLAN_MODE',
+      'Specify exactly one planning mode: classic (ros_path/http_method/payload), multi-step (steps), or blueprint.'
+    );
+  }
+  if (params.blueprint !== undefined) {
+    return 'blueprint';
+  }
+  return params.steps !== undefined ? 'multi_step' : 'single_step';
+}
+
+function assertSingleStepFields(params: PlanNetworkChangeParams): {
+  readonly rosPath: string;
+  readonly httpMethod: MutationHttpMethod;
+  readonly payload: Record<string, unknown>;
+} {
+  if (
+    params.ros_path === undefined ||
+    params.http_method === undefined ||
+    params.payload === undefined
+  ) {
+    throw new SafeModeError(
+      'INVALID_PLAN_MODE',
+      'Classic single-step planning requires ros_path, http_method, and payload.'
+    );
+  }
+  return {
+    rosPath: params.ros_path,
+    httpMethod: params.http_method,
+    payload: params.payload,
+  };
+}
+
+interface SingleSchemaStepOutcome {
+  readonly unknownKeys: readonly string[];
+  readonly suggestions: readonly string[];
+  readonly warning?: string;
+}
+
+async function validateSinglePlanSchema(
+  inspector: ConsoleSchemaInspector,
+  client: MikrotikRestClient,
+  plan: BuiltRollbackPlan,
+  routerosVersion?: string
+): Promise<SingleSchemaStepOutcome> {
+  if (plan.target.effectiveOp === 'delete') {
+    return { unknownKeys: [], suggestions: [] };
+  }
+  try {
+    const res = await inspector.validateMutationPayload(
+      client,
+      plan.target.menuPath,
+      plan.effectivePayload,
+      routerosVersion
+    );
+    return {
+      unknownKeys: res.unknownKeys,
+      suggestions: res.suggestions,
+      ...(res.warning !== undefined ? { warning: res.warning } : {}),
+    };
+  } catch (err) {
+    return {
+      unknownKeys: [],
+      suggestions: [],
+      warning: `Pre-flight schema inspection degraded: ${redactErrorMessage(err)}`,
+    };
+  }
+}
+
+function mergeSchemaValidationSets(
+  acc: {
+    readonly unknownKeys: Set<string>;
+    readonly suggestions: Set<string>;
+    readonly warnings: Set<string>;
+  },
+  stepRes: SingleSchemaStepOutcome
+): void {
+  for (const key of stepRes.unknownKeys) {
+    acc.unknownKeys.add(key);
+  }
+  for (const sug of stepRes.suggestions) {
+    acc.suggestions.add(sug);
+  }
+  if (stepRes.warning !== undefined) {
+    acc.warnings.add(stepRes.warning);
+  }
+}
+
+async function validateStepsSchema(
+  inspector: ConsoleSchemaInspector,
+  client: MikrotikRestClient,
+  plans: readonly BuiltRollbackPlan[],
+  routerosVersion?: string
+): Promise<PlanSchemaValidationSummary> {
+  const acc = {
+    unknownKeys: new Set<string>(),
+    suggestions: new Set<string>(),
+    warnings: new Set<string>(),
+  };
+  for (const plan of plans) {
+    const res = await validateSinglePlanSchema(inspector, client, plan, routerosVersion);
+    mergeSchemaValidationSets(acc, res);
+  }
+  const unknownKeys = Array.from(acc.unknownKeys);
+  return {
+    valid: unknownKeys.length === 0,
+    unknown_keys: unknownKeys,
+    suggestions: Array.from(acc.suggestions),
+    warnings: Array.from(acc.warnings),
+  };
+}
+
+function enforceStrictSchemaIfRequested(
+  strict: boolean | undefined,
+  summary: PlanSchemaValidationSummary
+): void {
+  if (strict === true && !summary.valid) {
+    throw new SafeModeError(
+      'SCHEMA_VALIDATION_FAILED',
+      `Unknown RouterOS payload attribute(s): ${summary.unknown_keys.join(', ')}.`,
+      { unknown_keys: summary.unknown_keys, suggestions: summary.suggestions }
+    );
+  }
+}
+
+function buildStepPreview(step: MultiStepExecutionStep, index: number): Record<string, unknown> {
+  return {
+    step_index: index + 1,
+    http_method: step.httpMethod,
+    rest_path: step.plan.target.restPath,
+    before_state: redactSecrets(step.plan.beforeState),
+    planned_payload: redactSecrets(step.plan.effectivePayload),
+    rollback_script_preview: redactSecrets(step.plan.rollbackScript),
+    ...pickDefined({ place_before_id: step.plan.placeBeforeId }),
+  };
+}
+
+function extractApprovalShape(entry: StoredProposal): {
+  readonly stepsCount: number;
+  readonly restPaths: readonly string[];
+  readonly rollbackRaw: string;
+  readonly blueprint?: BlueprintName;
+} {
+  if (entry.planMode === 'single_step') {
+    return {
+      stepsCount: 1,
+      restPaths: [entry.plan.target.restPath],
+      rollbackRaw: entry.plan.rollbackScript,
+    };
+  }
+  return {
+    stepsCount: entry.steps.length,
+    restPaths: entry.steps.map((s) => s.plan.target.restPath),
+    rollbackRaw: entry.combinedRollbackScript,
+    ...(entry.blueprint !== undefined ? { blueprint: entry.blueprint } : {}),
+  };
+}
+
+function buildApprovalSummary(
+  entry: StoredProposal,
+  safemodeSeconds: number
+): ApprovalProposalSummary {
+  const shape = extractApprovalShape(entry);
+  return {
+    proposal_id: entry.proposalId,
+    router_id: entry.routerId,
+    plan_mode: entry.planMode,
+    justification: entry.justification,
+    safemode_seconds: safemodeSeconds,
+    steps_count: shape.stepsCount,
+    rest_paths: shape.restPaths,
+    rollback_script_preview: redactSecrets(shape.rollbackRaw),
+    ...(shape.blueprint !== undefined ? { blueprint: shape.blueprint } : {}),
+    ...(entry.verifyPingTarget !== undefined ? { verify_ping_target: entry.verifyPingTarget } : {}),
+    ...(entry.plannedBy !== undefined ? { actor: entry.plannedBy } : {}),
+  };
+}
+
+async function runHumanApprovalCallback(
+  callback: HumanApprovalCallback,
+  summary: ApprovalProposalSummary
+): Promise<void> {
+  const decision = await callback(summary);
+  if (!decision.approved) {
+    const suffix = decision.reason ? `: ${redactErrorMessage(decision.reason)}` : '.';
+    throw new SafeModeError(
+      'ELICITATION_DECLINED',
+      `Human operator declined planned change '${summary.proposal_id}'${suffix}`
+    );
+  }
+}
+
+async function enforceApprovalPolicy(
+  mode: ApprovalMode,
+  callback: HumanApprovalCallback | undefined,
+  summary: ApprovalProposalSummary
+): Promise<ApprovalMethodUsed> {
+  if (mode === 'code-only') {
+    return 'confirmation_code';
+  }
+  if (callback === undefined) {
+    if (mode === 'elicitation-required') {
+      throw new SafeModeError(
+        'ELICITATION_UNAVAILABLE_ON_TRANSPORT',
+        'Human-in-the-loop elicitation is required by MIKROTIK_APPROVAL_MODE=elicitation-required, but this transport does not support interactive approval.'
+      );
+    }
+    return 'confirmation_code';
+  }
+  await runHumanApprovalCallback(callback, summary);
+  return 'elicitation+confirmation_code';
+}
+
+function buildOptionalProposalMeta(entry: StoredProposal): Record<string, unknown> {
+  return pickDefined({
+    verify_ping_target: entry.verifyPingTarget,
+    planned_by: entry.plannedBy,
+  });
+}
+
+function buildDryRunResponse(
+  entry: StoredProposal,
+  safemodeSeconds: number
+): Record<string, unknown> {
+  const meta = buildOptionalProposalMeta(entry);
+  if (entry.planMode === 'single_step') {
+    return {
+      status: 'DRY_RUN_PREVIEW',
+      proposal_consumed: false,
+      router_mutated: false,
+      proposal_id: entry.proposalId,
+      router_id: entry.routerId,
+      http_method: entry.httpMethod,
+      rest_path: entry.plan.target.restPath,
+      safemode_seconds: safemodeSeconds,
+      rollback_script_preview: redactSecrets(entry.plan.rollbackScript),
+      ...meta,
+    };
+  }
+  return {
+    status: 'DRY_RUN_PREVIEW',
+    proposal_consumed: false,
+    router_mutated: false,
+    proposal_id: entry.proposalId,
+    router_id: entry.routerId,
+    plan_mode: entry.planMode,
+    ...pickDefined({ blueprint: entry.blueprint }),
+    steps_count: entry.steps.length,
+    safemode_seconds: safemodeSeconds,
+    rollback_script_preview: redactSecrets(entry.combinedRollbackScript),
+    ...meta,
+  };
+}
+
+function buildCisVersionAndFilterOpts(
+  options: PlanCisRemediationOptions
+): Pick<CisRemediationOptions, 'routerosVersion' | 'controlIds' | 'maxSteps'> {
+  return {
+    ...(options.routeros_version !== undefined
+      ? { routerosVersion: options.routeros_version }
+      : {}),
+    ...(options.control_ids !== undefined ? { controlIds: options.control_ids } : {}),
+    ...(options.max_steps !== undefined ? { maxSteps: options.max_steps } : {}),
+  };
+}
+
+function buildCisNetworkOpts(
+  options: PlanCisRemediationOptions
+): Pick<CisRemediationOptions, 'managementCidr' | 'mgmtInterfaceList' | 'ntpServers'> {
+  return {
+    ...(options.management_cidr !== undefined ? { managementCidr: options.management_cidr } : {}),
+    ...(options.mgmt_interface_list !== undefined
+      ? { mgmtInterfaceList: options.mgmt_interface_list }
+      : {}),
+    ...(options.ntp_servers !== undefined ? { ntpServers: options.ntp_servers } : {}),
+  };
+}
+
+function buildCisRemediationOptions(options: PlanCisRemediationOptions): CisRemediationOptions {
+  return {
+    ...buildCisVersionAndFilterOpts(options),
+    ...buildCisNetworkOpts(options),
+  };
+}
+
+function buildDefaultCisJustification(controlIds: readonly string[]): string {
+  const unique = Array.from(new Set(controlIds));
+  return `CIS auto-remediation batch (${unique.join(', ')})`;
+}
+
+function buildNoActionableCisResponse(
+  routerId: string,
+  auditReport: CisAuditReport,
+  remediation: CisRemediationPlanResult,
+  actor?: MutationActorMetadata
+): Record<string, unknown> {
+  return {
+    status: 'NO_ACTIONABLE_STEPS',
+    router_mutated: false,
+    router_id: routerId,
+    cis_profile: auditReport.profile,
+    cis_score: auditReport.score,
+    routeros_version: remediation.routeros_version,
+    is_at_least_7_24: remediation.is_at_least_7_24,
+    actionable_steps_count: 0,
+    remediation_proposals: [],
+    manual_only_directives: remediation.manual_only_directives,
+    deferred_controls: remediation.deferred_controls,
+    ...pickDefined({ actor }),
+  };
+}
+
+function buildCisPlanSecurityFields(
+  options: PlanCisRemediationOptions
+): Pick<PlanNetworkChangeParams, 'verify_ping_target' | 'strict_schema_validation'> {
+  return {
+    ...(options.verify_ping_target !== undefined
+      ? { verify_ping_target: options.verify_ping_target }
+      : {}),
+    ...(options.strict_schema_validation !== undefined
+      ? { strict_schema_validation: options.strict_schema_validation }
+      : {}),
+  };
+}
+
+function buildCisPlanActorFields(
+  options: PlanCisRemediationOptions
+): Pick<PlanNetworkChangeParams, 'principal' | 'actor'> {
+  return {
+    ...(options.principal !== undefined ? { principal: options.principal } : {}),
+    ...(options.actor !== undefined ? { actor: options.actor } : {}),
+  };
+}
+
+function buildCisPlanParams(
+  routerId: string,
+  remediation: CisRemediationPlanResult,
+  options: PlanCisRemediationOptions
+): PlanNetworkChangeParams {
+  const justification =
+    options.justification ??
+    buildDefaultCisJustification(remediation.proposals.map((p) => p.control_id));
+  return {
+    router_id: routerId,
+    steps: remediation.steps,
+    justification,
+    routeros_version: remediation.routeros_version,
+    ...buildCisPlanSecurityFields(options),
+    ...buildCisPlanActorFields(options),
+  };
+}
+
+function buildDisconnectResponse(
+  params: ReconnectPppoeParams,
+  sessionId: string,
+  sessionsCount: number,
+  actor?: MutationActorMetadata
+): Record<string, unknown> {
+  return {
+    status: 'DISCONNECTED',
+    router_id: params.router_id,
+    pppoe_username: params.pppoe_username,
+    session_id: sessionId,
+    reason: params.reason,
+    disconnected: true,
+    matching_sessions_count: sessionsCount,
+    ...pickDefined({
+      additional_sessions_present: sessionsCount > 1 ? true : undefined,
+      actor,
+    }),
+  };
+}
+
+function buildStoredBase(
+  routerId: string,
+  justification: string,
+  meta: ProposalMeta,
+  verifyPingTarget?: string
+): StoredBaseProposal {
+  return {
+    proposalId: meta.proposalId,
+    confirmationCode: meta.confirmationCode,
+    shortId: meta.shortId,
+    routerId,
+    justification,
+    expiresAtMs: meta.expiresAtMs,
+    ...(verifyPingTarget !== undefined ? { verifyPingTarget } : {}),
+    ...(meta.actor !== undefined ? { plannedBy: meta.actor } : {}),
+  };
+}
+
+async function executeSingleStepSafeMode(
+  client: MikrotikRestClient,
+  entry: StoredSingleProposal,
+  safemodeSeconds: number,
+  actorMeta: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const result = await executeSafeModeMutation(client, {
+    httpMethod: entry.httpMethod,
+    plan: entry.plan,
+    shortId: entry.shortId,
+    safemodeSeconds,
+    ...(entry.verifyPingTarget !== undefined ? { verifyPingTarget: entry.verifyPingTarget } : {}),
+  });
+  return {
+    ...result,
+    proposal_id: entry.proposalId,
+    router_id: entry.routerId,
+    proposal_consumed: true,
+    mutation_result: redactSecrets(result.mutation_result),
+    ...actorMeta,
+  };
+}
+
+async function executeMultiStepProposal(
+  client: MikrotikRestClient,
+  entry: StoredMultiProposal,
+  safemodeSeconds: number,
+  actorMeta: Record<string, unknown>
+): Promise<Record<string, unknown>> {
+  const result = await executeMultiStepSafeMode(client, {
+    steps: entry.steps,
+    combinedRollbackScript: entry.combinedRollbackScript,
+    shortId: entry.shortId,
+    safemodeSeconds,
+    ...(entry.verifyPingTarget !== undefined ? { verifyPingTarget: entry.verifyPingTarget } : {}),
+  });
+  return {
+    ...result,
+    proposal_id: entry.proposalId,
+    router_id: entry.routerId,
+    plan_mode: entry.planMode,
+    ...pickDefined({ blueprint: entry.blueprint }),
+    proposal_consumed: true,
+    step_results: redactSecrets(result.step_results),
+    ...actorMeta,
+  };
+}
+
 export class MutationPlanner {
   private readonly proposals = new Map<string, StoredProposal>();
   private readonly inventory: FleetInventory;
   private readonly clients: MikrotikClientRegistry;
+  private readonly schemaInspector: ConsoleSchemaInspector;
+  private readonly defaultApprovalMode: ApprovalMode;
 
-  constructor(inventory: FleetInventory, clients: MikrotikClientRegistry) {
+  constructor(
+    inventory: FleetInventory,
+    clients: MikrotikClientRegistry,
+    options: MutationPlannerOptions = {}
+  ) {
     this.inventory = inventory;
     this.clients = clients;
+    this.schemaInspector = options.schemaInspector ?? new ConsoleSchemaInspector();
+    this.defaultApprovalMode = options.approvalMode ?? inventory.runtimeConfig.approvalMode;
   }
 
-  private assertWriteAuthorized(routerId: string): void {
-    this.inventory.getRouter(routerId);
+  private assertWriteAuthorized(routerId: string, principal?: ScopedPrincipal): void {
+    this.inventory.assertRouterVisible(routerId, principal);
     if (!this.inventory.canMutateRouter(routerId)) {
       throw new WriteGateDeniedError(
         `Mutations are disabled for router '${routerId}' (requires MIKROTIK_ENABLE_MUTATIONS=true, no --read-only, and allow_writes=true).`
@@ -92,48 +717,167 @@ export class MutationPlanner {
     }
   }
 
-  async planNetworkChange(
+  private validateOptionalPingTarget(target: string | undefined): void {
+    if (target !== undefined) {
+      assertValidVerifyPingTarget(target);
+    }
+  }
+
+  private async planSingleStepInternal(
     params: PlanNetworkChangeParams,
-    nowMs: number = Date.now()
+    meta: ProposalMeta
   ): Promise<Record<string, unknown>> {
-    this.assertWriteAuthorized(params.router_id);
-    this.purgeExpired(nowMs);
-    this.assertCapacity();
-    const proposalId = crypto.randomBytes(16).toString('hex');
-    const confirmationCode = crypto.randomBytes(16).toString('hex');
-    const shortId = proposalId.slice(0, 8);
+    const single = assertSingleStepFields(params);
     const client = this.clients.getClient(params.router_id);
     const plan = await prepareRollbackPlan(client, {
-      rosPath: params.ros_path,
-      httpMethod: params.http_method,
-      payload: params.payload,
-      shortId,
+      rosPath: single.rosPath,
+      httpMethod: single.httpMethod,
+      payload: single.payload,
+      shortId: meta.shortId,
     });
-    const expiresAtMs = nowMs + PROPOSAL_TTL_MS;
-    this.proposals.set(proposalId, {
-      proposalId,
-      confirmationCode,
-      shortId,
-      routerId: params.router_id,
-      httpMethod: params.http_method,
-      justification: params.justification,
+    const schemaValidation = await validateStepsSchema(
+      this.schemaInspector,
+      client,
+      [plan],
+      params.routeros_version
+    );
+    enforceStrictSchemaIfRequested(params.strict_schema_validation, schemaValidation);
+    this.proposals.set(meta.proposalId, {
+      ...buildStoredBase(params.router_id, params.justification, meta, params.verify_ping_target),
+      planMode: 'single_step',
+      httpMethod: single.httpMethod,
       plan,
-      expiresAtMs,
     });
     return {
       status: 'PLANNED',
       router_mutated: false,
-      proposal_id: proposalId,
-      confirmation_code: confirmationCode,
-      expires_at: new Date(expiresAtMs).toISOString(),
+      proposal_id: meta.proposalId,
+      confirmation_code: meta.confirmationCode,
+      expires_at: new Date(meta.expiresAtMs).toISOString(),
       router_id: params.router_id,
-      http_method: params.http_method,
+      http_method: single.httpMethod,
       rest_path: plan.target.restPath,
       justification: params.justification,
       before_state: redactSecrets(plan.beforeState),
       planned_payload: redactSecrets(plan.effectivePayload),
       rollback_script_preview: redactSecrets(plan.rollbackScript),
+      schema_validation: schemaValidation,
+      ...pickDefined({ verify_ping_target: params.verify_ping_target, actor: meta.actor }),
     };
+  }
+
+  private resolveBatchSteps(mode: 'multi_step' | 'blueprint', params: PlanNetworkChangeParams): {
+    readonly steps: readonly SafeModeStepInput[];
+    readonly blueprint?: BlueprintName;
+    readonly blueprintSummary?: string;
+  } {
+    if (mode === 'blueprint') {
+      const compiled = compileChangeBlueprint(params.blueprint!.name, params.blueprint!.params);
+      return {
+        steps: compiled.steps,
+        blueprint: compiled.blueprint,
+        blueprintSummary: compiled.summary,
+      };
+    }
+    return { steps: (params.steps ?? []).map(normalizeStepInput) };
+  }
+
+  private storeMultiStepProposal(
+    params: PlanNetworkChangeParams,
+    meta: ProposalMeta,
+    built: {
+      readonly planMode: 'multi_step' | 'blueprint';
+      readonly blueprint?: BlueprintName;
+      readonly execSteps: readonly MultiStepExecutionStep[];
+      readonly rollbackPlan: BuiltMultiStepRollbackPlan;
+    }
+  ): void {
+    this.proposals.set(meta.proposalId, {
+      ...buildStoredBase(params.router_id, params.justification, meta, params.verify_ping_target),
+      planMode: built.planMode,
+      ...(built.blueprint !== undefined ? { blueprint: built.blueprint } : {}),
+      steps: built.execSteps,
+      combinedRollbackScript: built.rollbackPlan.combinedRollbackScript,
+    });
+  }
+
+  private async planBatchInternal(
+    mode: 'multi_step' | 'blueprint',
+    params: PlanNetworkChangeParams,
+    meta: ProposalMeta
+  ): Promise<Record<string, unknown>> {
+    const resolved = this.resolveBatchSteps(mode, params);
+    const client = this.clients.getClient(params.router_id);
+    const rollbackPlan = await prepareMultiStepRollbackPlan(client, {
+      steps: resolved.steps,
+      shortId: meta.shortId,
+    });
+    const schemaValidation = await validateStepsSchema(
+      this.schemaInspector,
+      client,
+      rollbackPlan.steps,
+      params.routeros_version
+    );
+    enforceStrictSchemaIfRequested(params.strict_schema_validation, schemaValidation);
+    const execSteps: MultiStepExecutionStep[] = rollbackPlan.steps.map((plan, idx) => ({
+      httpMethod: resolved.steps[idx]!.httpMethod,
+      plan,
+    }));
+    this.storeMultiStepProposal(params, meta, {
+      planMode: mode,
+      ...(resolved.blueprint !== undefined ? { blueprint: resolved.blueprint } : {}),
+      execSteps,
+      rollbackPlan,
+    });
+    return {
+      status: 'PLANNED',
+      router_mutated: false,
+      plan_mode: mode,
+      ...pickDefined({
+        blueprint: resolved.blueprint,
+        blueprint_summary: resolved.blueprintSummary,
+        verify_ping_target: params.verify_ping_target,
+        actor: meta.actor,
+      }),
+      proposal_id: meta.proposalId,
+      confirmation_code: meta.confirmationCode,
+      expires_at: new Date(meta.expiresAtMs).toISOString(),
+      router_id: params.router_id,
+      justification: params.justification,
+      steps_count: execSteps.length,
+      steps: execSteps.map(buildStepPreview),
+      rollback_script_preview: redactSecrets(rollbackPlan.combinedRollbackScript),
+      schema_validation: schemaValidation,
+    };
+  }
+
+  private allocateProposalMeta(params: PlanNetworkChangeParams, nowMs: number): ProposalMeta {
+    const proposalId = crypto.randomBytes(16).toString('hex');
+    const confirmationCode = crypto.randomBytes(16).toString('hex');
+    const actor = resolveActorMetadata(params.principal, params.actor);
+    return {
+      proposalId,
+      confirmationCode,
+      shortId: proposalId.slice(0, 8),
+      expiresAtMs: nowMs + PROPOSAL_TTL_MS,
+      ...(actor !== undefined ? { actor } : {}),
+    };
+  }
+
+  async planNetworkChange(
+    params: PlanNetworkChangeParams,
+    nowMs: number = Date.now()
+  ): Promise<Record<string, unknown>> {
+    this.assertWriteAuthorized(params.router_id, params.principal);
+    this.validateOptionalPingTarget(params.verify_ping_target);
+    const mode = detectPlanMode(params);
+    this.purgeExpired(nowMs);
+    this.assertCapacity();
+    const meta = this.allocateProposalMeta(params, nowMs);
+    if (mode === 'single_step') {
+      return await this.planSingleStepInternal(params, meta);
+    }
+    return await this.planBatchInternal(mode, params, meta);
   }
 
   private resolveValidatedProposal(
@@ -154,8 +898,36 @@ export class MutationPlanner {
         'Confirmation code does not match proposal.'
       );
     }
-    this.assertWriteAuthorized(entry.routerId);
+    this.assertWriteAuthorized(entry.routerId, params.principal);
     return entry;
+  }
+
+  private consumeProposalAtomically(proposalId: string): void {
+    if (!this.proposals.delete(proposalId)) {
+      throw new SafeModeError('PROPOSAL_NOT_FOUND', 'Proposal was already consumed concurrently.');
+    }
+  }
+
+  private executeProposalMutation(
+    entry: StoredProposal,
+    safemodeSeconds: number,
+    approvalMethod: ApprovalMethodUsed,
+    appliedBy?: MutationActorMetadata
+  ): Promise<Record<string, unknown>> {
+    const client = this.clients.getClient(entry.routerId);
+    const actorMeta = {
+      ...buildOptionalProposalMeta(entry),
+      ...pickDefined({ applied_by: appliedBy }),
+      approval_method: approvalMethod,
+    };
+    if (entry.planMode === 'single_step') {
+      return executeSingleStepSafeMode(client, entry, safemodeSeconds, actorMeta);
+    }
+    return executeMultiStepProposal(client, entry, safemodeSeconds, actorMeta);
+  }
+
+  private resolveApplyApprovalMode(explicitMode: ApprovalMode | undefined): ApprovalMode {
+    return explicitMode ?? this.defaultApprovalMode;
   }
 
   async applyPlannedChange(
@@ -165,39 +937,63 @@ export class MutationPlanner {
     const entry = this.resolveValidatedProposal(params, nowMs);
     const safemodeSeconds = params.safemode_seconds ?? 60;
     if (params.dry_run === true) {
-      return {
-        status: 'DRY_RUN_PREVIEW',
-        proposal_consumed: false,
-        router_mutated: false,
-        proposal_id: entry.proposalId,
-        router_id: entry.routerId,
-        http_method: entry.httpMethod,
-        rest_path: entry.plan.target.restPath,
-        safemode_seconds: safemodeSeconds,
-        rollback_script_preview: redactSecrets(entry.plan.rollbackScript),
-      };
+      return buildDryRunResponse(entry, safemodeSeconds);
     }
-    // Atomically consume single-use proposal before touching the router
-    this.proposals.delete(entry.proposalId);
-    const client = this.clients.getClient(entry.routerId);
-    const result = await executeSafeModeMutation(client, {
-      httpMethod: entry.httpMethod,
-      plan: entry.plan,
-      shortId: entry.shortId,
-      safemodeSeconds,
-    });
+    const approvalMode = this.resolveApplyApprovalMode(params.approvalMode);
+    const approvalSummary = buildApprovalSummary(entry, safemodeSeconds);
+    const approvalMethod = await enforceApprovalPolicy(
+      approvalMode,
+      params.requestHumanApproval,
+      approvalSummary
+    );
+    this.consumeProposalAtomically(entry.proposalId);
+    const appliedBy = resolveActorMetadata(params.principal, params.actor);
+    return this.executeProposalMutation(entry, safemodeSeconds, approvalMethod, appliedBy);
+  }
+
+  private async loadAuditReportForCis(
+    routerId: string,
+    options: PlanCisRemediationOptions
+  ): Promise<CisAuditReport> {
+    if (options.audit_report !== undefined) {
+      return options.audit_report;
+    }
+    return await runCisAudit(this.clients.getClient(routerId), options.profile ?? 'all');
+  }
+
+  async planCisRemediation(
+    routerId: string,
+    options: PlanCisRemediationOptions = {},
+    nowMs: number = Date.now()
+  ): Promise<Record<string, unknown>> {
+    this.assertWriteAuthorized(routerId, options.principal);
+    const auditReport = await this.loadAuditReportForCis(routerId, options);
+    const remediation = buildCisRemediationSteps(auditReport, buildCisRemediationOptions(options));
+    const actor = resolveActorMetadata(options.principal, options.actor);
+    if (remediation.steps.length === 0) {
+      return buildNoActionableCisResponse(routerId, auditReport, remediation, actor);
+    }
+    const planned = await this.planNetworkChange(
+      buildCisPlanParams(routerId, remediation, options),
+      nowMs
+    );
     return {
-      ...result,
-      proposal_id: entry.proposalId,
-      router_id: entry.routerId,
-      proposal_consumed: true,
-      mutation_result: redactSecrets(result.mutation_result),
+      ...planned,
+      cis_profile: auditReport.profile,
+      cis_score: auditReport.score,
+      routeros_version: remediation.routeros_version,
+      is_at_least_7_24: remediation.is_at_least_7_24,
+      actionable_steps_count: remediation.steps.length,
+      remediation_proposals: remediation.proposals,
+      manual_only_directives: remediation.manual_only_directives,
+      deferred_controls: remediation.deferred_controls,
     };
   }
 
   private buildReconnectPreview(
     params: ReconnectPppoeParams,
-    sessions: readonly Record<string, unknown>[]
+    sessions: readonly Record<string, unknown>[],
+    actor?: MutationActorMetadata
   ): Record<string, unknown> {
     const multiFields =
       sessions.length > 1
@@ -212,11 +1008,13 @@ export class MutationPlanner {
       matching_sessions_count: sessions.length,
       active_session: redactSecrets(sessions[0]!),
       ...multiFields,
+      ...pickDefined({ actor }),
     };
   }
 
   async reconnectPppoeSession(params: ReconnectPppoeParams): Promise<Record<string, unknown>> {
-    this.assertWriteAuthorized(params.router_id);
+    this.assertWriteAuthorized(params.router_id, params.principal);
+    const actor = resolveActorMetadata(params.principal, params.actor);
     const client = this.clients.getClient(params.router_id);
     const sessions = await client.print<Record<string, unknown>>('ppp/active', {
       query: [`=name=${params.pppoe_username}`],
@@ -228,21 +1026,13 @@ export class MutationPlanner {
         router_id: params.router_id,
         pppoe_username: params.pppoe_username,
         disconnected: false,
+        ...pickDefined({ actor }),
       };
     }
     if (params.confirm !== true) {
-      return this.buildReconnectPreview(params, sessions);
+      return this.buildReconnectPreview(params, sessions, actor);
     }
     await client.delete(`ppp/active/${session['.id']}`);
-    return {
-      status: 'DISCONNECTED',
-      router_id: params.router_id,
-      pppoe_username: params.pppoe_username,
-      session_id: session['.id'],
-      reason: params.reason,
-      disconnected: true,
-      matching_sessions_count: sessions.length,
-      ...(sessions.length > 1 ? { additional_sessions_present: true } : {}),
-    };
+    return buildDisconnectResponse(params, session['.id'], sessions.length, actor);
   }
 }
