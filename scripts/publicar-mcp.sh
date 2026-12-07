@@ -18,6 +18,10 @@ PUBLISH_REGISTRY=false
 REGISTRY_ONLY=false
 CLI_OTP=""
 IMAGE_NAME="sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4"
+HAS_ENV_MCP_REGISTRY_URL=0
+if [ -n "${MCP_REGISTRY_URL:-}" ]; then
+  HAS_ENV_MCP_REGISTRY_URL=1
+fi
 MCP_REGISTRY_URL="${MCP_REGISTRY_URL:-https://registry.modelcontextprotocol.io}"
 MCP_PUBLISHER_VERSION="v1.8.16"
 MCP_PUBLISHER_SHA256_AMD64="6e2f799550cf843c6fd3350498d56cc49be3dc0af1e6237eb0e6435c7a9d5c05"
@@ -106,6 +110,12 @@ fi
 read_json_string_field() {
   local key="$1"
   local file_path="$2"
+  local top_level
+  top_level="$(sed -n "s/^[[:space:]]\{1,2\}\"${key}\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "${file_path}" | head -n 1)"
+  if [ -n "${top_level}" ]; then
+    printf '%s' "${top_level}"
+    return 0
+  fi
   sed -n "s/.*\"${key}\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" "${file_path}" | head -n 1
 }
 
@@ -139,7 +149,7 @@ read_dotenv_value() {
     raw_val="${raw_val#\'}"
     raw_val="${raw_val%%\'*}"
   else
-    raw_val="${raw_val%%#*}"
+    raw_val="${raw_val%%[[:space:]]#*}"
     raw_val="${raw_val%"${raw_val##*[![:space:]]}"}"
   fi
   printf '%s' "${raw_val}"
@@ -167,6 +177,10 @@ if [ -f "${ENV_FILE}" ]; then
   MCP_GH_TOKEN_VAL="$(read_dotenv_value 'MCP_GITHUB_TOKEN' "${ENV_FILE}")"
   if [ -z "${MCP_GITHUB_TOKEN:-}" ] && [ -n "${MCP_GH_TOKEN_VAL}" ]; then
     MCP_GITHUB_TOKEN="${MCP_GH_TOKEN_VAL}"
+  fi
+  MCP_REG_URL_VAL="$(read_dotenv_value 'MCP_REGISTRY_URL' "${ENV_FILE}")"
+  if [ "${HAS_ENV_MCP_REGISTRY_URL}" -eq 0 ] && [ -n "${MCP_REG_URL_VAL}" ]; then
+    MCP_REGISTRY_URL="${MCP_REG_URL_VAL}"
   fi
 fi
 
@@ -207,6 +221,7 @@ run_docker_offline() {
 }
 
 echo "[Pre-Check] Verifying SemVer, mcpName, and governance parity across manifests..."
+# shellcheck disable=SC2016
 run_docker_offline node -e '
   const fs = require("node:fs");
   const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
@@ -329,6 +344,7 @@ publish_mcp_registry() {
     ${reg_tty_args[@]+"${reg_tty_args[@]}"} \
     -u "${CURRENT_UID}:${CURRENT_GID}" -e HOME=/tmp \
     -e MCP_PUB_URL="${MCP_PUB_URL}" -e MCP_PUB_SHA="${MCP_PUB_SHA}" \
+    -e MCP_REGISTRY_URL="${MCP_REGISTRY_URL}" \
     -e MCP_MODE="${reg_mode}" -e MCP_AUTH="${auth_method}" \
     ${reg_auth_env_args[@]+"${reg_auth_env_args[@]}"} \
     -v "${SERVER_JSON}:/app/server.json:ro" -w /app "${IMAGE_NAME}" \
@@ -417,6 +433,7 @@ fi
 PACK_SUMMARY="$(printf '%s\n' "${PACK_OUTPUT}" | grep -E "package size:|unpacked size:|total files:|\.tgz" || true)"
 printf '%s\n' "${PACK_SUMMARY}" | sed 's/^/  /'
 
+# shellcheck disable=SC2016
 run_docker_offline sh -c '
   TMP_DIR="$(mktemp -d /tmp/mcp-mikrotik-smoke.XXXXXX)"
   trap "rm -rf \"$TMP_DIR\"" EXIT

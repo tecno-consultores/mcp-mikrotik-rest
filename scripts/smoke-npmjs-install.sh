@@ -9,12 +9,41 @@
 #
 # Usage:
 #   ./scripts/smoke-npmjs-install.sh            # tests @latest
-#   ./scripts/smoke-npmjs-install.sh 1.0.0      # tests @1.0.0
+#   ./scripts/smoke-npmjs-install.sh 1.2.0      # tests @1.2.0
 
+LC_ALL=C
 set -euo pipefail
 
+if [[ "${EUID}" -eq 0 ]] && [ ! -f /.dockerenv ]; then
+  echo "ERROR: Do not run this script as root on the host." >&2
+  exit 1
+fi
+
+case "${1:-}" in
+  -h | --help)
+    cat <<'EOF'
+Usage: ./scripts/smoke-npmjs-install.sh [VERSION_OR_TAG]
+
+Runs a clean-room non-root ephemeral Docker smoke test against registry.npmjs.org
+for @sinfallas/mcp-mikrotik-rest (zero local files mounted).
+
+Arguments:
+  VERSION_OR_TAG   npm dist-tag or SemVer version (default: latest)
+
+Options:
+  -h, --help       Show this help message and exit 0
+EOF
+    exit 0
+    ;;
+  -*)
+    echo "Unknown option: $1" >&2
+    echo "Use --help to see supported options." >&2
+    exit 1
+    ;;
+esac
+
 PKG_TAG="${1:-latest}"
-NODE_IMAGE="sinfallas/base-node-ionic@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4"
+NODE_IMAGE="sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4"
 QA_UID="$(id -u)"
 QA_GID="$(id -g)"
 
@@ -85,14 +114,21 @@ function checkStdioMode(label, extraArgs, envOverrides, expectedTools) {
           child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 2, method: "tools/list", params: {} }) + "\n");
           child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 3, method: "prompts/list", params: {} }) + "\n");
           child.stdin.write(JSON.stringify({ jsonrpc: "2.0", id: 4, method: "resources/list", params: {} }) + "\n");
+          child.stdin.write(JSON.stringify({
+            jsonrpc: "2.0",
+            id: 5,
+            method: "tools/call",
+            params: { name: "mikrotik_search_docs", arguments: { query: "BGP", max_results: 2 } },
+          }) + "\n");
         }
-        if (responses.has(2) && responses.has(3) && responses.has(4)) {
+        if (responses.has(2) && responses.has(3) && responses.has(4) && responses.has(5)) {
           clearTimeout(timer);
           child.stdin.end();
           child.kill("SIGTERM");
           const tools = responses.get(2)?.result?.tools ?? [];
           const prompts = responses.get(3)?.result?.prompts ?? [];
           const resources = responses.get(4)?.result?.resources ?? [];
+          const docsCall = responses.get(5)?.result;
           const allText = JSON.stringify([...responses.values()]) + stderrBuf;
           if (allText.includes(dummySecret)) {
             reject(new Error(`${label}: secret leaked in stdout/stderr`));
@@ -106,7 +142,11 @@ function checkStdioMode(label, extraArgs, envOverrides, expectedTools) {
             reject(new Error(`${label}: expected 10 prompts & 3 resources, got ${prompts.length}/${resources.length}`));
             return;
           }
-          resolve({ tools: tools.length, prompts: prompts.length, resources: resources.length });
+          if (!docsCall || docsCall.isError || !Array.isArray(docsCall.content) || docsCall.content.length === 0) {
+            reject(new Error(`${label}: tools/call mikrotik_search_docs failed`));
+            return;
+          }
+          resolve({ tools: tools.length, prompts: prompts.length, resources: resources.length, docs_ok: true });
         }
       }
     });
@@ -116,7 +156,7 @@ function checkStdioMode(label, extraArgs, envOverrides, expectedTools) {
       jsonrpc: "2.0",
       id: 1,
       method: "initialize",
-      params: { protocolVersion: "2024-11-05", capabilities: {}, clientInfo: { name: "npmjs-smoke", version: "1.0.0" } },
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "npmjs-smoke", version: "1.0.0" } },
     }) + "\n");
   });
 }
@@ -150,10 +190,10 @@ function checkStdioMode(label, extraArgs, envOverrides, expectedTools) {
   console.log("PASS [npmjs] install-skill --target antigravity --dry-run verified");
 
   const ro = await checkStdioMode("stdio-ro", ["--read-only"], { MIKROTIK_ENABLE_MUTATIONS: "false" }, 21);
-  console.log("PASS [npmjs] stdio read-only MCP handshake:", JSON.stringify(ro));
+  console.log("PASS [npmjs] stdio read-only MCP handshake + tools/call:", JSON.stringify(ro));
 
   const rw = await checkStdioMode("stdio-rw", [], { MIKROTIK_ENABLE_MUTATIONS: "true" }, 25);
-  console.log("PASS [npmjs] stdio mutations-enabled MCP handshake:", JSON.stringify(rw));
+  console.log("PASS [npmjs] stdio mutations-enabled MCP handshake + tools/call:", JSON.stringify(rw));
 
   console.log("\n✅ CLEAN-ROOM NPMJS SMOKE TEST PASSED (100% from registry.npmjs.org)");
 })().catch((err) => {

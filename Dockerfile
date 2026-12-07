@@ -4,6 +4,12 @@
 FROM sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4 AS builder
 
 WORKDIR /app
+ENV HOME=/tmp \
+    NPM_CONFIG_CACHE=/tmp/.npm \
+    PNPM_HOME=/tmp/.pnpm \
+    pnpm_config_store_dir=/tmp/.pnpm-store \
+    pnpm_config_manage_package_manager_versions=false
+
 COPY package.json pnpm-lock.yaml .npmrc ./
 RUN pnpm install --frozen-lockfile --ignore-scripts
 COPY tsconfig.json tsconfig.build.json ./
@@ -29,5 +35,9 @@ ENV NODE_ENV=production \
     LOG_LEVEL=info
 
 USER 10001:10001
+
+HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
+  CMD ["node", "/app/dist/cli.js", "--version"]
+
 ENTRYPOINT ["node", "/app/dist/cli.js"]
 CMD ["serve", "--transport", "stdio"]

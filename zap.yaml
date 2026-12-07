@@ -1,0 +1,36 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tecno Consultores
+# OWASP ZAP Automation Framework plan for MCP MikroTik REST Streamable HTTP (/mcp)
+
+env:
+  contexts:
+    - name: mcp-http-context
+      urls:
+        - "http://qa-bdd-sut:8080"
+      includePaths:
+        - "http://qa-bdd-sut:8080/.*"
+  parameters:
+    failOnError: true
+    failOnWarning: false
+    progressToStdout: true
+
+jobs:
+  - type: passiveScan-config
+    parameters:
+      maxAlertsPerRule: 10
+      scanOnlyInScope: true
+  - type: spider
+    parameters:
+      context: mcp-http-context
+      url: "http://qa-bdd-sut:8080/mcp"
+      maxDuration: 1
+      maxDepth: 2
+  - type: passiveScan-wait
+    parameters:
+      maxDuration: 2
+  - type: report
+    parameters:
+      template: traditional-json
+      reportDir: /reports
+      reportFile: zap-dast-report.json
+      reportTitle: "MCP MikroTik REST OWASP ZAP DAST Report"

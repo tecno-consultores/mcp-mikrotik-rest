@@ -1,0 +1,66 @@
+#!/usr/bin/env bash
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tecno Consultores
+# QA-11X Enterprise IaC + Vulnerability + Secret audit (Trivy non-root Docker).
+
+LC_ALL=C
+set -euo pipefail
+
+if [[ "${EUID}" -eq 0 ]] && [ ! -f /.dockerenv ]; then
+  echo "ERROR: Do not run this script as root on the host." >&2
+  exit 1
+fi
+
+OFFLINE=false
+case "${1:-}" in
+  -h | --help)
+    echo "Usage: ./scripts/auditar-infra.sh [--offline]"
+    echo "Runs Trivy IaC misconfig, secret, and vulnerability scans in non-root Docker."
+    exit 0
+    ;;
+  --offline)
+    OFFLINE=true
+    ;;
+esac
+
+SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
+REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+TRIVY_IMAGE="aquasec/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb"
+QA_UID="$(id -u)"
+QA_GID="$(id -g)"
+TRIVY_CACHE="${HOME}/.cache/trivy"
+mkdir -p "${TRIVY_CACHE}"
+
+if command -v git >/dev/null 2>&1 && git -C "${REPO_ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
+  if git -C "${REPO_ROOT}" ls-files --error-unmatch .env .env.local .env.deploy >/dev/null 2>&1; then
+    echo "ERROR: Local secret .env file is tracked in git!" >&2
+    exit 1
+  fi
+fi
+
+echo "▶ [QA-11X] Auditing Dockerfile & Compose misconfigurations + secrets (offline)..."
+docker run --rm --restart=no --network none \
+  --security-opt=no-new-privileges:true --cap-drop=ALL \
+  -u "${QA_UID}:${QA_GID}" \
+  -e HOME=/tmp \
+  -v "${REPO_ROOT}:/app:ro" -w /app \
+  "${TRIVY_IMAGE}" fs --scanners misconfig,secret --severity HIGH,CRITICAL --exit-code 1 \
+  --skip-files .env,.env.local,.env.deploy \
+  --skip-dirs node_modules,dist,coverage,.stryker-tmp,.git,.local-lab,reports,.agents \
+  /app
+
+if [ "${OFFLINE}" = false ]; then
+  echo "▶ [QA-11X] Auditing lockfile vulnerabilities with Trivy DB..."
+  docker run --rm --restart=no \
+    --security-opt=no-new-privileges:true --cap-drop=ALL \
+    -u "${QA_UID}:${QA_GID}" \
+    -e HOME=/tmp -e TRIVY_CACHE_DIR=/cache \
+    -v "${TRIVY_CACHE}:/cache" \
+    -v "${REPO_ROOT}:/app:ro" -w /app \
+    "${TRIVY_IMAGE}" fs --scanners vuln --severity HIGH,CRITICAL --exit-code 1 \
+    --skip-files .env,.env.local,.env.deploy \
+    --skip-dirs node_modules,dist,coverage,.stryker-tmp,.git,.local-lab,reports,.agents \
+    /app
+fi
+
+echo "✅ [QA-11X] Trivy infrastructure & vulnerability audit PASSED (0 HIGH/CRITICAL)."

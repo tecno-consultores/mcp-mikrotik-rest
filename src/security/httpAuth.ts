@@ -5,8 +5,8 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as path from 'node:path';
-import { assertNoSymlinkSegments } from '../utils/pathGuard.js';
 import { redactSecrets } from './redactor.js';
+import { assertNoSymlinkSegments } from './symlinkGuard.js';
 
 const DEFAULT_AUDIT_MAX_BYTES = 10 * 1024 * 1024;
 const MAX_TRACKED_RATE_CLIENTS = 10_000;

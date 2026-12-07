@@ -1,9 +1,13 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import { createRequire } from 'node:module';
 import * as net from 'node:net';
-import { CLI_BIN_NAME, PACKAGE_VERSION } from '../utils/version.js';
 import { hasControlCharacters } from './redactor.js';
+
+const requirePkg = createRequire(import.meta.url);
+const pkgMeta = requirePkg('../../package.json') as { readonly version: string };
+const DEFAULT_USER_AGENT = `mcp-mikrotik-rest/${pkgMeta.version}`;
 
 export const MIKROTIK_DOCS_ORIGIN = 'https://manual.mikrotik.com';
 export const MIKROTIK_LLMS_TXT_URL = 'https://manual.mikrotik.com/llms.txt';
@@ -221,7 +225,7 @@ async function executeExternalRequest(
     method: 'GET',
     redirect: redirectMode,
     signal: controller.signal,
-    headers: { 'user-agent': `${CLI_BIN_NAME}/${PACKAGE_VERSION}`, ...options.headers },
+    headers: { 'user-agent': DEFAULT_USER_AGENT, ...options.headers },
   });
   const nextUrl = resolveNextRedirectUrl(response, url, options, redirectsLeft);
   if (nextUrl) {

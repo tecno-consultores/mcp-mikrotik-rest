@@ -330,6 +330,11 @@ function checkHttpRouteAndMethod(req: IncomingMessage): AccessDenial | null {
   return null;
 }
 
+function isJsonContentType(raw: string | undefined): boolean {
+  const mediaType = typeof raw === 'string' ? raw.split(';', 1)[0]?.trim().toLowerCase() : '';
+  return mediaType === 'application/json';
+}
+
 function checkHttpAccessControl(
   req: IncomingMessage,
   sec: HttpSecurityState,
@@ -347,6 +352,12 @@ function checkHttpAccessControl(
       status: 401,
       error: 'Unauthorized: missing or invalid Bearer token.',
       headers: { 'WWW-Authenticate': 'Bearer' },
+    };
+  }
+  if (!isJsonContentType(req.headers['content-type'])) {
+    return {
+      status: 415,
+      error: 'Unsupported Media Type: Content-Type must be application/json.',
     };
   }
   return null;

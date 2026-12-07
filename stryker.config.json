@@ -9,12 +9,17 @@
   },
   "mutate": [
     "src/security/**/*.ts",
+    "src/mikrotik/client.ts",
     "src/mikrotik/readonlyGuard.ts",
     "src/mikrotik/safeMode.ts",
     "src/mikrotik/normalizers.ts",
     "src/config/env.ts",
+    "src/config/inventory.ts",
     "src/services/cis/evaluator.ts",
+    "src/services/configDiff.ts",
     "src/services/cveMatcher.ts",
+    "src/services/mutationPlanner.ts",
+    "src/utils/pathGuard.ts",
     "!src/**/*.{unit,spec,test}.*"
   ],
   "ignoreStatic": true,

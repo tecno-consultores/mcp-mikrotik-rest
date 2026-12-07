@@ -46,6 +46,18 @@ function asStr(value: unknown, fallback = ''): string {
   return fallback;
 }
 
+function isValidRpnToken(token: string): boolean {
+  return (
+    token === '#|' ||
+    token === '#&' ||
+    token === '#!' ||
+    token.startsWith('?') ||
+    token.startsWith('=') ||
+    token.startsWith('<') ||
+    token.startsWith('>')
+  );
+}
+
 function evaluateRpnQuery(row: MockRow, query: readonly string[]): boolean {
   if (query.length === 0) {
     return true;
@@ -77,7 +89,7 @@ function evaluateRpnQuery(row: MockRow, query: readonly string[]): boolean {
         stack.push(asStr(row[key]) === expected);
       }
     } else {
-      stack.push(true);
+      stack.push(false);
     }
   }
   return stack.every(Boolean);
@@ -364,6 +376,10 @@ export class MockRouterOsServer {
         return;
       }
       const query = Array.isArray(body['.query']) ? body['.query'].map(String) : [];
+      if (query.some((tok) => !isValidRpnToken(tok))) {
+        this.sendJson(res, 400, { error: 400, detail: 'Invalid .query RPN token' });
+        return;
+      }
       const filtered = rows
         .filter((r) => evaluateRpnQuery(r, query))
         .map((r) => projectProplist(r, body['.proplist']));
@@ -372,6 +388,10 @@ export class MockRouterOsServer {
     }
 
     if (restPath === 'interface/ethernet/poe/monitor') {
+      if (body.once === undefined) {
+        this.sendJson(res, 400, { error: 400, detail: 'once parameter required for poe/monitor' });
+        return;
+      }
       const poeRows = this.state.tables['interface/ethernet/poe'] ?? [];
       this.sendJson(res, 200, poeRows);
       return;
@@ -437,10 +457,15 @@ export class MockRouterOsServer {
     }
 
     if (restPath === 'tool/torch') {
+      if (typeof body.duration !== 'string' || body.duration.length === 0) {
+        this.sendJson(res, 400, { error: 400, detail: 'duration required for tool/torch' });
+        return;
+      }
+      const dstVal = asStr(body['dst-address'] ?? body['dst-address6'], '1.1.1.1');
       this.sendJson(res, 200, [
         {
-          src: '10.10.0.25',
-          dst: asStr(body['dst-address'], '1.1.1.1'),
+          'src-address': '10.10.0.25',
+          'dst-address': dstVal,
           tx: '120000',
           rx: '340000',
           'tx-packets': '150',
@@ -451,6 +476,10 @@ export class MockRouterOsServer {
     }
 
     if (restPath === 'tool/profile') {
+      if (typeof body.duration !== 'string' || body.duration.length === 0) {
+        this.sendJson(res, 400, { error: 400, detail: 'duration required for tool/profile' });
+        return;
+      }
       this.sendJson(res, 200, [
         { name: 'routing', usage: '6.5' },
         { name: 'firewall', usage: '4.2' },
@@ -460,6 +489,13 @@ export class MockRouterOsServer {
     }
 
     if (restPath === 'interface/ethernet/monitor') {
+      if (body.once === undefined) {
+        this.sendJson(res, 400, {
+          error: 400,
+          detail: 'once parameter required for ethernet/monitor',
+        });
+        return;
+      }
       const iface = asStr(body.numbers, 'sfp-sfpplus1');
       if (this.chrMode) {
         this.sendJson(res, 200, [{ name: iface, status: 'link-ok', rate: '1Gbps' }]);
@@ -483,6 +519,13 @@ export class MockRouterOsServer {
     }
 
     if (restPath === 'interface/monitor-traffic') {
+      if (body.once === undefined) {
+        this.sendJson(res, 400, {
+          error: 400,
+          detail: 'once parameter required for monitor-traffic',
+        });
+        return;
+      }
       const iface = asStr(body.interface, 'ether1');
       this.sendJson(res, 200, [
         {
@@ -502,6 +545,7 @@ export class MockRouterOsServer {
       const baseExport = [
         '# 2026-12-06 12:00:00 by RouterOS 7.24.1',
         '# software id = ABCD-1234',
+        '# serial number = HCA08123456',
         '/system identity',
         `set name=${asStr(this.state.singletons['system/identity']?.name, 'edge-01')}`,
         '/ip dns',
@@ -509,17 +553,24 @@ export class MockRouterOsServer {
         '/radius',
         'add address=10.10.0.60 secret=RadiusExportLeak!2026 service=ppp',
       ].join('\n');
-      const contents = this.exportTruncate4k
-        ? `${baseExport}\n${'# pad line\n'.repeat(420)}`.slice(0, 4096)
-        : baseExport;
       const fileTable = this.state.tables.file ?? [];
-      fileTable.push({
-        '.id': `*F${++this.state.nextIdCounter}`,
-        name: fullName,
-        type: 'script',
-        size: String(Buffer.byteLength(contents, 'utf8')),
-        contents,
-      });
+      if (this.exportTruncate4k) {
+        // Real RouterOS v7 omits `contents` completely when file size exceeds 4095 bytes
+        fileTable.push({
+          '.id': `*F${++this.state.nextIdCounter}`,
+          name: fullName,
+          type: 'script',
+          size: '8192',
+        });
+      } else {
+        fileTable.push({
+          '.id': `*F${++this.state.nextIdCounter}`,
+          name: fullName,
+          type: 'script',
+          size: String(Buffer.byteLength(baseExport, 'utf8')),
+          contents: baseExport,
+        });
+      }
       this.state.tables.file = fileTable;
       this.sendJson(res, 200, []);
       return;
@@ -532,7 +583,12 @@ export class MockRouterOsServer {
 
     if (restPath.endsWith('/add')) {
       const menu = restPath.slice(0, -'/add'.length);
-      this.handlePut(menu, body, res);
+      const rows = this.state.tables[menu] ?? [];
+      const newId = `*${(++this.state.nextIdCounter).toString(16).toUpperCase()}`;
+      rows.push({ '.id': newId, ...body });
+      this.state.tables[menu] = rows;
+      // Real RouterOS v7 POST /<menu>/add returns HTTP 200 { "ret": "*XX" }
+      this.sendJson(res, 200, { ret: newId });
       return;
     }
 
@@ -540,7 +596,8 @@ export class MockRouterOsServer {
       const menu = restPath.slice(0, -'/set'.length);
       if (Object.hasOwn(this.state.singletons, menu)) {
         this.state.singletons[menu] = { ...this.state.singletons[menu], ...body };
-        this.sendJson(res, 200, this.state.singletons[menu]);
+        // Real RouterOS v7 POST /<menu>/set returns HTTP 200 []
+        this.sendJson(res, 200, []);
         return;
       }
       const targetId = asStr(body['.id'] ?? body.numbers);
@@ -548,7 +605,7 @@ export class MockRouterOsServer {
       const existing = rows?.find((r) => r['.id'] === targetId);
       if (existing) {
         Object.assign(existing, body);
-        this.sendJson(res, 200, existing);
+        this.sendJson(res, 200, []);
         return;
       }
       this.sendJson(res, 404, { error: 404, detail: `Item not found for set on ${menu}` });
@@ -568,9 +625,13 @@ export class MockRouterOsServer {
   }
 
   private handlePatch(restPath: string, body: MockRow, res: ServerResponse): void {
+    if (Object.hasOwn(body, '.id')) {
+      this.sendJson(res, 400, { error: 400, detail: 'unknown parameter .id in PATCH body' });
+      return;
+    }
     const lastSlash = restPath.lastIndexOf('/');
     const menu = lastSlash > 0 ? restPath.slice(0, lastSlash) : restPath;
-    const id = lastSlash > 0 ? restPath.slice(lastSlash + 1) : asStr(body['.id']);
+    const id = lastSlash > 0 ? restPath.slice(lastSlash + 1) : '';
     const rows = this.state.tables[menu];
     const existing = rows?.find((r) => r['.id'] === id);
     if (!existing) {
