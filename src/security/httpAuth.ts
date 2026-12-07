@@ -5,8 +5,28 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as path from 'node:path';
+import type { AuthMethod, OperatorRole } from './rbac.js';
 import { redactSecrets } from './redactor.js';
 import { assertNoSymlinkSegments } from './symlinkGuard.js';
+
+export {
+  APPROVAL_MODES,
+  HttpRequestAuthenticator,
+  MCP_SCOPES,
+  OPERATOR_ROLES,
+  ROLE_DEFAULT_SCOPES,
+  RbacConfigError,
+  TOOLSET_PROFILE_NAMES,
+  isRouterVisibleToPrincipal,
+  principalHasScope,
+  type ApprovalMode,
+  type AuthMethod,
+  type HttpAuthenticatorOptions,
+  type McpScope,
+  type OperatorRole,
+  type ScopedPrincipal,
+  type ToolsetProfileName,
+} from './rbac.js';
 
 const DEFAULT_AUDIT_MAX_BYTES = 10 * 1024 * 1024;
 const MAX_TRACKED_RATE_CLIENTS = 10_000;
@@ -386,6 +406,9 @@ export interface HttpAuditEvent {
   readonly clientIp: string;
   readonly method: string;
   readonly toolName?: string;
+  readonly principalId?: string;
+  readonly authMethod?: AuthMethod;
+  readonly role?: OperatorRole;
   readonly status: number;
   readonly outcome: string;
   readonly durationMs: number;

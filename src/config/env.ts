@@ -4,8 +4,15 @@
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { z } from 'zod';
+import {
+  APPROVAL_MODES,
+  TOOLSET_PROFILE_NAMES,
+  type ApprovalMode,
+  type ToolsetProfileName,
+} from '../security/rbac.js';
 import { hasControlCharacters } from '../security/redactor.js';
 import type { LogLevel } from '../utils/logger.js';
+import { validateOtlpEndpoint } from '../utils/otlpExporter.js';
 
 export const ROUTER_ROLES = ['EDGE_BGP', 'CORE', 'BRAS', 'ACCESS', 'CAPSMAN', 'CORP'] as const;
 export type RouterRole = (typeof ROUTER_ROLES)[number];
@@ -151,11 +158,17 @@ export function parseRouterHostPort(
 }
 
 const LOG_LEVEL_SCHEMA = z.enum(['error', 'warn', 'info', 'debug']);
+const APPROVAL_MODE_SCHEMA = z.enum(APPROVAL_MODES);
+const TOOLSET_PROFILE_SCHEMA = z.enum(TOOLSET_PROFILE_NAMES);
 
 export interface HttpRuntimeConfig {
   readonly host: string;
   readonly port: number;
   readonly bearerToken?: string;
+  readonly scopedTokensFile?: string;
+  readonly jwtPubkeyPath?: string;
+  readonly jwtIssuer?: string;
+  readonly jwtAudience?: string;
   readonly allowedCidrs?: string;
   readonly trustProxy: boolean;
   readonly trustedProxyHops: number;
@@ -166,11 +179,19 @@ export interface HttpRuntimeConfig {
 export interface RuntimeEnvConfig {
   readonly enableMutations: boolean;
   readonly readOnlyMode: boolean;
+  readonly approvalMode: ApprovalMode;
+  readonly toolsetProfile: ToolsetProfileName;
   readonly inventoryFile?: string;
   readonly skipPermsCheck: boolean;
   readonly baselinesDir?: string;
+  readonly baselinePubkeyPath?: string;
   readonly nvdApiKey?: string;
   readonly logLevel: LogLevel;
+  readonly httpScopedTokensFile?: string;
+  readonly httpJwtPubkeyPath?: string;
+  readonly httpJwtIssuer?: string;
+  readonly httpJwtAudience?: string;
+  readonly otlpEndpoint?: string;
   readonly http: HttpRuntimeConfig;
 }
 
@@ -183,6 +204,43 @@ function parseLogLevel(raw: string | undefined): LogLevel {
     throw new ConfigValidationError('LOG_LEVEL must be one of error|warn|info|debug.');
   }
   return parsed.data;
+}
+
+function parseApprovalMode(raw: string | undefined): ApprovalMode {
+  if (!raw) {
+    return 'auto';
+  }
+  const parsed = APPROVAL_MODE_SCHEMA.safeParse(raw.trim());
+  if (!parsed.success) {
+    throw new ConfigValidationError(
+      'MIKROTIK_APPROVAL_MODE must be one of auto|elicitation-required|code-only.'
+    );
+  }
+  return parsed.data;
+}
+
+function parseToolsetProfile(raw: string | undefined): ToolsetProfileName {
+  if (!raw) {
+    return 'full';
+  }
+  const parsed = TOOLSET_PROFILE_SCHEMA.safeParse(raw.trim());
+  if (!parsed.success) {
+    throw new ConfigValidationError(
+      'MIKROTIK_TOOLSET_PROFILE must be one of full|noc-l1|isp-bras|core-routing|secops-audit.'
+    );
+  }
+  return parsed.data;
+}
+
+function parseOptionalOtlpEndpoint(raw: string | undefined): string | undefined {
+  if (raw === undefined || raw.trim() === '') {
+    return undefined;
+  }
+  try {
+    return validateOtlpEndpoint(raw);
+  } catch (err) {
+    throw new ConfigValidationError((err as Error).message);
+  }
 }
 
 function isInRange(val: number, min: number, max: number): boolean {
@@ -240,7 +298,39 @@ function optionalProp<K extends string, V>(key: K, value: V | undefined): Partia
   return value !== undefined ? ({ [key]: value } as Partial<Record<K, V>>) : {};
 }
 
-function parseHttpConfig(env: NodeJS.ProcessEnv, cliPort?: number): HttpRuntimeConfig {
+interface HttpAuthEnvFields {
+  readonly scopedTokensFile?: string;
+  readonly jwtPubkeyPath?: string;
+  readonly jwtIssuer?: string;
+  readonly jwtAudience?: string;
+}
+
+function parseHttpAuthFields(env: NodeJS.ProcessEnv): HttpAuthEnvFields {
+  return {
+    ...optionalProp(
+      'scopedTokensFile',
+      parseOptionalPath(env.MCP_HTTP_SCOPED_TOKENS_FILE, 'MCP_HTTP_SCOPED_TOKENS_FILE')
+    ),
+    ...optionalProp(
+      'jwtPubkeyPath',
+      parseOptionalPath(env.MCP_HTTP_JWT_PUBKEY_PATH, 'MCP_HTTP_JWT_PUBKEY_PATH')
+    ),
+    ...optionalProp(
+      'jwtIssuer',
+      parseOptionalClean(env.MCP_HTTP_JWT_ISSUER, 'MCP_HTTP_JWT_ISSUER')
+    ),
+    ...optionalProp(
+      'jwtAudience',
+      parseOptionalClean(env.MCP_HTTP_JWT_AUDIENCE, 'MCP_HTTP_JWT_AUDIENCE')
+    ),
+  };
+}
+
+function parseHttpConfig(
+  env: NodeJS.ProcessEnv,
+  authFields: HttpAuthEnvFields,
+  cliPort?: number
+): HttpRuntimeConfig {
   const host = parseOptionalClean(env.MCP_HTTP_HOST, 'MCP_HTTP_HOST') ?? '127.0.0.1';
   const port = cliPort ?? parsePortNumber(env.MCP_HTTP_PORT, 'MCP_HTTP_PORT') ?? 3000;
   const bearerToken = parseOptionalClean(env.MCP_HTTP_BEARER_TOKEN, 'MCP_HTTP_BEARER_TOKEN');
@@ -250,6 +340,10 @@ function parseHttpConfig(env: NodeJS.ProcessEnv, cliPort?: number): HttpRuntimeC
     host,
     port,
     ...optionalProp('bearerToken', bearerToken),
+    ...optionalProp('scopedTokensFile', authFields.scopedTokensFile),
+    ...optionalProp('jwtPubkeyPath', authFields.jwtPubkeyPath),
+    ...optionalProp('jwtIssuer', authFields.jwtIssuer),
+    ...optionalProp('jwtAudience', authFields.jwtAudience),
     ...optionalProp('allowedCidrs', allowedCidrs),
     trustProxy: parseStrictEnvBoolean(env.MCP_HTTP_TRUST_PROXY, false, 'MCP_HTTP_TRUST_PROXY'),
     trustedProxyHops: parseBoundedInt(
@@ -276,9 +370,12 @@ export function parseRuntimeEnv(
     false,
     'MIKROTIK_ENABLE_MUTATIONS'
   );
+  const httpAuth = parseHttpAuthFields(env);
   return {
     enableMutations: rawEnableMutations && !readOnlyMode,
     readOnlyMode,
+    approvalMode: parseApprovalMode(env.MIKROTIK_APPROVAL_MODE),
+    toolsetProfile: parseToolsetProfile(env.MIKROTIK_TOOLSET_PROFILE),
     ...optionalProp(
       'inventoryFile',
       parseOptionalPath(env.MIKROTIK_INVENTORY_FILE, 'MIKROTIK_INVENTORY_FILE')
@@ -292,8 +389,17 @@ export function parseRuntimeEnv(
       'baselinesDir',
       parseOptionalPath(env.MIKROTIK_BASELINES_DIR, 'MIKROTIK_BASELINES_DIR')
     ),
+    ...optionalProp(
+      'baselinePubkeyPath',
+      parseOptionalPath(env.MIKROTIK_BASELINE_PUBKEY_PATH, 'MIKROTIK_BASELINE_PUBKEY_PATH')
+    ),
     ...optionalProp('nvdApiKey', parseOptionalClean(env.NVD_API_KEY, 'NVD_API_KEY')),
     logLevel: parseLogLevel(env.LOG_LEVEL),
-    http: parseHttpConfig(env, cliOptions.httpPort),
+    ...optionalProp('httpScopedTokensFile', httpAuth.scopedTokensFile),
+    ...optionalProp('httpJwtPubkeyPath', httpAuth.jwtPubkeyPath),
+    ...optionalProp('httpJwtIssuer', httpAuth.jwtIssuer),
+    ...optionalProp('httpJwtAudience', httpAuth.jwtAudience),
+    ...optionalProp('otlpEndpoint', parseOptionalOtlpEndpoint(env.MCP_OTLP_ENDPOINT)),
+    http: parseHttpConfig(env, httpAuth, cliOptions.httpPort),
   };
 }

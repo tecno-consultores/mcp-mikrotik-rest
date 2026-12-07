@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import { isRouterVisibleToPrincipal, type ScopedPrincipal } from '../security/rbac.js';
 import type { Logger } from '../utils/logger.js';
 import {
   ConfigValidationError,
@@ -40,6 +41,14 @@ export interface RouterMetadata {
 export interface RouterCredentials {
   readonly username: string;
   readonly password: string;
+}
+
+export class RouterAccessDeniedError extends Error {
+  readonly code = 'ROUTER_ACCESS_DENIED';
+  constructor(message: string) {
+    super(message);
+    this.name = 'RouterAccessDeniedError';
+  }
 }
 
 const INVENTORY_ENTRY_SCHEMA = z
@@ -389,6 +398,24 @@ export class FleetInventory {
     }
     const router = this.routersById.get(routerId);
     return router?.allow_writes === true;
+  }
+
+  filterVisibleRouters(principal?: ScopedPrincipal): readonly RouterMetadata[] {
+    const all = this.listRouters();
+    if (!principal) {
+      return all;
+    }
+    return all.filter((router) => isRouterVisibleToPrincipal(router, principal));
+  }
+
+  assertRouterVisible(routerId: string, principal?: ScopedPrincipal): RouterMetadata {
+    const router = this.getRouter(routerId);
+    if (!principal || isRouterVisibleToPrincipal(router, principal)) {
+      return router;
+    }
+    throw new RouterAccessDeniedError(
+      `Principal '${principal.principalId}' is not authorized to access router '${routerId}'.`
+    );
   }
 }
 
