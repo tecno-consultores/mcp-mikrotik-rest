@@ -1,9 +1,15 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import * as net from 'node:net';
 import { hasControlCharacters, redactErrorMessage } from '../security/redactor.js';
 import { CANONICAL_SINGLETON_MENUS, MikrotikRestError, type MikrotikRestClient } from './client.js';
-import { addSecondsToRouterOsClock, parseRouterOsBool, parseRouterOsClock } from './normalizers.js';
+import {
+  addSecondsToRouterOsClock,
+  parseRouterOsBool,
+  parseRouterOsClock,
+  parseRouterOsNumber,
+} from './normalizers.js';
 
 export type MutationHttpMethod = 'POST' | 'PATCH' | 'PUT' | 'DELETE';
 
@@ -106,6 +112,19 @@ function isActiveBareFlag(menuPath: string, key: string, value: unknown): boolea
   return isBareFlagMenuAttr(menuPath, key) && ACTIVE_BARE_FLAG_VALUES.has(value);
 }
 
+export const ORDERED_CHAIN_MENUS: ReadonlySet<string> = new Set([
+  'ip/firewall/filter',
+  'ip/firewall/nat',
+  'ip/firewall/mangle',
+  'ip/firewall/raw',
+  'ipv6/firewall/filter',
+  'ipv6/firewall/nat',
+  'ipv6/firewall/mangle',
+  'ipv6/firewall/raw',
+  'routing/filter/rule',
+  'queue/simple',
+]);
+
 const COMMENT_UNSUPPORTED_TABLES: ReadonlySet<string> = new Set([
   'system/logging',
   'interface/bridge/host',
@@ -116,7 +135,11 @@ const COMMENT_UNSUPPORTED_TABLES: ReadonlySet<string> = new Set([
 const MENU_SEGMENT_RE = /^[a-z0-9-]+$/;
 const SHORT_ID_RE = /^[a-zA-Z0-9_-]{4,32}$/;
 const ROUTEROS_ID_RE = /^\*[0-9A-Fa-f]+$/;
+const COMMENT_MARKER_RE = /\[mcp-sm:[a-zA-Z0-9_-]{4,32}\]/;
 const SAFE_MODE_SCHEDULER_POLICY = 'read,write,policy,test';
+const MIN_MULTI_STEP_COUNT = 1;
+const MAX_MULTI_STEP_COUNT = 10;
+const VERIFY_PING_PACKET_COUNT = 2;
 
 function isValidAttrKey(key: string): boolean {
   return key.length > 0 && key.split('.').every((seg) => MENU_SEGMENT_RE.test(seg));
@@ -508,11 +531,57 @@ function formatDeleteAttr(menuPath: string, key: string, value: unknown): string
   return isActiveBareFlag(menuPath, key, value) ? key : formatCliAttrPair(key, value);
 }
 
+function isRouterOsId(value: unknown): value is string {
+  return typeof value === 'string' && ROUTEROS_ID_RE.test(value);
+}
+
+function isSurvivingNextId(
+  candidate: unknown,
+  excludedIds?: ReadonlySet<string>
+): candidate is string {
+  if (!isRouterOsId(candidate)) {
+    return false;
+  }
+  return excludedIds === undefined || !excludedIds.has(candidate);
+}
+
+function findNextSurvivingId(
+  rows: readonly Record<string, unknown>[],
+  targetId: string,
+  excludedIds?: ReadonlySet<string>
+): string | undefined {
+  const idx = rows.findIndex((row) => row['.id'] === targetId);
+  if (idx === -1) {
+    return undefined;
+  }
+  for (let i = idx + 1; i < rows.length; i += 1) {
+    const candidate = rows[i]?.['.id'];
+    if (isSurvivingNextId(candidate, excludedIds)) {
+      return candidate;
+    }
+  }
+  return undefined;
+}
+
+async function resolveOrderedDeletePlaceBefore(
+  client: MikrotikRestClient,
+  target: ParsedMutationTarget,
+  excludedIds?: ReadonlySet<string>
+): Promise<string | undefined> {
+  if (!ORDERED_CHAIN_MENUS.has(target.menuPath) || target.itemId === undefined) {
+    return undefined;
+  }
+  const rows = await client.print<Record<string, unknown>>(target.menuPath, {
+    proplist: ['.id'],
+  });
+  return findNextSurvivingId(rows, target.itemId, excludedIds);
+}
+
 function buildDeleteRollbackCli(
   target: ParsedMutationTarget,
-  before: Record<string, unknown>
+  before: Record<string, unknown>,
+  placeBeforeId?: string
 ): string {
-  assertWritableTargetNotDynamic(before, target);
   const writableEntries = Object.entries(before).filter(([k, v]) =>
     isWritableDeleteAttr(target.menuPath, k, v)
   );
@@ -523,6 +592,9 @@ function buildDeleteRollbackCli(
     );
   }
   const attrs = writableEntries.map(([k, v]) => formatDeleteAttr(target.menuPath, k, v));
+  if (placeBeforeId !== undefined) {
+    attrs.push(`place-before=${placeBeforeId}`);
+  }
   return `/${target.menuPath} add ${attrs.join(' ')}`;
 }
 
@@ -531,6 +603,62 @@ export interface BuiltRollbackPlan {
   readonly beforeState: Record<string, unknown> | null;
   readonly effectivePayload: Record<string, unknown>;
   readonly rollbackScript: string;
+  readonly placeBeforeId?: string;
+}
+
+export interface SafeModeStepInput {
+  readonly rosPath: string;
+  readonly httpMethod: MutationHttpMethod;
+  readonly payload: Record<string, unknown>;
+}
+
+export interface BuiltMultiStepRollbackPlan {
+  readonly steps: readonly BuiltRollbackPlan[];
+  readonly combinedRollbackScript: string;
+}
+
+export interface MultiStepExecutionStep {
+  readonly httpMethod: MutationHttpMethod;
+  readonly plan: BuiltRollbackPlan;
+}
+
+export interface ExecuteMultiStepSafeModeOptions {
+  readonly steps: readonly MultiStepExecutionStep[];
+  readonly combinedRollbackScript: string;
+  readonly shortId: string;
+  readonly safemodeSeconds: number;
+  readonly verifyPingTarget?: string;
+}
+
+export function wrapSafeModeRollbackStep(command: string): string {
+  return `:do { ${command} } on-error={}`;
+}
+
+export function buildLifoRollbackScript(steps: readonly BuiltRollbackPlan[]): string {
+  const lifoCommands: string[] = [];
+  for (let i = steps.length - 1; i >= 0; i -= 1) {
+    const step = steps[i]!;
+    lifoCommands.push(wrapSafeModeRollbackStep(step.rollbackScript));
+  }
+  return lifoCommands.join('; ');
+}
+
+function assertValidMultiStepCount(count: number): void {
+  if (!Number.isInteger(count) || count < MIN_MULTI_STEP_COUNT || count > MAX_MULTI_STEP_COUNT) {
+    throw new SafeModeError(
+      'INVALID_MULTI_STEP_COUNT',
+      `Multi-step Safe Mode requires between ${MIN_MULTI_STEP_COUNT} and ${MAX_MULTI_STEP_COUNT} steps (received ${count}).`
+    );
+  }
+}
+
+export function assertValidVerifyPingTarget(target: string): void {
+  if (hasControlCharacters(target) || target !== target.trim() || net.isIP(target) === 0) {
+    throw new SafeModeError(
+      'INVALID_VERIFY_PING_TARGET',
+      'verifyPingTarget must be a strict IPv4 or IPv6 literal address.'
+    );
+  }
 }
 
 function buildEffectiveMutationPayload(
@@ -545,14 +673,57 @@ function buildEffectiveMutationPayload(
   return copy;
 }
 
-export async function prepareRollbackPlan(
+async function buildDeletePlanResult(
+  client: MikrotikRestClient,
+  target: ParsedMutationTarget,
+  before: Record<string, unknown>,
+  excludedIds?: ReadonlySet<string>
+): Promise<{ readonly rollbackScript: string; readonly placeBeforeId?: string }> {
+  assertWritableTargetNotDynamic(before, target);
+  const placeBeforeId = await resolveOrderedDeletePlaceBefore(client, target, excludedIds);
+  const rollbackScript = buildDeleteRollbackCli(target, before, placeBeforeId);
+  return {
+    rollbackScript,
+    ...(placeBeforeId !== undefined ? { placeBeforeId } : {}),
+  };
+}
+
+async function prepareNonCreatePlan(
+  client: MikrotikRestClient,
+  target: ParsedMutationTarget,
+  input: {
+    readonly httpMethod: MutationHttpMethod;
+    readonly payload: Record<string, unknown>;
+    readonly deletedIdsByMenu?: ReadonlyMap<string, ReadonlySet<string>>;
+  }
+): Promise<BuiltRollbackPlan> {
+  const fetchPath = target.isSingleton ? target.menuPath : `${target.menuPath}/${target.itemId!}`;
+  const before = await client.get<Record<string, unknown>>(fetchPath);
+  const effectivePayload = buildEffectiveMutationPayload(input.httpMethod, input.payload);
+  if (target.effectiveOp === 'update') {
+    const rollbackScript = buildUpdateRollbackCli(target, before, input.payload);
+    return { target, beforeState: before, effectivePayload, rollbackScript };
+  }
+  const excluded = input.deletedIdsByMenu?.get(target.menuPath);
+  const del = await buildDeletePlanResult(client, target, before, excluded);
+  return {
+    target,
+    beforeState: before,
+    effectivePayload,
+    rollbackScript: del.rollbackScript,
+    ...(del.placeBeforeId !== undefined ? { placeBeforeId: del.placeBeforeId } : {}),
+  };
+}
+
+async function prepareSingleRollbackPlan(
   client: MikrotikRestClient,
   input: {
     readonly rosPath: string;
     readonly httpMethod: MutationHttpMethod;
     readonly payload: Record<string, unknown>;
     readonly shortId: string;
-  }
+  },
+  deletedIdsByMenu?: ReadonlyMap<string, ReadonlySet<string>>
 ): Promise<BuiltRollbackPlan> {
   const target = validateMutationTarget(input.rosPath, input.httpMethod, input.payload);
   if (target.effectiveOp === 'create') {
@@ -564,14 +735,72 @@ export async function prepareRollbackPlan(
       rollbackScript: created.rollbackScript,
     };
   }
-  const fetchPath = target.isSingleton ? target.menuPath : `${target.menuPath}/${target.itemId!}`;
-  const before = await client.get<Record<string, unknown>>(fetchPath);
-  const rollbackScript =
-    target.effectiveOp === 'update'
-      ? buildUpdateRollbackCli(target, before, input.payload)
-      : buildDeleteRollbackCli(target, before);
-  const effectivePayload = buildEffectiveMutationPayload(input.httpMethod, input.payload);
-  return { target, beforeState: before, effectivePayload, rollbackScript };
+  return prepareNonCreatePlan(client, target, {
+    httpMethod: input.httpMethod,
+    payload: input.payload,
+    ...(deletedIdsByMenu !== undefined ? { deletedIdsByMenu } : {}),
+  });
+}
+
+export async function prepareRollbackPlan(
+  client: MikrotikRestClient,
+  input: {
+    readonly rosPath: string;
+    readonly httpMethod: MutationHttpMethod;
+    readonly payload: Record<string, unknown>;
+    readonly shortId: string;
+  }
+): Promise<BuiltRollbackPlan> {
+  return prepareSingleRollbackPlan(client, input);
+}
+
+function buildStepShortId(baseShortId: string, stepIndex: number): string {
+  const suffix = `-s${stepIndex + 1}`;
+  const maxBaseLen = 32 - suffix.length;
+  return `${baseShortId.slice(0, maxBaseLen)}${suffix}`;
+}
+
+function addBatchDeletedId(map: Map<string, Set<string>>, step: SafeModeStepInput): void {
+  const target = validateMutationTarget(step.rosPath, step.httpMethod, step.payload);
+  if (target.effectiveOp !== 'delete' || target.itemId === undefined) {
+    return;
+  }
+  const set = map.get(target.menuPath) ?? new Set<string>();
+  set.add(target.itemId);
+  map.set(target.menuPath, set);
+}
+
+function collectBatchDeletedIdsByMenu(
+  steps: readonly SafeModeStepInput[]
+): Map<string, Set<string>> {
+  const deletedByMenu = new Map<string, Set<string>>();
+  for (const step of steps) {
+    addBatchDeletedId(deletedByMenu, step);
+  }
+  return deletedByMenu;
+}
+
+export async function prepareMultiStepRollbackPlan(
+  client: MikrotikRestClient,
+  input: { readonly steps: readonly SafeModeStepInput[]; readonly shortId: string }
+): Promise<BuiltMultiStepRollbackPlan> {
+  assertValidMultiStepCount(input.steps.length);
+  assertValidShortId(input.shortId);
+  const deletedIdsByMenu = collectBatchDeletedIdsByMenu(input.steps);
+  const builtSteps: BuiltRollbackPlan[] = [];
+  for (let i = 0; i < input.steps.length; i += 1) {
+    const step = input.steps[i]!;
+    const stepPlan = await prepareSingleRollbackPlan(
+      client,
+      { ...step, shortId: buildStepShortId(input.shortId, i) },
+      deletedIdsByMenu
+    );
+    builtSteps.push(stepPlan);
+  }
+  return {
+    steps: builtSteps,
+    combinedRollbackScript: buildLifoRollbackScript(builtSteps),
+  };
 }
 
 function readClockField(raw: Record<string, unknown>, key: string): string {
@@ -590,6 +819,14 @@ function extractCreatedId(created: Record<string, unknown>, fallback: string): s
   );
 }
 
+function ensureIsolatedRollbackScript(script: string): string {
+  const trimmed = script.trim();
+  if (trimmed.length === 0) {
+    throw new SafeModeError('EMPTY_ROLLBACK_SCRIPT', 'Rollback script must not be empty.');
+  }
+  return trimmed.startsWith(':do {') ? trimmed : wrapSafeModeRollbackStep(trimmed);
+}
+
 async function armRollbackScheduler(
   client: MikrotikRestClient,
   schedulerName: string,
@@ -600,6 +837,7 @@ async function armRollbackScheduler(
   readonly startDate: string;
   readonly startTime: string;
 }> {
+  const isolatedRollback = ensureIsolatedRollbackScript(rollbackScript);
   const clockRaw = await client.get<Record<string, unknown>>('system/clock');
   const clock = parseRouterOsClock(
     readClockField(clockRaw, 'date'),
@@ -607,7 +845,7 @@ async function armRollbackScheduler(
   );
   const trigger = addSecondsToRouterOsClock(clock, safemodeSeconds);
   const selfClean = `/system/scheduler remove [find name="${escapeRouterOsCliValue(schedulerName)}"]`;
-  const onEvent = `${rollbackScript}; ${selfClean}`;
+  const onEvent = `${isolatedRollback}; ${selfClean}`;
   const created = await client.postCommand<Record<string, unknown>>('system/scheduler/add', {
     name: schedulerName,
     'start-date': trigger.startDate,
@@ -643,12 +881,31 @@ export interface SafeModeExecutionResult {
   readonly scheduler_name: string;
   readonly router_identity: string;
   readonly mutation_result: unknown;
+  readonly verify_ping_target?: string;
+  readonly ping_replies_received?: number;
 }
 
 interface ArmedSchedulerRef {
   readonly schedulerName: string;
   readonly schedulerId: string;
   readonly safemodeSeconds: number;
+}
+
+interface AppliedStepRecord {
+  readonly stepIndex: number;
+  readonly httpMethod: MutationHttpMethod;
+  readonly plan: BuiltRollbackPlan;
+  readonly result: unknown;
+}
+
+interface CompensationFailure {
+  readonly step_index: number;
+  readonly error: string;
+}
+
+interface VerifiedSafeModeOutcome {
+  readonly routerIdentity: string;
+  readonly pingReplies?: number;
 }
 
 const NON_DEFINITIVE_CLIENT_STATUSES = new Set([408, 429]);
@@ -663,7 +920,8 @@ function isDefinitiveClientRejection(err: unknown): boolean {
 function makeRollbackTriggeredError(
   prefix: string,
   err: unknown,
-  ref: ArmedSchedulerRef
+  ref: ArmedSchedulerRef,
+  extraDetails?: Record<string, unknown>
 ): SafeModeError {
   return new SafeModeError(
     'SAFE_MODE_ROLLBACK_TRIGGERED',
@@ -672,6 +930,7 @@ function makeRollbackTriggeredError(
       scheduler_name: ref.schedulerName,
       scheduler_id: ref.schedulerId,
       rollback_seconds: ref.safemodeSeconds,
+      ...extraDetails,
     }
   );
 }
@@ -684,6 +943,21 @@ async function disarmSchedulerBestEffort(
     await client.delete(`system/scheduler/${schedulerId}`);
   } catch {
     // Best-effort cleanup after definitive 4xx rejection
+  }
+}
+
+async function disarmSchedulerStrict(
+  client: MikrotikRestClient,
+  ref: ArmedSchedulerRef
+): Promise<void> {
+  try {
+    await client.delete(`system/scheduler/${ref.schedulerId}`);
+  } catch (err) {
+    throw new SafeModeError(
+      'SAFE_MODE_DISARM_FAILED',
+      `Mutation applied and router reachable, but failed to disarm rollback scheduler '${ref.schedulerName}' (${redactErrorMessage(err)}); router will auto-revert in ~${ref.safemodeSeconds}s unless disarmed manually.`,
+      { scheduler_name: ref.schedulerName, scheduler_id: ref.schedulerId }
+    );
   }
 }
 
@@ -717,6 +991,16 @@ function assertValidSafemodeSeconds(seconds: number): void {
   }
 }
 
+function buildPingVerificationFields(
+  target: string | undefined,
+  pingReplies: number | undefined
+): { readonly verify_ping_target?: string; readonly ping_replies_received?: number } {
+  if (target === undefined || pingReplies === undefined) {
+    return {};
+  }
+  return { verify_ping_target: target, ping_replies_received: pingReplies };
+}
+
 export async function executeSafeModeMutation(
   client: MikrotikRestClient,
   options: {
@@ -724,10 +1008,14 @@ export async function executeSafeModeMutation(
     readonly plan: BuiltRollbackPlan;
     readonly shortId: string;
     readonly safemodeSeconds: number;
+    readonly verifyPingTarget?: string;
   }
 ): Promise<SafeModeExecutionResult> {
   assertValidShortId(options.shortId);
   assertValidSafemodeSeconds(options.safemodeSeconds);
+  if (options.verifyPingTarget !== undefined) {
+    assertValidVerifyPingTarget(options.verifyPingTarget);
+  }
   const schedulerName = `mcp-safemode-${options.shortId}`;
   const armed = await armRollbackScheduler(
     client,
@@ -741,22 +1029,360 @@ export async function executeSafeModeMutation(
     safemodeSeconds: options.safemodeSeconds,
   };
   const mutationResult = await applyArmedMutation(client, options.httpMethod, options.plan, ref);
-  return verifyAndDisarmSafeMode(client, { ...ref, mutationResult });
+  const verified = await verifyConnectivityAndDisarm(client, ref, options.verifyPingTarget);
+  return {
+    status: 'APPLIED_AND_VERIFIED',
+    scheduler_name: ref.schedulerName,
+    router_identity: verified.routerIdentity,
+    mutation_result: mutationResult,
+    ...buildPingVerificationFields(options.verifyPingTarget, verified.pingReplies),
+  };
 }
 
-async function fetchIdentityBounded(
+function pickFirstRouterOsId(rec: Record<string, unknown>): string | undefined {
+  if (isRouterOsId(rec.ret)) {
+    return rec.ret;
+  }
+  return isRouterOsId(rec['.id']) ? rec['.id'] : undefined;
+}
+
+function extractCreatedItemId(result: unknown): string | undefined {
+  if (typeof result !== 'object' || result === null) {
+    return undefined;
+  }
+  return pickFirstRouterOsId(result as Record<string, unknown>);
+}
+
+function extractCommentMarker(comment: unknown): string | undefined {
+  return typeof comment === 'string' ? COMMENT_MARKER_RE.exec(comment)?.[0] : undefined;
+}
+
+function findCreatedIdByCommentMarker(
+  rows: readonly Record<string, unknown>[],
+  marker: string
+): string | undefined {
+  const match = rows.find((row) => typeof row.comment === 'string' && row.comment.includes(marker));
+  return match && isRouterOsId(match['.id']) ? match['.id'] : undefined;
+}
+
+async function resolveCreatedCompensationId(
   client: MikrotikRestClient,
-  maxWaitMs: number
+  record: AppliedStepRecord
+): Promise<string> {
+  const directId = extractCreatedItemId(record.result);
+  if (directId !== undefined) {
+    return directId;
+  }
+  const marker = extractCommentMarker(record.plan.effectivePayload.comment);
+  if (marker === undefined) {
+    throw new Error('Cannot resolve created .id for create compensation.');
+  }
+  const rows = await client.print<Record<string, unknown>>(record.plan.target.menuPath, {
+    proplist: ['.id', 'comment'],
+  });
+  const found = findCreatedIdByCommentMarker(rows, marker);
+  if (found === undefined) {
+    throw new Error(`Created entry with marker '${marker}' not found for compensation.`);
+  }
+  return found;
+}
+
+async function compensateCreateStep(
+  client: MikrotikRestClient,
+  record: AppliedStepRecord
+): Promise<void> {
+  const createdId = await resolveCreatedCompensationId(client, record);
+  await client.delete(`${record.plan.target.menuPath}/${createdId}`);
+}
+
+function classifyCompensationAttr(
+  menuPath: string,
+  before: Record<string, unknown>,
+  key: string,
+  out: { readonly restoreSet: Record<string, unknown>; readonly unsetKeys: string[] }
+): void {
+  if (Object.hasOwn(before, key) && before[key] !== undefined) {
+    out.restoreSet[key] = before[key];
+    return;
+  }
+  if (isBareFlagMenuAttr(menuPath, key)) {
+    out.restoreSet[key] = 'false';
+    return;
+  }
+  out.unsetKeys.push(key);
+}
+
+function partitionUpdateCompensation(
+  menuPath: string,
+  before: Record<string, unknown>,
+  effectivePayload: Record<string, unknown>
+): { readonly restoreSet: Record<string, unknown>; readonly unsetKeys: string[] } {
+  const restoreSet: Record<string, unknown> = {};
+  const unsetKeys: string[] = [];
+  for (const key of Object.keys(effectivePayload)) {
+    if (key === '.id') {
+      continue;
+    }
+    classifyCompensationAttr(menuPath, before, key, { restoreSet, unsetKeys });
+  }
+  return { restoreSet, unsetKeys };
+}
+
+async function applyRestoreSet(
+  client: MikrotikRestClient,
+  target: ParsedMutationTarget,
+  restoreSet: Record<string, unknown>
+): Promise<void> {
+  if (Object.keys(restoreSet).length === 0) {
+    return;
+  }
+  if (target.isSingleton) {
+    await client.postCommand(`${target.menuPath}/set`, restoreSet);
+    return;
+  }
+  await client.patch(`${target.menuPath}/${target.itemId!}`, restoreSet);
+}
+
+async function applyUnsetKeys(
+  client: MikrotikRestClient,
+  target: ParsedMutationTarget,
+  unsetKeys: readonly string[]
+): Promise<void> {
+  for (const key of unsetKeys) {
+    const body: Record<string, unknown> = target.isSingleton
+      ? { 'value-name': key }
+      : { '.id': target.itemId!, 'value-name': key };
+    await client.postCommand(`${target.menuPath}/unset`, body);
+  }
+}
+
+async function compensateUpdateStep(
+  client: MikrotikRestClient,
+  record: AppliedStepRecord
+): Promise<void> {
+  const before = record.plan.beforeState;
+  if (before === null) {
+    throw new Error('Missing beforeState for update compensation.');
+  }
+  const { restoreSet, unsetKeys } = partitionUpdateCompensation(
+    record.plan.target.menuPath,
+    before,
+    record.plan.effectivePayload
+  );
+  await applyRestoreSet(client, record.plan.target, restoreSet);
+  await applyUnsetKeys(client, record.plan.target, unsetKeys);
+}
+
+function formatRestDeleteAttrValue(menuPath: string, key: string, value: unknown): unknown {
+  return isActiveBareFlag(menuPath, key, value) ? 'true' : value;
+}
+
+function buildDeleteRestorePayload(
+  menuPath: string,
+  before: Record<string, unknown>,
+  placeBeforeId?: string
+): Record<string, unknown> {
+  const payload: Record<string, unknown> = {};
+  for (const [key, val] of Object.entries(before)) {
+    if (isWritableDeleteAttr(menuPath, key, val)) {
+      payload[key] = formatRestDeleteAttrValue(menuPath, key, val);
+    }
+  }
+  if (placeBeforeId !== undefined) {
+    payload['place-before'] = placeBeforeId;
+  }
+  return payload;
+}
+
+async function compensateDeleteStep(
+  client: MikrotikRestClient,
+  record: AppliedStepRecord
+): Promise<void> {
+  const before = record.plan.beforeState;
+  if (before === null) {
+    throw new Error('Missing beforeState for delete compensation.');
+  }
+  const payload = buildDeleteRestorePayload(
+    record.plan.target.menuPath,
+    before,
+    record.plan.placeBeforeId
+  );
+  await client.postCommand(`${record.plan.target.menuPath}/add`, payload);
+}
+
+async function compensateSingleStep(
+  client: MikrotikRestClient,
+  record: AppliedStepRecord
+): Promise<void> {
+  const op = record.plan.target.effectiveOp;
+  if (op === 'create') {
+    await compensateCreateStep(client, record);
+    return;
+  }
+  if (op === 'update') {
+    await compensateUpdateStep(client, record);
+    return;
+  }
+  await compensateDeleteStep(client, record);
+}
+
+async function tryCompensateOneStep(
+  client: MikrotikRestClient,
+  record: AppliedStepRecord
+): Promise<CompensationFailure | null> {
+  try {
+    await compensateSingleStep(client, record);
+    return null;
+  } catch (err) {
+    return { step_index: record.stepIndex, error: redactErrorMessage(err) };
+  }
+}
+
+async function compensateAppliedStepsLifo(
+  client: MikrotikRestClient,
+  appliedSteps: readonly AppliedStepRecord[]
+): Promise<{ readonly compensatedCount: number; readonly failures: CompensationFailure[] }> {
+  let compensatedCount = 0;
+  const failures: CompensationFailure[] = [];
+  for (let i = appliedSteps.length - 1; i >= 0; i -= 1) {
+    const failure = await tryCompensateOneStep(client, appliedSteps[i]!);
+    if (failure === null) {
+      compensatedCount += 1;
+    } else {
+      failures.push(failure);
+    }
+  }
+  return { compensatedCount, failures };
+}
+
+async function handleMultiStepClientRejection(
+  client: MikrotikRestClient,
+  ctx: {
+    readonly failedStepIndex: number;
+    readonly triggerError: unknown;
+    readonly appliedSteps: readonly AppliedStepRecord[];
+    readonly ref: ArmedSchedulerRef;
+  }
+): Promise<never> {
+  if (ctx.appliedSteps.length === 0) {
+    await disarmSchedulerBestEffort(client, ctx.ref.schedulerId);
+    throw ctx.triggerError;
+  }
+  const comp = await compensateAppliedStepsLifo(client, ctx.appliedSteps);
+  if (comp.failures.length > 0) {
+    throw makeRollbackTriggeredError(
+      `Multi-step mutation rejected at step ${ctx.failedStepIndex + 1} and REST compensation was incomplete`,
+      ctx.triggerError,
+      ctx.ref,
+      {
+        failed_step_index: ctx.failedStepIndex,
+        compensated_steps: comp.compensatedCount,
+        failed_compensations: comp.failures,
+        scheduler_disarmed: false,
+      }
+    );
+  }
+  await disarmSchedulerStrict(client, ctx.ref);
+  throw new SafeModeError(
+    'SAFE_MODE_MULTI_STEP_COMPENSATED',
+    `Multi-step mutation rejected at step ${ctx.failedStepIndex + 1} (${redactErrorMessage(ctx.triggerError)}); compensated ${comp.compensatedCount} prior step(s) via REST in LIFO order and disarmed scheduler '${ctx.ref.schedulerName}'.`,
+    {
+      failed_step_index: ctx.failedStepIndex,
+      compensated_steps: comp.compensatedCount,
+      scheduler_disarmed: true,
+      scheduler_name: ctx.ref.schedulerName,
+    }
+  );
+}
+
+async function applyOneMultiStep(
+  client: MikrotikRestClient,
+  ctx: {
+    readonly step: MultiStepExecutionStep;
+    readonly stepIndex: number;
+    readonly applied: readonly AppliedStepRecord[];
+    readonly ref: ArmedSchedulerRef;
+  }
+): Promise<unknown> {
+  try {
+    return await applyRestMutation(client, ctx.step.httpMethod, ctx.step.plan);
+  } catch (err) {
+    if (isDefinitiveClientRejection(err)) {
+      return handleMultiStepClientRejection(client, {
+        failedStepIndex: ctx.stepIndex,
+        triggerError: err,
+        appliedSteps: ctx.applied,
+        ref: ctx.ref,
+      });
+    }
+    throw makeRollbackTriggeredError(
+      `Multi-step mutation interrupted at step ${ctx.stepIndex + 1} by network/server failure`,
+      err,
+      ctx.ref,
+      { failed_step_index: ctx.stepIndex, applied_steps_count: ctx.applied.length }
+    );
+  }
+}
+
+async function applyMultiStepArmedMutations(
+  client: MikrotikRestClient,
+  steps: readonly MultiStepExecutionStep[],
+  ref: ArmedSchedulerRef
+): Promise<AppliedStepRecord[]> {
+  const applied: AppliedStepRecord[] = [];
+  for (let i = 0; i < steps.length; i += 1) {
+    const step = steps[i]!;
+    const result = await applyOneMultiStep(client, { step, stepIndex: i, applied, ref });
+    applied.push({ stepIndex: i, httpMethod: step.httpMethod, plan: step.plan, result });
+  }
+  return applied;
+}
+
+export async function executeMultiStepSafeMode(
+  client: MikrotikRestClient,
+  options: ExecuteMultiStepSafeModeOptions
 ): Promise<Record<string, unknown>> {
+  assertValidShortId(options.shortId);
+  assertValidSafemodeSeconds(options.safemodeSeconds);
+  assertValidMultiStepCount(options.steps.length);
+  if (options.verifyPingTarget !== undefined) {
+    assertValidVerifyPingTarget(options.verifyPingTarget);
+  }
+  const schedulerName = `mcp-safemode-${options.shortId}`;
+  const armed = await armRollbackScheduler(
+    client,
+    schedulerName,
+    options.combinedRollbackScript,
+    options.safemodeSeconds
+  );
+  const ref: ArmedSchedulerRef = {
+    schedulerName,
+    schedulerId: armed.schedulerId,
+    safemodeSeconds: options.safemodeSeconds,
+  };
+  const appliedSteps = await applyMultiStepArmedMutations(client, options.steps, ref);
+  const verified = await verifyConnectivityAndDisarm(client, ref, options.verifyPingTarget);
+  return {
+    status: 'APPLIED_AND_VERIFIED',
+    scheduler_name: ref.schedulerName,
+    router_identity: verified.routerIdentity,
+    steps_applied: appliedSteps.length,
+    step_results: appliedSteps.map((s) => s.result),
+    ...buildPingVerificationFields(options.verifyPingTarget, verified.pingReplies),
+  };
+}
+
+async function runWithTimeout<T>(
+  operation: Promise<T>,
+  maxWaitMs: number,
+  timeoutMessage: string
+): Promise<T> {
   let timer: NodeJS.Timeout | undefined;
   try {
     return await Promise.race([
-      client.get<Record<string, unknown>>('system/identity'),
+      operation,
       new Promise<never>((_, reject) => {
-        timer = setTimeout(
-          () => reject(new Error(`Safe Mode verification timed out after ${maxWaitMs}ms`)),
-          maxWaitMs
-        );
+        timer = setTimeout(() => reject(new Error(timeoutMessage)), maxWaitMs);
       }),
     ]);
   } finally {
@@ -766,31 +1392,115 @@ async function fetchIdentityBounded(
   }
 }
 
-async function verifyAndDisarmSafeMode(
-  client: MikrotikRestClient,
-  ctx: ArmedSchedulerRef & { readonly mutationResult: unknown }
-): Promise<SafeModeExecutionResult> {
-  const maxVerifyMs = Math.max(3000, (ctx.safemodeSeconds - 5) * 1000);
-  let identity: Record<string, unknown>;
-  try {
-    identity = await fetchIdentityBounded(client, maxVerifyMs);
-  } catch (err) {
-    // Preserve rollback scheduler untouched so RouterOS reverts automatically
-    throw makeRollbackTriggeredError('Post-change connectivity check failed', err, ctx);
+function isNonEmptyString(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length > 0;
+}
+
+function hasPingRowReplyMetric(row: Record<string, unknown>): boolean {
+  if (isNonEmptyString(row.time)) {
+    return true;
   }
+  const received = parseRouterOsNumber(row.received);
+  return received !== null && received > 0;
+}
+
+function isSuccessfulPingRow(entry: unknown): boolean {
+  if (typeof entry !== 'object' || entry === null) {
+    return false;
+  }
+  const row = entry as Record<string, unknown>;
+  return !isNonEmptyString(row.status) && hasPingRowReplyMetric(row);
+}
+
+function countPingReplies(raw: unknown): number {
+  if (!Array.isArray(raw)) {
+    return 0;
+  }
+  return raw.filter(isSuccessfulPingRow).length;
+}
+
+async function verifyPingConnectivity(
+  client: MikrotikRestClient,
+  target: string,
+  maxWaitMs: number,
+  ref: ArmedSchedulerRef
+): Promise<number> {
+  let raw: unknown;
   try {
-    await client.delete(`system/scheduler/${ctx.schedulerId}`);
+    raw = await runWithTimeout(
+      client.postCommand<unknown>('ping', {
+        address: target,
+        count: String(VERIFY_PING_PACKET_COUNT),
+      }),
+      maxWaitMs,
+      `Safe Mode ping verification timed out after ${maxWaitMs}ms`
+    );
   } catch (err) {
-    throw new SafeModeError(
-      'SAFE_MODE_DISARM_FAILED',
-      `Mutation applied and router reachable, but failed to disarm rollback scheduler '${ctx.schedulerName}' (${redactErrorMessage(err)}); router will auto-revert in ~${ctx.safemodeSeconds}s unless disarmed manually.`,
-      { scheduler_name: ctx.schedulerName, scheduler_id: ctx.schedulerId }
+    throw makeRollbackTriggeredError(`Post-change ping probe to '${target}' failed`, err, ref, {
+      verify_ping_target: target,
+      ping_replies_received: 0,
+    });
+  }
+  const replies = countPingReplies(raw);
+  if (replies < 1) {
+    throw makeRollbackTriggeredError(
+      `Post-change ping probe to '${target}' received 0 replies`,
+      '0 ping replies received',
+      ref,
+      { verify_ping_target: target, ping_replies_received: 0 }
     );
   }
+  return replies;
+}
+
+async function fetchIdentityOrRollback(
+  client: MikrotikRestClient,
+  maxVerifyMs: number,
+  ref: ArmedSchedulerRef
+): Promise<Record<string, unknown>> {
+  try {
+    return await runWithTimeout(
+      client.get<Record<string, unknown>>('system/identity'),
+      maxVerifyMs,
+      `Safe Mode verification timed out after ${maxVerifyMs}ms`
+    );
+  } catch (err) {
+    // Preserve rollback scheduler untouched so RouterOS reverts automatically
+    throw makeRollbackTriggeredError('Post-change connectivity check failed', err, ref);
+  }
+}
+
+async function runOptionalPingVerification(
+  client: MikrotikRestClient,
+  ctx: {
+    readonly target: string | undefined;
+    readonly remainingMs: number;
+    readonly ref: ArmedSchedulerRef;
+  }
+): Promise<number | undefined> {
+  if (ctx.target === undefined) {
+    return undefined;
+  }
+  return verifyPingConnectivity(client, ctx.target, ctx.remainingMs, ctx.ref);
+}
+
+async function verifyConnectivityAndDisarm(
+  client: MikrotikRestClient,
+  ref: ArmedSchedulerRef,
+  verifyPingTarget?: string
+): Promise<VerifiedSafeModeOutcome> {
+  const maxVerifyMs = Math.max(3000, (ref.safemodeSeconds - 5) * 1000);
+  const startedAt = Date.now();
+  const identity = await fetchIdentityOrRollback(client, maxVerifyMs, ref);
+  const pingReplies = await runOptionalPingVerification(client, {
+    target: verifyPingTarget,
+    remainingMs: Math.max(2000, maxVerifyMs - (Date.now() - startedAt)),
+    ref,
+  });
+  await disarmSchedulerStrict(client, ref);
+  const routerIdentity = typeof identity.name === 'string' ? identity.name : client.router.name;
   return {
-    status: 'APPLIED_AND_VERIFIED',
-    scheduler_name: ctx.schedulerName,
-    router_identity: typeof identity.name === 'string' ? identity.name : client.router.name,
-    mutation_result: ctx.mutationResult,
+    routerIdentity,
+    ...(pingReplies !== undefined ? { pingReplies } : {}),
   };
 }

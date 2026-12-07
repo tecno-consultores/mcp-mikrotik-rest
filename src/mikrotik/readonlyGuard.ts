@@ -266,3 +266,81 @@ export function applyRowCapAndRedact<T>(
   const redacted = redactSecrets(sliced);
   return { items: redacted, totalReturned: redacted.length, truncated };
 }
+
+export const VOLATILE_READONLY_COUNTER_KEYS: ReadonlySet<string> = new Set([
+  'bytes',
+  'packets',
+  'rx-byte',
+  'tx-byte',
+  'rx-packet',
+  'tx-packet',
+  'rx-bits-per-second',
+  'tx-bits-per-second',
+  'rx-packets-per-second',
+  'tx-packets-per-second',
+  'fp-rx-byte',
+  'fp-tx-byte',
+  'fp-rx-packet',
+  'fp-tx-packet',
+  'rx-drop',
+  'tx-drop',
+  'rx-error',
+  'tx-error',
+  'rx-queue-drop',
+  'tx-queue-drop',
+  'orig-bytes',
+  'repl-bytes',
+  'orig-packets',
+  'repl-packets',
+  'orig-fasttrack-bytes',
+  'repl-fasttrack-bytes',
+  'orig-fasttrack-packets',
+  'repl-fasttrack-packets',
+  'orig-rate',
+  'repl-rate',
+  'rate',
+  'packet-rate',
+  'queued-bytes',
+  'queued-packets',
+  'dropped',
+  'total-bytes',
+  'total-packets',
+  'total-queued-bytes',
+  'total-queued-packets',
+  'total-dropped',
+  'total-rate',
+  'total-packet-rate',
+  'rx',
+  'tx',
+  'last-link-up-time',
+  'last-link-down-time',
+  'link-downs',
+  'last-seen',
+  'last-handshake',
+  'last-logged-in',
+  'last-started',
+  'creation-time',
+  'expires-after',
+  'uptime',
+  'run-count',
+  'cache-used',
+  'freq-drift',
+  'system-offset',
+  'synced-stratum',
+]);
+
+function stripRowVolatileCounters(row: Record<string, unknown>): Record<string, unknown> {
+  const cleaned: Record<string, unknown> = {};
+  for (const [key, value] of Object.entries(row)) {
+    if (!VOLATILE_READONLY_COUNTER_KEYS.has(key)) {
+      cleaned[key] = value;
+    }
+  }
+  return cleaned;
+}
+
+export function stripVolatileReadonlyCounters(
+  rows: readonly Record<string, unknown>[]
+): Record<string, unknown>[] {
+  return rows.map(stripRowVolatileCounters);
+}

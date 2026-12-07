@@ -10,6 +10,21 @@ import type { FleetInventory, RouterMetadata } from '../config/inventory.js';
 import { hasControlCharacters, redactErrorMessage } from '../security/redactor.js';
 import { ResponseTooLargeError } from '../security/ssrfGuard.js';
 import type { Logger } from '../utils/logger.js';
+import {
+  CircuitBreakerOpenError,
+  RouterCircuitBreaker,
+  isCircuitTrippingError,
+  type CircuitBreakerSnapshot,
+  type CircuitState,
+  type RouterCircuitBreakerOptions,
+} from './circuitBreaker.js';
+
+export {
+  CircuitBreakerOpenError,
+  type CircuitBreakerSnapshot,
+  type CircuitState,
+  type RouterCircuitBreakerOptions,
+};
 
 export const MAX_REST_BODY_BYTES = 5 * 1024 * 1024;
 export const TIMEOUT_CONNECT_MS = 5_000;
@@ -289,6 +304,20 @@ export interface ClientTimeoutOverrides {
   readonly connectMs?: number;
   readonly standardMs?: number;
   readonly diagnosticMs?: number;
+  readonly circuitBreaker?: RouterCircuitBreakerOptions | RouterCircuitBreaker;
+}
+
+function resolveCircuitBreaker(
+  routerId: string,
+  option: ClientTimeoutOverrides['circuitBreaker']
+): RouterCircuitBreaker {
+  if (option instanceof RouterCircuitBreaker) {
+    return option;
+  }
+  if (option === undefined) {
+    return new RouterCircuitBreaker({ routerId });
+  }
+  return new RouterCircuitBreaker({ ...option, routerId });
 }
 
 const FORBIDDEN_REST_SUBSTRINGS = ['..', '\\', '?', '#', '%2e'] as const;
@@ -319,6 +348,7 @@ export class MikrotikRestClient {
   private readonly authHeader: string;
   private readonly standardTimeoutMs: number;
   private readonly diagnosticTimeoutMs: number;
+  private readonly circuitBreaker: RouterCircuitBreaker;
 
   constructor(
     router: RouterMetadata,
@@ -330,10 +360,15 @@ export class MikrotikRestClient {
     this.standardTimeoutMs = timeouts.standardMs ?? TIMEOUT_STANDARD_MS;
     this.diagnosticTimeoutMs = timeouts.diagnosticMs ?? TIMEOUT_DIAGNOSTIC_MS;
     this.pool = createRouterPool(router, logger, timeouts.connectMs ?? TIMEOUT_CONNECT_MS);
+    this.circuitBreaker = resolveCircuitBreaker(router.router_id, timeouts.circuitBreaker);
     const token = Buffer.from(`${credentials.username}:${credentials.password}`, 'utf8').toString(
       'base64'
     );
     this.authHeader = `Basic ${token}`;
+  }
+
+  getCircuitSnapshot(nowMs?: number): CircuitBreakerSnapshot {
+    return this.circuitBreaker.getSnapshot(nowMs);
   }
 
   private resolveTimeout(tier: TimeoutTier = 'standard'): number {
@@ -376,6 +411,14 @@ export class MikrotikRestClient {
     });
   }
 
+  private recordCircuitOutcomeOnError(err: unknown): void {
+    if (isCircuitTrippingError(err)) {
+      this.circuitBreaker.recordFailure();
+      return;
+    }
+    this.circuitBreaker.recordNonTrippingResponse();
+  }
+
   private async executePooledRequest(params: {
     readonly method: Dispatcher.HttpMethod;
     readonly path: string;
@@ -383,10 +426,18 @@ export class MikrotikRestClient {
     readonly body?: string;
     readonly timeoutMs: number;
   }): Promise<unknown> {
+    this.circuitBreaker.beforeRequest();
     const maxAttempts = isIdempotentReadRequest(params.method, params.path)
       ? MAX_IDEMPOTENT_RETRIES + 1
       : 1;
-    return this.executeWithRetry(params, maxAttempts);
+    try {
+      const result = await this.executeWithRetry(params, maxAttempts);
+      this.circuitBreaker.recordSuccess();
+      return result;
+    } catch (err) {
+      this.recordCircuitOutcomeOnError(err);
+      throw err;
+    }
   }
 
   private async executeWithRetry(
