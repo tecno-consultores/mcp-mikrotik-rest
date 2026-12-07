@@ -54,6 +54,8 @@ describe('utils/otlpExporter endpoint validation and no-op mode', () => {
     const disabled = new OtlpSpanRecorder({ endpoint: '   ', fetchFn });
     expect(disabled.enabled).toBe(false);
     expect(disabled.endpoint).toBeUndefined();
+    const nlEndpoint = { endpoint: 'https://otel.isp.example/v1/traces\n', fetchFn };
+    expect(() => new OtlpSpanRecorder(nlEndpoint)).toThrow(OtlpConfigError);
     expect(
       disabled.recordSpan({
         name: 'mcp.tool.call',
@@ -82,7 +84,8 @@ describe('utils/otlpExporter allowlist, redaction, bounded queue, and async flus
       expect(input).toBe('http://127.0.0.1:4318/v1/traces');
       expect(init?.method).toBe('POST');
       expect(init?.redirect).toBe('error');
-      capturedBodies.push(String(init?.body ?? ''));
+      const bodyStr = typeof init?.body === 'string' ? init.body : '';
+      capturedBodies.push(bodyStr);
       return new Response('ok', { status: 200 });
     };
 
@@ -188,7 +191,8 @@ describe('utils/otlpExporter allowlist, redaction, bounded queue, and async flus
   it('caps queue with FIFO eviction, batches exports, and isolates export failures', async () => {
     const exportedNames: string[] = [];
     const fetchOk: typeof fetch = async (_url, init) => {
-      const parsed = JSON.parse(String(init?.body ?? '{}'));
+      const bodyStr = typeof init?.body === 'string' ? init.body : '{}';
+      const parsed = JSON.parse(bodyStr);
       const spans = parsed.resourceSpans[0].scopeSpans[0].spans as { name: string }[];
       for (const s of spans) {
         exportedNames.push(s.name);
