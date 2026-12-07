@@ -424,7 +424,7 @@ describe('Compliance Export (SARIF 2.1.0, RoSGrid Federation Bundle v1, and atom
     // 3) Reject empty path, NUL byte, control chars, and raw '..' traversal
     const nulPath = path.join(dir, 'bad\0.sarif');
     const crlfPath = path.join(dir, 'bad\n.sarif');
-    const travPath = path.join(dir, '..', 'escape.sarif');
+    const travPath = `${dir}/../escape.sarif`;
     expect(() => writeComplianceExportFile('', '{}')).toThrow(PathGuardError);
     expect(() => writeComplianceExportFile('   ', '{}')).toThrow(PathGuardError);
     expect(() => writeComplianceExportFile(nulPath, '{}')).toThrow(PathGuardError);

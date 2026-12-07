@@ -670,44 +670,45 @@ type AutoTranslator = (
   ctx: RemediationContext
 ) => ControlTranslationOutput;
 
+function singletonTranslator(
+  description: string,
+  rosPath: string,
+  payload: Record<string, unknown>
+): AutoTranslator {
+  return (finding) => makeSingletonProposal(finding, description, rosPath, payload);
+}
+
 const AUTO_TRANSLATORS: Readonly<Record<string, AutoTranslator>> = Object.freeze({
-  'CIS-1.04': (f) => remediateCis104(f),
-  'CIS-1.06': (f, ctx) => remediateCis106(f, ctx),
-  'CIS-1.08': (f, ctx) => remediateCis108(f, ctx),
-  'CIS-1.11': (f) =>
-    makeSingletonProposal(f, 'Disable DNS allow-remote-requests.', 'ip/dns/set', {
-      'allow-remote-requests': 'false',
-    }),
-  'CIS-1.12': (f) =>
-    makeSingletonProposal(f, 'Disable IP Cloud DDNS.', 'ip/cloud/set', {
-      'ddns-enabled': 'false',
-    }),
-  'CIS-1.14': (f, ctx) => remediateCis114(f, ctx),
-  'CIS-2.01': (f) =>
-    makeSingletonProposal(f, 'Enable rp-filter=loose in /ip/settings.', 'ip/settings/set', {
-      'rp-filter': 'loose',
-    }),
-  'CIS-2.02': (f) =>
-    makeSingletonProposal(f, 'Disable ICMP redirects in /ip/settings.', 'ip/settings/set', {
-      'send-redirects': 'false',
-      'accept-redirects': 'false',
-    }),
-  'CIS-2.03': (f) =>
-    makeSingletonProposal(f, 'Enable TCP SYN cookies in /ip/settings.', 'ip/settings/set', {
-      'tcp-syncookies': 'true',
-    }),
-  'CIS-2.10': (f) => remediateCis210(f),
-  'CIS-3.01': (f) =>
-    makeSingletonProposal(f, 'Disable SMB file sharing in /ip/smb.', 'ip/smb/set', {
-      enabled: 'false',
-    }),
-  'CIS-3.02': (f) =>
-    makeSingletonProposal(f, 'Disable UPnP in /ip/upnp.', 'ip/upnp/set', {
-      enabled: 'false',
-    }),
-  'CIS-3.06': (f) => remediateCis306(f),
-  'CIS-3.09': (f) => remediateCis309(f),
-  'CIS-3.10': (f) => remediateCis310(f),
+  'CIS-1.04': remediateCis104,
+  'CIS-1.06': remediateCis106,
+  'CIS-1.08': remediateCis108,
+  'CIS-1.11': singletonTranslator('Disable DNS allow-remote-requests.', 'ip/dns/set', {
+    'allow-remote-requests': 'false',
+  }),
+  'CIS-1.12': singletonTranslator('Disable IP Cloud DDNS.', 'ip/cloud/set', {
+    'ddns-enabled': 'false',
+  }),
+  'CIS-1.14': remediateCis114,
+  'CIS-2.01': singletonTranslator('Enable rp-filter=loose in /ip/settings.', 'ip/settings/set', {
+    'rp-filter': 'loose',
+  }),
+  'CIS-2.02': singletonTranslator('Disable ICMP redirects in /ip/settings.', 'ip/settings/set', {
+    'send-redirects': 'false',
+    'accept-redirects': 'false',
+  }),
+  'CIS-2.03': singletonTranslator('Enable TCP SYN cookies in /ip/settings.', 'ip/settings/set', {
+    'tcp-syncookies': 'true',
+  }),
+  'CIS-2.10': remediateCis210,
+  'CIS-3.01': singletonTranslator('Disable SMB file sharing in /ip/smb.', 'ip/smb/set', {
+    enabled: 'false',
+  }),
+  'CIS-3.02': singletonTranslator('Disable UPnP in /ip/upnp.', 'ip/upnp/set', {
+    enabled: 'false',
+  }),
+  'CIS-3.06': remediateCis306,
+  'CIS-3.09': remediateCis309,
+  'CIS-3.10': remediateCis310,
 });
 
 function translateFailedControl(

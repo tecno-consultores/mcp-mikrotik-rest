@@ -132,19 +132,21 @@ interface RouterComplianceSnapshot {
   readonly certificate_findings: readonly ComplianceCertificateFinding[];
 }
 
+type SarifLevel = 'error' | 'warning' | 'note';
+
 interface SarifRule {
   readonly id: string;
   readonly name: string;
   readonly shortDescription: { readonly text: string };
   readonly fullDescription: { readonly text: string };
   readonly help: { readonly text: string };
-  readonly defaultConfiguration: { readonly level: 'error' | 'warning' | 'note' };
+  readonly defaultConfiguration: { readonly level: SarifLevel };
   readonly properties: { readonly tags: readonly string[] };
 }
 
 interface SarifResult {
   readonly ruleId: string;
-  readonly level: 'error' | 'warning' | 'note';
+  readonly level: SarifLevel;
   readonly message: { readonly text: string };
   readonly locations: readonly Record<string, unknown>[];
   readonly fingerprints: { readonly primaryLocationLineHash: string };
@@ -424,10 +426,10 @@ async function collectSingleRouterSnapshot(
   }
 }
 
+const ACTIONABLE_CIS_STATUSES: ReadonlySet<string> = new Set(['FAIL', 'FAIL_CLOSED', 'WARN']);
+
 function isActionableCisFinding(finding: CisDirectiveFinding): boolean {
-  return (
-    finding.status === 'FAIL' || finding.status === 'FAIL_CLOSED' || finding.status === 'WARN'
-  );
+  return ACTIONABLE_CIS_STATUSES.has(finding.status);
 }
 
 function countCertSeverities(findings: readonly ComplianceCertificateFinding[]): {
@@ -498,7 +500,7 @@ function mapCisSarifLevel(status: CisDirectiveFinding['status']): 'error' | 'war
   return status === 'WARN' ? 'warning' : 'error';
 }
 
-function mapCveSarifLevel(severity: string): 'error' | 'warning' | 'note' {
+function mapCveSarifLevel(severity: string): SarifLevel {
   const upper = severity.toUpperCase();
   if (upper === 'CRITICAL' || upper === 'HIGH') {
     return 'error';
@@ -649,7 +651,7 @@ function buildCertSarifProperties(
 function buildCertSarifRule(severity: 'CRITICAL' | 'WARN'): SarifRule {
   const isCritical = severity === 'CRITICAL';
   const ruleId = isCritical ? 'TLS-CERT-CRITICAL' : 'TLS-CERT-WARN';
-  const level: 'error' | 'warning' = isCritical ? 'error' : 'warning';
+  const level: SarifLevel = isCritical ? 'error' : 'warning';
   return {
     id: ruleId,
     name: ruleId,
@@ -674,15 +676,14 @@ function appendCertSarifFindings(
     }
     const rule = buildCertSarifRule(cert.severity);
     addRuleIfMissing(rulesMap, rule);
+    const fpKey = `${snap.router.router_id}|cert|${cert.name}|${rule.id}`;
     results.push({
       ruleId: rule.id,
       level: rule.defaultConfiguration.level,
       message: { text: `Certificate '${cert.name}': ${describeCertificateFinding(cert)}` },
       locations: [makeSarifLocation(snap.router.router_id, 'certificate', cert.name)],
       fingerprints: {
-        primaryLocationLineHash: sha256Hex(
-          `${snap.router.router_id}|cert|${cert.name}|${rule.id}`
-        ),
+        primaryLocationLineHash: sha256Hex(fpKey),
       },
       properties: buildCertSarifProperties(snap.router.router_id, cert),
     });

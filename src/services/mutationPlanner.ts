@@ -174,6 +174,12 @@ interface ProposalMeta {
   readonly actor?: MutationActorMetadata;
 }
 
+interface ResolvedBatchSteps {
+  readonly steps: readonly SafeModeStepInput[];
+  readonly blueprint?: BlueprintName;
+  readonly blueprintSummary?: string;
+}
+
 type ApprovalMethodUsed = 'elicitation+confirmation_code' | 'confirmation_code';
 
 function pickDefined(entries: Readonly<Record<string, unknown>>): Record<string, unknown> {
@@ -397,6 +403,7 @@ function buildApprovalSummary(
   safemodeSeconds: number
 ): ApprovalProposalSummary {
   const shape = extractApprovalShape(entry);
+  const ping = entry.verifyPingTarget;
   return {
     proposal_id: entry.proposalId,
     router_id: entry.routerId,
@@ -407,7 +414,7 @@ function buildApprovalSummary(
     rest_paths: shape.restPaths,
     rollback_script_preview: redactSecrets(shape.rollbackRaw),
     ...(shape.blueprint !== undefined ? { blueprint: shape.blueprint } : {}),
-    ...(entry.verifyPingTarget !== undefined ? { verify_ping_target: entry.verifyPingTarget } : {}),
+    ...(ping !== undefined ? { verify_ping_target: ping } : {}),
     ...(entry.plannedBy !== undefined ? { actor: entry.plannedBy } : {}),
   };
 }
@@ -491,24 +498,22 @@ function buildDryRunResponse(
 function buildCisVersionAndFilterOpts(
   options: PlanCisRemediationOptions
 ): Pick<CisRemediationOptions, 'routerosVersion' | 'controlIds' | 'maxSteps'> {
+  const { routeros_version: ver, control_ids: ids, max_steps: max } = options;
   return {
-    ...(options.routeros_version !== undefined
-      ? { routerosVersion: options.routeros_version }
-      : {}),
-    ...(options.control_ids !== undefined ? { controlIds: options.control_ids } : {}),
-    ...(options.max_steps !== undefined ? { maxSteps: options.max_steps } : {}),
+    ...(ver !== undefined ? { routerosVersion: ver } : {}),
+    ...(ids !== undefined ? { controlIds: ids } : {}),
+    ...(max !== undefined ? { maxSteps: max } : {}),
   };
 }
 
 function buildCisNetworkOpts(
   options: PlanCisRemediationOptions
 ): Pick<CisRemediationOptions, 'managementCidr' | 'mgmtInterfaceList' | 'ntpServers'> {
+  const { management_cidr: cidr, mgmt_interface_list: list, ntp_servers: ntp } = options;
   return {
-    ...(options.management_cidr !== undefined ? { managementCidr: options.management_cidr } : {}),
-    ...(options.mgmt_interface_list !== undefined
-      ? { mgmtInterfaceList: options.mgmt_interface_list }
-      : {}),
-    ...(options.ntp_servers !== undefined ? { ntpServers: options.ntp_servers } : {}),
+    ...(cidr !== undefined ? { managementCidr: cidr } : {}),
+    ...(list !== undefined ? { mgmtInterfaceList: list } : {}),
+    ...(ntp !== undefined ? { ntpServers: ntp } : {}),
   };
 }
 
@@ -549,13 +554,10 @@ function buildNoActionableCisResponse(
 function buildCisPlanSecurityFields(
   options: PlanCisRemediationOptions
 ): Pick<PlanNetworkChangeParams, 'verify_ping_target' | 'strict_schema_validation'> {
+  const { verify_ping_target: ping, strict_schema_validation: strict } = options;
   return {
-    ...(options.verify_ping_target !== undefined
-      ? { verify_ping_target: options.verify_ping_target }
-      : {}),
-    ...(options.strict_schema_validation !== undefined
-      ? { strict_schema_validation: options.strict_schema_validation }
-      : {}),
+    ...(ping !== undefined ? { verify_ping_target: ping } : {}),
+    ...(strict !== undefined ? { strict_schema_validation: strict } : {}),
   };
 }
 
@@ -766,11 +768,10 @@ export class MutationPlanner {
     };
   }
 
-  private resolveBatchSteps(mode: 'multi_step' | 'blueprint', params: PlanNetworkChangeParams): {
-    readonly steps: readonly SafeModeStepInput[];
-    readonly blueprint?: BlueprintName;
-    readonly blueprintSummary?: string;
-  } {
+  private resolveBatchSteps(
+    mode: 'multi_step' | 'blueprint',
+    params: PlanNetworkChangeParams
+  ): ResolvedBatchSteps {
     if (mode === 'blueprint') {
       const compiled = compileChangeBlueprint(params.blueprint!.name, params.blueprint!.params);
       return {
