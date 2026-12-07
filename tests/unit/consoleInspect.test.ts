@@ -76,7 +76,7 @@ describe('ConsoleSchemaInspector (/rest/console/inspect + LRU cache + static 7.1
 
     try {
       // 1. Direct syntax + child response with mixed entries (explanation, arg, cmd, invalid tokens)
-      mock.customPostHandlers.set('console/inspect', (body) => {
+      mock.customPostHandlers.set('console/inspect', (body): unknown => {
         if (body.request === 'syntax' && body.path === 'ip,service') {
           return [
             { symbol: 'available-from', 'symbol-type': 'definition', type: 'syntax' },
@@ -158,7 +158,8 @@ describe('ConsoleSchemaInspector (/rest/console/inspect + LRU cache + static 7.1
         if (body?.request === 'child') {
           return [{ name: 'set', 'node-type': 'cmd' }];
         }
-        if (String(body?.path ?? '').endsWith(',set')) {
+        const pathVal = typeof body?.path === 'string' ? body.path : '';
+        if (pathVal.endsWith(',set')) {
           throw new MikrotikRestError({
             code: 'ROUTEROS_HTTP_ERROR',
             status: 400,
@@ -198,7 +199,7 @@ describe('ConsoleSchemaInspector (/rest/console/inspect + LRU cache + static 7.1
     let inspectCalls = 0;
 
     try {
-      mock.customPostHandlers.set('console/inspect', (body) => {
+      mock.customPostHandlers.set('console/inspect', (body): unknown => {
         inspectCalls += 1;
         if (body.request === 'syntax') {
           return [{ symbol: 'comment' }];

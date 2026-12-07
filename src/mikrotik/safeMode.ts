@@ -135,6 +135,7 @@ const COMMENT_UNSUPPORTED_TABLES: ReadonlySet<string> = new Set([
 const MENU_SEGMENT_RE = /^[a-z0-9-]+$/;
 const SHORT_ID_RE = /^[a-zA-Z0-9_-]{4,32}$/;
 const ROUTEROS_ID_RE = /^\*[0-9A-Fa-f]+$/;
+const STRICT_IP_CHARS_RE = /^[0-9a-fA-F.:]+$/;
 const COMMENT_MARKER_RE = /\[mcp-sm:[a-zA-Z0-9_-]{4,32}\]/;
 const SAFE_MODE_SCHEDULER_POLICY = 'read,write,policy,test';
 const MIN_MULTI_STEP_COUNT = 1;
@@ -653,7 +654,7 @@ function assertValidMultiStepCount(count: number): void {
 }
 
 export function assertValidVerifyPingTarget(target: string): void {
-  if (hasControlCharacters(target) || target !== target.trim() || net.isIP(target) === 0) {
+  if (!STRICT_IP_CHARS_RE.test(target) || net.isIP(target) === 0) {
     throw new SafeModeError(
       'INVALID_VERIFY_PING_TARGET',
       'verifyPingTarget must be a strict IPv4 or IPv6 literal address.'
