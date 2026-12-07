@@ -8,6 +8,7 @@ import {
   parseRouterOsVersion,
   type ParsedRouterOsVersion,
 } from '../mikrotik/normalizers.js';
+import { redactErrorMessage } from '../security/redactor.js';
 import { NVD_CVE_API_URL, assertAllowedNvdUrl, safeExternalFetch } from '../security/ssrfGuard.js';
 
 export interface CveRangeSpec {
@@ -461,6 +462,28 @@ async function loadCveCatalog(options: {
   return fetchAndCacheLiveFeed(options);
 }
 
+async function evaluateRouterCves(
+  id: string,
+  clients: MikrotikClientRegistry,
+  catalog: readonly NormalizedCveRecord[]
+): Promise<Record<string, unknown>> {
+  try {
+    const res = await clients.getClient(id).get<Record<string, unknown>>('system/resource');
+    const rawVersion = typeof res.version === 'string' ? res.version : 'unknown';
+    const match = matchRouterVersionAgainstCves(rawVersion, catalog);
+    return { router_id: id, routeros_version: rawVersion, ...match };
+  } catch (err) {
+    return {
+      router_id: id,
+      status: 'offline',
+      routeros_version: 'unknown',
+      error: redactErrorMessage(err),
+      matched_cves: [],
+      unanalyzed_cves: [],
+    };
+  }
+}
+
 export async function checkFleetCves(
   inventory: FleetInventory,
   clients: MikrotikClientRegistry,
@@ -481,12 +504,7 @@ export async function checkFleetCves(
     ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
   });
   const routers = await Promise.all(
-    targetIds.map(async (id) => {
-      const res = await clients.getClient(id).get<Record<string, unknown>>('system/resource');
-      const rawVersion = typeof res.version === 'string' ? res.version : 'unknown';
-      const match = matchRouterVersionAgainstCves(rawVersion, feed.records);
-      return { router_id: id, routeros_version: rawVersion, ...match };
-    })
+    targetIds.map((id) => evaluateRouterCves(id, clients, feed.records))
   );
   return {
     feed_source: feed.source,

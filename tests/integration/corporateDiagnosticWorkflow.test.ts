@@ -117,7 +117,8 @@ describe('Corporate Network Diagnostic Workflow Regression Suite', () => {
       identity: 'caps-wifi.internal',
       version: '7.25.2',
       password: 'CapsCorpUltraSecret!2026',
-      chrMode: true,
+      boardName: 'CHR',
+      chrMode: false,
     });
     await Promise.all([hq.start(), caps.start()]);
   });
