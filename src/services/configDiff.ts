@@ -19,10 +19,54 @@ export interface DiffConfigParams {
 
 const EXPORT_TRUNCATION_THRESHOLD_BYTES = 4096;
 
+const VOLATILE_SNAPSHOT_KEYS: ReadonlySet<string> = new Set([
+  '.id',
+  'rx-byte',
+  'tx-byte',
+  'rx-packet',
+  'tx-packet',
+  'fp-rx-byte',
+  'fp-tx-byte',
+  'fp-rx-packet',
+  'fp-tx-packet',
+  'rx-drop',
+  'tx-drop',
+  'rx-error',
+  'tx-error',
+  'rx-queue-drop',
+  'tx-queue-drop',
+  'bytes',
+  'packets',
+  'cache-used',
+  'freq-drift',
+  'system-offset',
+  'synced-stratum',
+  'last-link-up-time',
+  'last-link-down-time',
+  'link-downs',
+  'uptime',
+  'creation-time',
+  'last-seen',
+  'expires-after',
+  'active',
+  'inactive',
+  'running',
+  'complete',
+  'invalid',
+]);
+
+function isStaticSnapshotRow(value: unknown): value is Record<string, unknown> {
+  if (typeof value !== 'object' || value === null) {
+    return false;
+  }
+  const dyn = (value as Record<string, unknown>).dynamic;
+  return dyn !== 'true' && dyn !== true;
+}
+
 function formatSingleRow(row: Record<string, unknown>): string {
   const redacted = redactSecrets(row);
   const entries = Object.entries(redacted)
-    .filter(([k]) => k !== '.id')
+    .filter(([k]) => !VOLATILE_SNAPSHOT_KEYS.has(k))
     .sort(([a], [b]) => a.localeCompare(b))
     .map(([k, v]) => `${k}=${typeof v === 'string' ? v : JSON.stringify(v)}`);
   return entries.join(' ');
@@ -32,7 +76,7 @@ function renderSection(title: string, data: unknown): string {
   const lines = [`/${title}`];
   if (Array.isArray(data)) {
     const renderedRows = data
-      .filter((r): r is Record<string, unknown> => typeof r === 'object' && r !== null)
+      .filter(isStaticSnapshotRow)
       .map((r) => `add ${formatSingleRow(r)}`)
       .sort((a, b) => a.localeCompare(b));
     lines.push(...renderedRows);

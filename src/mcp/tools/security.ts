@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import { z } from 'zod';
-import { runCisAudit } from '../../services/cisAudit.js';
+import { CIS_METADATA_ALLOWLIST, runCisAudit } from '../../services/cisAudit.js';
 import { diffRouterConfig } from '../../services/configDiff.js';
 import { checkFleetCves } from '../../services/cveMatcher.js';
 import { getRouterTriageSnapshot } from '../../services/diagnostics.js';
@@ -81,7 +81,9 @@ export const SECURITY_AND_DOCS_TOOLS: readonly RegisteredToolSpec[] = [
     handler: async (ctx, rawArgs) => {
       const args = parseStrictToolArgs(CIS_SCHEMA, rawArgs);
       const report = await runCisAudit(ctx.clients.getClient(args.router_id), args.profile);
-      return toDualToolResult(report as unknown as Record<string, unknown>);
+      return toDualToolResult(report as unknown as Record<string, unknown>, {
+        allowlistKeys: CIS_METADATA_ALLOWLIST,
+      });
     },
   },
   {

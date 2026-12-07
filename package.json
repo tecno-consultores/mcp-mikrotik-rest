@@ -29,7 +29,7 @@
     "hermes-agent",
     "gemini-cli"
   ],
-  "homepage": "https://github.com/tecno-consultores/mcp-mikrotik-rest#readme",
+  "homepage": "https://mcp-mikrotik-rest.tecnoconsultores.net/",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/tecno-consultores/mcp-mikrotik-rest.git"
@@ -55,8 +55,10 @@
     "dist",
     "assets/SKILL.md",
     "README.md",
+    "README.es.md",
     "LICENSE",
-    "CHANGELOG.md"
+    "CHANGELOG.md",
+    "CHANGELOG.es.md"
   ],
   "packageManager": "pnpm@12.25.1",
   "engines": {

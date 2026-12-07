@@ -106,6 +106,19 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
         .entries;
       expect(lgEntries[0]?.['bgp-communities']).toBe('65001:100');
 
+      // CIS audit preserves non-secret policy metadata (minimum-password-length) through MCP redaction boundary
+      const cisCall = await client.callTool({
+        name: 'mikrotik_run_cis_audit',
+        arguments: { router_id: 'edge-01', profile: 'base' },
+      });
+      const cisFindings = (
+        cisCall.structuredContent as {
+          findings: { id: string; evidence: Record<string, unknown>[] }[];
+        }
+      ).findings;
+      const cis103 = cisFindings.find((f) => f.id === 'CIS-1.03');
+      expect(cis103?.evidence[0]?.['minimum-password-length']).toBe('12');
+
       // Strict -32602 validation
       await expect(
         client.callTool({

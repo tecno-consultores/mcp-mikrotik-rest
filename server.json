@@ -4,7 +4,7 @@
   "title": "MikroTik RouterOS v7 REST MCP",
   "description": "Zero-trust RouterOS v7 HTTPS REST MCP server: Safe Mode 60s, 36 CIS rules & NVD CVE intel.",
   "version": "1.0.0",
-  "websiteUrl": "https://github.com/tecno-consultores/mcp-mikrotik-rest",
+  "websiteUrl": "https://mcp-mikrotik-rest.tecnoconsultores.net/",
   "repository": {
     "url": "https://github.com/tecno-consultores/mcp-mikrotik-rest",
     "source": "github"

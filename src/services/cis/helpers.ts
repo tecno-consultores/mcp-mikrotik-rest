@@ -11,7 +11,7 @@ import {
 import { REDACTED_VALUE, redactErrorMessage, redactSecrets } from '../../security/redactor.js';
 import type { CisDirectiveFinding, CisDirectiveMeta, CisDirectiveStatus } from './types.js';
 
-const CIS_METADATA_ALLOWLIST: ReadonlySet<string> = new Set([
+export const CIS_METADATA_ALLOWLIST: ReadonlySet<string> = new Set([
   'minimum_password_length',
   'password_authentication',
   'allow_empty_password',

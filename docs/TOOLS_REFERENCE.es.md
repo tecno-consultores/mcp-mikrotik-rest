@@ -1,0 +1,60 @@
+# Referencia Completa de la Superficie MCP (25 Tools, 10 Prompts SOP y 3 Resources)
+
+> [English](TOOLS_REFERENCE.md) | **Español** · [Volver al README](../README.es.md)
+
+`@sinfallas/mcp-mikrotik-rest` implementa **Model Context Protocol (MCP) `2025-03-26`** sobre `@modelcontextprotocol/sdk`. Cada herramienta devuelve salida dual `content` (JSON redactado) + `structuredContent`, declara `annotations` MCP explícitas (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`) y valida parámetros estrictamente (JSON-RPC `-32602` ante tipos inválidos, strings `"false"`, `NaN`/`Infinity`, floats donde se exige entero o bytes NUL `\x00`).
+
+---
+
+## 1. Herramientas Solo-Lectura (21 — Siempre Habilitadas)
+
+### 1.1 Inventario, Salud, Capa 1/2 y Topología (5 Tools)
+
+1. **`mikrotik_list_routers`** (`status_filter?`, `role_filter?`, `tag?`) — Sondeo HTTPS concurrente acotado (máx. 5 en paralelo) sobre `/rest/system/resource` e `identity`; reporta estado, versión RouterOS, modelo y modo TLS/TOFU sin exponer credenciales.
+2. **`mikrotik_get_router_health`** (`router_id`) — Consolida CPU%, RAM/HDD, uptime, arquitectura, sensores y RouterBOARD (degradación limpia en CHR).
+3. **`mikrotik_check_sfp_optical_ddm`** (`router_id`, `interface_name?`) — Autodescubre hasta 16 puertos SFP/QSFP y clasifica DDM óptico (`OPTIMAL | WARNING | CRITICAL | NO_SIGNAL`) con degradación limpia en CHR.
+4. **`mikrotik_inspect_interfaces_and_l1`** (`router_id`, `interface_names?`, `include_traffic_sample?: true`, `only_anomalies?: false`) — Contadores L1/L2 (CRC/FCS, drops, `link-downs`, velocidad degradada `10/100Mbps`, flags `[R]/[D]/[X]/[I]`) + muestreo `monitor-traffic`.
+5. **`mikrotik_get_l2_topology`** (`router_id?`, `include_poe?: true`) — Grafo L2 físico vía `/rest/ip/neighbor` (MNDP/LLDP/CDP) y PoE en un router o toda la flota.
+
+### 1.2 Consulta Universal Zero-Trust, Routing y Diagnóstico Profundo (7 Tools)
+
+6. **`mikrotik_query_readonly`** (`router_id`, `ros_path`, `filters?`, `proplist?`, `limit?: 50 [1..100]`) — Motor universal `POST /rest/<menu>/print` protegido por las 5 barreras de seguridad (3x `decodeURIComponent` + NFKC, 32 rutas prohibidas, 33 verbos + 12 prefijos, 9 tablas anti-OOM y `[REDACTED]`).
+7. **`mikrotik_inspect_routing_bgp_ospf`** (`router_id`, `protocol?: bgp|ospf|all`) — Sesiones/conexiones BGP v7 (redactando `tcp-md5-key`) y vecinos/instancias OSPF v7.
+8. **`mikrotik_query_bgp_looking_glass`** (`router_id`, `query_type?: route|advertised`, `prefix?`, `peer_session?`) — Looking Glass BGP preservando comunidades allowlisted (`bgp-communities`, `communities`, `ext-communities`, `large-communities`).
+9. **`mikrotik_inspect_routing_deep`** (`router_id`, `dns_test_domain?`, `limit?: 50 [1..100]`) — BFD, BGP sanitizado, filtros v7, rutas inactivas IPv4/IPv6, MPLS/LDP/VPLS, RADIUS sanitizado y caché DNS pasiva (`/rest/ip/dns/cache/print`, cero sondas ICMP).
+10. **`mikrotik_run_live_diagnostic`** (`router_id`, `tool: ping|traceroute`, `target`, `count?: 4 [1..5]`, `vrf?`, `src_address?`, `interface?`, `size?: [28..1500]`, `do_not_fragment?`, `max_hops?: [1..30]`, `ip_version?: ipv4|ipv6`) — Ping/traceroute acotado con parseo real de microsegundos RouterOS v7 (`"1ms316us"`, `"512us"`, `"1s250ms"`) y rechazo `-32602` ante incompatibilidad IPv4/IPv6 literal (incluyendo `%zone` y `[ipv6]`).
+11. **`mikrotik_run_360_diagnostics`** (`router_id`, `target_ip`, `interface?`) — Ping multi-MTU DF (`64`, `512`, `1472 B`), correlación de `/rest/log` y `/rest/tool/torch` acotado 2s resolviendo dinámicamente la interfaz de salida.
+12. **`mikrotik_profile_router_performance`** (`router_id`, `include_profile?: true`, `duration_seconds?: 2 [1..3]`, `force_on_high_cpu?: false`) — CPU por núcleo (`>= 90%`), FastPath/FastTrack/L3HW y `/rest/tool/profile` con guardia anti-saturación `CPU >= 95%`.
+
+### 1.3 Subsistemas ISP, CIS (36), CVE NVD, Logs, Config Diff y Triage (7 Tools)
+
+13. **`mikrotik_detect_traffic_anomalies`** (`router_id`, `threshold_pps?: 1000`, `threshold_conns?: 500`) — Saturación Conntrack (`utilization_pct`) + muestreo acotado de conexiones por IP origen/destino (máx. `2000` filas).
+14. **`mikrotik_inspect_isp_services`** (`router_id`, `scope: ppp_bras|ipam_pools|qos_queues|switching_rogue_dhcp|sdwan_tunnels|wifi_rf`, `limit?: 50`) — Inspección especializada ISP/corporativa con redacción y degradación limpia en CHR.
+15. **`mikrotik_get_router_logs`** (`router_id`, `limit?: 50 [1..500]`, `severity_min?`, `topic_contains?`, `search_text?`) — Lectura filtrada y redactada de `/rest/log/print`.
+16. **`mikrotik_run_cis_audit`** (`router_id`, `profile?: all|base|isp|corp`) — Motor canónico de **36 directivas CIS RouterOS v7** (`16 Base + 10 ISP + 10 CORP`) con memoización por auditoría, soporte `available-from` (`>= 7.24`), exclusión de filas `dynamic="true"`, exención CHR en `CIS-1.13`, modo `FAIL_CLOSED` ante HTTP `403` y preservación de metadatos de política no secretos (`minimum-password-length`, `password-authentication`).
+17. **`mikrotik_check_fleet_cves`** (`router_id?`, `offline_only?: false`) — Motor NIST NVD v2.0 con prioridad CVSS `v4.0 -> v3.1 -> v3.0 -> v2.0`, `NVD_API_KEY` opcional, caché 24h, bandeja `unanalyzed_cves` y catálogo semilla offline.
+18. **`mikrotik_router_triage_snapshot`** (`router_id`) — Snapshot NOC compuesto en 1 llamada (salud/CPU, anomalías L1, BGP/OSPF/BFD, Conntrack, drops QoS y logs críticos).
+19. **`mikrotik_diff_config`** (`router_id`, `baseline_file_path?`, `compare_with_golden?: false`, `source?: rest_snapshot|export_file`) — Snapshot declarativo puro REST por defecto (filtrando contadores volátiles y filas `dynamic="true"`) con diff unificado LCS contra `MIKROTIK_BASELINES_DIR`; modo `export_file` opcional protegido por doble candado con limpieza en `finally` y aviso `TRUNCATED_4KIB_WARNING`.
+
+### 1.4 Grounding Documental Oficial MikroTik v7 (2 Tools)
+
+20. **`mikrotik_search_docs`** (`query`, `category?`, `max_results?: 5 [1..10]`) — Búsqueda sobre `manual.mikrotik.com/llms.txt` (caché 24h + índice canónico offline embebido).
+21. **`mikrotik_get_doc_topic`** (`doc_path_or_url`, `max_characters?: 8000 [256..32000]`) — Recuperación Markdown desde `https://manual.mikrotik.com/docs/...` con guardia anti-SSRF estricta (`redirect: "error"`, 10s, `1 MiB`).
+
+---
+
+## 2. Herramientas de Mutación Opt-In (4 — Desactivadas por Defecto)
+
+Solo se exponen cuando `MIKROTIK_ENABLE_MUTATIONS=true` (sin `--read-only`) y en flota requieren además `allow_writes: true` en el router objetivo:
+
+22. **`mikrotik_plan_network_change`** (`router_id`, `ros_path`, `http_method: PUT|PATCH|DELETE|POST`, `payload`, `justification`) — Planifica cambios según semántica REST real de RouterOS v7, genera script CLI de reversión (booleanos `yes`/`no`, sin `creation-time`) y crea propuesta efímera de uso único (TTL 5 min) sin tocar el router.
+23. **`mikrotik_apply_planned_change`** (`proposal_id`, `confirmation_code`, `safemode_seconds?: 60 [30..300]`, `dry_run?: false`) — Ejecuta Safe Mode 60s sincronizado con `/rest/system/clock`, `dry_run: true` sin consumir la propuesta, scheduler de mínimo privilegio (`read,write,policy,test`), desarme automático en éxito o HTTP 4xx, y preservación del scheduler ante caída de red (`SAFE_MODE_ROLLBACK_TRIGGERED`).
+24. **`mikrotik_reconnect_pppoe_session`** (`router_id`, `pppoe_username`, `reason`, `confirm?: false`) — Vista previa con `confirm !== true`; desconexión dinámica por `.id` solo con `confirm === true`.
+25. **`mikrotik_plan_poe_aware_upgrade`** (`router_ids[]`, `channel?`, `safety_stop_threshold_percent?`, `check_for_updates?: false`) — Planificador pasivo en oleadas DAG inversas (equipos alimentados por PoE primero, switches/core al final; jamás reinicia dispositivos).
+
+---
+
+## 3. 10 Prompts SOP y 3 Resources (`mikrotik://`)
+
+- **Prompts SOP:** `sop_router_health_and_triage`, `sop_wan_routing_bgp_ospf_instability`, `sop_security_cis_audit_and_drift`, `sop_safe_change_plan_and_safemode`, `sop_topology_l2_and_poe_upgrade_plan`, `sop_cve_and_log_incident_response`, `sop_mikrotik_docs_grounding`, `sop_cpu_saturation_triage`, `sop_cgnat_conntrack_exhaustion`, `sop_radius_pppoe_and_mpls_diagnostics`.
+- **Resources:** `mikrotik://skill/noc-operator` (`assets/SKILL.md` `< 20 KB`), `mikrotik://fleet/inventory` (pasivo, cero secretos), `mikrotik://fleet/topology/l2` (grafo MNDP/LLDP/PoE).

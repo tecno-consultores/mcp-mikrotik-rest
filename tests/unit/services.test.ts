@@ -704,6 +704,45 @@ describe('Domain Services against MockRouterOsServer', () => {
         WriteGateDeniedError
       );
       expect(buildUnifiedDiff('a', 'b', 'same\n', 'same\n').has_drift).toBe(false);
+
+      // rest_snapshot strips volatile runtime counters & dynamic rows so consecutive snapshots have zero false drift
+      const savedIfaces = [...mock.state.tables.interface!];
+      const savedSvcs = [...mock.state.tables['ip/service']!];
+      mock.state.tables.interface = [
+        { '.id': '*1', name: 'ether1', type: 'ether', 'rx-byte': '100', 'tx-byte': '200' },
+      ];
+      mock.state.tables['ip/service'] = [
+        { '.id': '*6', name: 'www-ssl', disabled: 'false', dynamic: 'false', port: '443' },
+        {
+          '.id': '*79',
+          name: 'www-ssl',
+          dynamic: 'true',
+          connection: 'true',
+          remote: '10.0.0.1:41234',
+        },
+      ];
+      const snapA = await diffRouterConfig(roInv, edge, { source: 'rest_snapshot' });
+      mock.state.tables.interface = [
+        { '.id': '*1', name: 'ether1', type: 'ether', 'rx-byte': '999999', 'tx-byte': '888888' },
+      ];
+      mock.state.tables['ip/service'] = [
+        { '.id': '*6', name: 'www-ssl', disabled: 'false', dynamic: 'false', port: '443' },
+        {
+          '.id': '*80',
+          name: 'www-ssl',
+          dynamic: 'true',
+          connection: 'true',
+          remote: '10.0.0.1:59999',
+        },
+      ];
+      const snapB = await diffRouterConfig(roInv, edge, { source: 'rest_snapshot' });
+      mock.state.tables.interface = savedIfaces;
+      mock.state.tables['ip/service'] = savedSvcs;
+      expect(String(snapA.snapshot)).not.toContain('rx-byte=');
+      expect(String(snapA.snapshot)).not.toContain('remote=');
+      expect(
+        buildUnifiedDiff('snapA', 'snapB', String(snapA.snapshot), String(snapB.snapshot)).has_drift
+      ).toBe(false);
       // Real LCS unified diff aligns insertions without marking trailing unchanged lines as drift
       const aligned = buildUnifiedDiff(
         'base.rsc',

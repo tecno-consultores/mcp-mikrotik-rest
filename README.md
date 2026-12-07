@@ -1,5 +1,7 @@
 # `@sinfallas/mcp-mikrotik-rest`
 
+> **Languages:** **English** | [Español](README.es.md) · **Homepage:** [mcp-mikrotik-rest.tecnoconsultores.net](https://mcp-mikrotik-rest.tecnoconsultores.net/)
+
 Zero-trust standalone Model Context Protocol (MCP `2025-03-26`) server for **MikroTik RouterOS v7.13+** fleets over the native HTTPS REST API (`/rest/*`) — **zero SSH**, **zero Telnet**, **zero external databases or caches**.
 
 Built for ISP, WISP, Carrier, Enterprise NOC, and SecOps engineering teams using Claude Code, Claude Desktop, Cursor, Antigravity, Gemini CLI, Windsurf, VS Code Copilot, OpenAI Codex, Hermes Agent, and 21+ MCP-compatible clients.
@@ -206,6 +208,21 @@ HTTP mode enforces constant-time Bearer token validation (`crypto.timingSafeEqua
 | `mcp-mikrotik-rest upgrade [--cache-only] [--target auto] [--offline] [--dry-run] [--json]` | Purge stale `~/.npm/_npx` caches for this package and resync installed skills.                           |
 | `mcp-mikrotik-rest uninstall [--scope global\|workspace\|all] [--client <name\|all>]`       | Cleanly remove IDE MCP entries and installed skills (never deletes router inventories).                  |
 | `mcp-mikrotik-rest completion <bash\|zsh\|fish>`                                            | Generate dynamic shell completion scripts.                                                               |
+
+---
+
+## Documentation (English & Español)
+
+| Guide                                             | English                                                          | Español                                                                |
+| ------------------------------------------------- | ---------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Overview & Quick Start                            | [README.md](README.md)                                           | [README.es.md](README.es.md)                                           |
+| Complete 25-Tool, 10-SOP & 3-Resource Reference   | [docs/TOOLS_REFERENCE.md](docs/TOOLS_REFERENCE.md)               | [docs/TOOLS_REFERENCE.es.md](docs/TOOLS_REFERENCE.es.md)               |
+| RouterOS v7 Setup, TLS/TOFU & 21+ AI IDE Config   | [docs/ROUTEROS_SETUP.md](docs/ROUTEROS_SETUP.md)                 | [docs/ROUTEROS_SETUP.es.md](docs/ROUTEROS_SETUP.es.md)                 |
+| Zero-Trust Security, 36 CIS Rules & Safe Mode 60s | [docs/SAFE_MODE_AND_SECURITY.md](docs/SAFE_MODE_AND_SECURITY.md) | [docs/SAFE_MODE_AND_SECURITY.es.md](docs/SAFE_MODE_AND_SECURITY.es.md) |
+| Live CHR Lab Verification & npmjs Release Guide   | [docs/LIVE_CHR_TESTING.md](docs/LIVE_CHR_TESTING.md)             | [docs/LIVE_CHR_TESTING.es.md](docs/LIVE_CHR_TESTING.es.md)             |
+| Security Policy                                   | [SECURITY.md](SECURITY.md)                                       | [SECURITY.es.md](SECURITY.es.md)                                       |
+| Testing & QA-11X Enterprise                       | [TESTING.md](TESTING.md)                                         | [TESTING.es.md](TESTING.es.md)                                         |
+| Changelog & Roadmap                               | [CHANGELOG.md](CHANGELOG.md) / [ROADMAP.md](ROADMAP.md)          | [CHANGELOG.es.md](CHANGELOG.es.md) / [ROADMAP.es.md](ROADMAP.es.md)    |
 
 ---
 
