@@ -301,6 +301,7 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
       '1.1.1.1\n',
       '[2001:db8::1]',
       'fe80::1%eth0',
+      '999.999.999.999',
     ]) {
       expect(() => assertValidVerifyPingTarget(invalid)).toThrow(SafeModeError);
     }
@@ -380,7 +381,7 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
           verifyPingTarget: '1.1.1.1',
         })
       ).rejects.toMatchObject({ code: 'SAFE_MODE_ROLLBACK_TRIGGERED' });
-      expect(mock.state.tables['system/scheduler']!.length).toBeGreaterThanOrEqual(1);
+      expect(mock.state.tables['system/scheduler'].length).toBeGreaterThanOrEqual(1);
       mock.state.tables['system/scheduler'] = [];
       mock.customPostHandlers.clear();
 
@@ -395,7 +396,7 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
           verifyPingTarget: '1.1.1.1',
         })
       ).rejects.toMatchObject({ code: 'SAFE_MODE_ROLLBACK_TRIGGERED' });
-      expect(mock.state.tables['system/scheduler']!.length).toBeGreaterThanOrEqual(1);
+      expect(mock.state.tables['system/scheduler'].length).toBeGreaterThanOrEqual(1);
     } finally {
       await client.close();
     }
@@ -557,22 +558,21 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
       ).rejects.toMatchObject({ code: 'SAFE_MODE_MULTI_STEP_COMPENSATED' });
       expect(mock.state.tables['system/scheduler']).toHaveLength(0);
       expect(mock.state.singletons['ip/dns']?.servers).toBe('1.1.1.1,9.9.9.9');
-      expect(
-        mock.state.tables['ip/firewall/address-list']!.some((r) => r['.id'] === '*F77')
-      ).toBe(false);
+      const addressList = mock.state.tables['ip/firewall/address-list']!;
+      expect(addressList.some((r) => r['.id'] === '*F77')).toBe(false);
       mock.forcedStatusByPath.clear();
       mock.customPostHandlers.clear();
 
       // 4. Singleton unset + bare-flag DELETE compensation + disarm failure after full compensation
       mock.state.tables['ip/route'] = [
-        { '.id': '*BH1', 'dst-address': '198.51.100.0/24', blackhole: 'true' },
+        { '.id': '*BA1', 'dst-address': '198.51.100.0/24', blackhole: 'true' },
       ];
       const dnsUnsets: Record<string, unknown>[] = [];
       const bhPlan = await prepareMultiStepRollbackPlan(client, {
         shortId: 'bhcomp01',
         steps: [
           { rosPath: 'ip/dns/set', httpMethod: 'POST', payload: { vrf: 'main' } },
-          { rosPath: 'ip/route/*BH1', httpMethod: 'DELETE', payload: {} },
+          { rosPath: 'ip/route/*BA1', httpMethod: 'DELETE', payload: {} },
           {
             rosPath: 'ip/firewall/filter/*1',
             httpMethod: 'PATCH',
@@ -584,9 +584,9 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
         dnsUnsets.push(body);
         return [];
       });
-      mock.customPostHandlers.set('system/scheduler/add', () => ({ ret: '*S88' }));
+      mock.customPostHandlers.set('system/scheduler/add', () => ({ ret: '*F88' }));
       mock.forcedStatusByPath.set('ip/firewall/filter/*1', 400);
-      mock.forcedStatusByPath.set('system/scheduler/*S88', 500);
+      mock.forcedStatusByPath.set('system/scheduler/*F88', 500);
       await expect(
         executeMultiStepSafeMode(client, {
           steps: [
@@ -674,7 +674,7 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
         code: 'SAFE_MODE_ROLLBACK_TRIGGERED',
         details: { failed_step_index: 1, applied_steps_count: 1 },
       });
-      expect(mock.state.tables['system/scheduler']!.length).toBeGreaterThanOrEqual(1);
+      expect(mock.state.tables['system/scheduler'].length).toBeGreaterThanOrEqual(1);
       mock.state.tables['system/scheduler'] = [];
       mock.forcedStatusByPath.clear();
 
@@ -737,7 +737,7 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
         code: 'SAFE_MODE_ROLLBACK_TRIGGERED',
         details: { scheduler_disarmed: false, compensated_steps: 0 },
       });
-      expect(mock.state.tables['system/scheduler']!.length).toBeGreaterThanOrEqual(1);
+      expect(mock.state.tables['system/scheduler'].length).toBeGreaterThanOrEqual(1);
     } finally {
       await client.close();
     }
