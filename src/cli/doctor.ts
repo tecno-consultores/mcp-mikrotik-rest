@@ -293,8 +293,9 @@ function formatDoctorText(report: DoctorReport): string {
     `  npmjs Latest:    ${report.npmjs_latest}`,
   ];
   for (const r of report.routers) {
+    const routerErr = r.error ? ` error="${r.error}"` : '';
     lines.push(
-      `  - router ${r.router_id}: reachable=${r.reachable} version=${r.routeros_version ?? 'n/a'} >=7.13=${r.meets_min_713} cis_policy=${r.cis_policy_ready}`
+      `  - router ${r.router_id}: reachable=${r.reachable} version=${r.routeros_version ?? 'n/a'} >=7.13=${r.meets_min_713} cis_policy=${r.cis_policy_ready}${routerErr}`
     );
   }
   return `${lines.join('\n')}\n`;

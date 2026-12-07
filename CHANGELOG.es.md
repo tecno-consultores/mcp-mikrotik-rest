@@ -6,6 +6,14 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [No publicado]
 
+### Corregido
+
+- **Expansión `~/` en Instalación Limpia y Diagnóstico de `doctor` (`src/config/env.ts`, `src/config/inventory.ts`, `src/cli/doctor.ts`):**
+  - Expansión automática de rutas que inician con `~/` mediante `expandLeadingTilde()` en `MIKROTIK_INVENTORY_FILE`, `MIKROTIK_BASELINES_DIR`, `MCP_HTTP_AUDIT_LOG_PATH`, `MIKROTIK_CA_CERT_PATH`, `ca_cert_path` y `golden_rsc_path`, evitando `ENOENT` en archivos `mcp_config.json`.
+  - Visualización en línea del motivo `error="..."` para routers inalcanzables en la salida de texto de `doctor` (antes solo aparecía en `--json`).
+- **Quick Start de Instalación Limpia Verificado en Vivo (`README.md`, `README.es.md`, `docs/ROUTEROS_SETUP.md`, `docs/ROUTEROS_SETUP.es.md`, `assets/SKILL.md`):**
+  - Incorporados todos los pasos faltantes detectados en simulación real sobre RouterOS `7.21.5` y `7.25.2`: prerrequisitos y reloj NTP, creación y firma de certificados TLS (`mcp-ca` + `mcp-https`), bloques separados para `7.13–7.23` (`address=`) vs `>= 7.24` (`available-from=`), regla de firewall TCP `443` en `chain=input`, política obligatoria `policy=rest-api,api,...` (evitando `HTTP 500 std failure: not allowed (9)` mientras `/ip/service/disable api` mantiene cerrado el puerto `8728`), prueba previa con `curl`, ejecución de `doctor` antes de editar el IDE, reemplazo de placeholders de `mcp-config --install` en modo Flota y tabla rápida de resolución de errores.
+
 ## [1.1.0] - 2026-12-06
 
 ### Añadido

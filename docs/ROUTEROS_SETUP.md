@@ -6,22 +6,49 @@
 
 ## 1. RouterOS v7.13+ HTTPS REST API Preparation
 
+### Step 0: Prerequisites & Router Clock
+
+On your **workstation** (Linux/macOS):
+
+```bash
+node -v        # Requires Node.js >= 20.19.0
+openssl version
+# Find your management IP (replace 10.255.0.10/32 below with this IP):
+hostname -I | awk '{print $1}'   # macOS: ipconfig getifaddr en0
+```
+
+On **each RouterOS v7.13+ device** (WinBox/Terminal), check the clock so newly generated certificates have valid dates:
+
+```routeros
+/system/clock/print
+# If the clock is unsynced:
+/system/ntp/client/set enabled=yes servers=pool.ntp.org
+```
+
 ### Step 1: Generate or Import a TLS Certificate
+
+Skip this step only if the router already has a valid signed TLS certificate (replace `10.255.0.1` with each router's IP):
 
 ```routeros
 /certificate/add name=mcp-ca common-name=mcp-ca key-usage=key-cert-sign,crl-sign days-valid=3650
 /certificate/sign mcp-ca
 /certificate/add name=mcp-https common-name=router.example.local subject-alt-name=IP:10.255.0.1 key-usage=digital-signature,key-encipherment,tls-server days-valid=1825
 /certificate/sign mcp-https ca=mcp-ca
+
+# Wait ~5 seconds and verify both certificates are signed/trusted before Step 2:
+/certificate/print
 ```
 
-### Step 2: Enable `www-ssl` & Disable Plaintext Services
+### Step 2: Enable `www-ssl`, Allow Firewall TCP 443 & Disable Plaintext Services
+
+Run **only** the block matching your `/system/resource/print` version (`address=` and `available-from=` are mutually exclusive across RouterOS versions):
 
 For **RouterOS 7.13 – 7.23** (`address`):
 
 ```routeros
 /ip/service/set www-ssl disabled=no certificate=mcp-https tls-version=only-1.2 address=10.255.0.10/32
 /ip/service/disable telnet,ftp,www,api
+/ip/firewall/filter/add chain=input protocol=tcp dst-port=443 src-address=10.255.0.10/32 action=accept place-before=0 comment="Allow MCP HTTPS REST"
 ```
 
 For **RouterOS >= 7.24** (`available-from`):
@@ -29,27 +56,37 @@ For **RouterOS >= 7.24** (`available-from`):
 ```routeros
 /ip/service/set www-ssl disabled=no certificate=mcp-https tls-version=only-1.2 available-from=10.255.0.10/32
 /ip/service/disable telnet,ftp,www,api
+/ip/firewall/filter/add chain=input protocol=tcp dst-port=443 src-address=10.255.0.10/32 action=accept place-before=0 comment="Allow MCP HTTPS REST"
 ```
 
 ### Step 3: Create Least-Privilege RouterOS Users
 
-Choose the minimum profile matching your operational scope (never grant `sensitive`):
+Choose the minimum profile matching your operational scope (never grant `sensitive` or `reboot`):
 
 ```routeros
-# Profile A — Strict Read-Only NOC Diagnostics (default)
-/user/group/add name=mcp-ro policy=rest-api,read,test,!write,!policy,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff
+# Profile A — Strict Read-Only NOC Diagnostics (minimal)
+/user/group/add name=mcp-ro policy=rest-api,api,read,test,!write,!policy,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff,!local,!web,!password
 /user/add name=mcp_ro group=mcp-ro address=10.255.0.10/32 password="CHANGE_ME_STRONG_RO"
 
-# Profile B — Extended Read-Only + Full 36-Directive CIS Audit (adds 'policy' for /user read)
-/user/group/add name=mcp-cis policy=rest-api,read,test,policy,!write,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff
+# Profile B — Extended Read-Only + Full 36-Directive CIS Audit (recommended default; adds 'policy' for /user read)
+/user/group/add name=mcp-cis policy=rest-api,api,read,test,policy,!write,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff,!local,!web,!password
 /user/add name=mcp_cis group=mcp-cis address=10.255.0.10/32 password="CHANGE_ME_STRONG_CIS"
 
 # Profile C — Opt-In Safe Mode 60s Writes (only for routers with allow_writes: true)
-/user/group/add name=mcp-rw policy=rest-api,read,write,policy,test,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff
+/user/group/add name=mcp-rw policy=rest-api,api,read,write,policy,test,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff,!local,!web,!password
 /user/add name=mcp_rw group=mcp-rw address=10.255.0.10/32 password="CHANGE_ME_STRONG_RW"
 ```
 
-> **RouterOS `rest-api` / `api` Policy Tip:** Official MikroTik RouterOS v7 documentation notes that the REST API internally bridges to the API layer. If a router returns HTTP `403` with only `rest-api`, add `api` to the user group's `policy=` list while keeping `/ip/service/disable api` so binary TCP port 8728 remains completely disabled.
+> **Why `policy=rest-api,api,...` is mandatory:** RouterOS v7 REST internally bridges to the API permission layer. Omitting `api` causes RouterOS to reject **every** REST request with `HTTP 500 std failure: not allowed (9)`. Keeping `/ip/service/disable api` (Step 2) guarantees binary TCP port `8728` stays completely closed.
+
+### Step 4: Pre-Flight Verify REST HTTPS with `curl`
+
+Test directly from your workstation before touching the MCP server:
+
+```bash
+curl -k -sS -u "mcp_cis:CHANGE_ME_STRONG_CIS" https://10.255.0.1/rest/system/identity
+# Expected: {"name":"your-router-identity"}
+```
 
 ---
 
@@ -201,6 +238,8 @@ npx -y @sinfallas/mcp-mikrotik-rest install-skill --target auto
 
 ### Full Fleet `mcp_config.json` — Mode A: Read-Only (Default)
 
+> **Note:** `mcp-config --install` generates single-router placeholder `env` entries (`MIKROTIK_HOST`, `MIKROTIK_USERNAME`, `MIKROTIK_PASSWORD`). Replace that `env` object with your verified Fleet settings below (leading `~/` paths are expanded automatically).
+
 ```json
 {
   "mcpServers": {
@@ -208,7 +247,7 @@ npx -y @sinfallas/mcp-mikrotik-rest install-skill --target auto
       "command": "npx",
       "args": ["-y", "@sinfallas/mcp-mikrotik-rest", "serve", "--read-only"],
       "env": {
-        "MIKROTIK_INVENTORY_FILE": "/home/YOUR_USER/.config/mcp-mikrotik-rest/routers.yaml",
+        "MIKROTIK_INVENTORY_FILE": "~/.config/mcp-mikrotik-rest/routers.yaml",
         "MIKROTIK_PASS_R1": "STRONG_PASS_R1",
         "MIKROTIK_PASS_R2": "STRONG_PASS_R2",
         "MIKROTIK_PASS_R3": "STRONG_PASS_R3",
@@ -232,7 +271,7 @@ Remove `"--read-only"` from `args` and add `"MIKROTIK_ENABLE_MUTATIONS": "true"`
       "command": "npx",
       "args": ["-y", "@sinfallas/mcp-mikrotik-rest", "serve"],
       "env": {
-        "MIKROTIK_INVENTORY_FILE": "/home/YOUR_USER/.config/mcp-mikrotik-rest/routers.yaml",
+        "MIKROTIK_INVENTORY_FILE": "~/.config/mcp-mikrotik-rest/routers.yaml",
         "MIKROTIK_ENABLE_MUTATIONS": "true",
         "MIKROTIK_PASS_R1": "STRONG_PASS_R1",
         "MIKROTIK_PASS_R2": "STRONG_PASS_R2",
@@ -249,6 +288,20 @@ Remove `"--read-only"` from `args` and add `"MIKROTIK_ENABLE_MUTATIONS": "true"`
 ### First Verification Prompt (After Restarting Your IDE)
 
 > _"List all 6 MikroTik routers in my fleet, check their RouterOS version and CPU/RAM health, and run a base CIS audit on `r1-edge`."_
+
+---
+
+## 5. Clean-Install Troubleshooting Quick Reference
+
+| Error / Symptom                                           | Root Cause                                                                  | Exact Fix                                                                                                         |
+| --------------------------------------------------------- | --------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------- |
+| `HTTP 500 std failure: not allowed (9)`                   | RouterOS group policy has `rest-api` without `api`                          | Add `api` to `/user/group/set <group> policy=rest-api,api,...` (keep `/ip/service/disable api`).                  |
+| `input does not match any value of certificate`           | `www-ssl` enabled before generating/signing `mcp-https`                     | Run Step 1 (`/certificate/add` + `/certificate/sign`) and wait until `/certificate/print` shows signed.           |
+| `expected end of command` on `address=`/`available-from=` | Wrong parameter for RouterOS version                                        | Use `address=` on RouterOS `7.13 – 7.23`, or `available-from=` on RouterOS `>= 7.24`.                             |
+| `ETIMEDOUT` / `ECONNREFUSED` on port `443`                | `defconf` firewall blocks TCP 443 on `chain=input` or `www-ssl` is disabled | Add the `chain=input dst-port=443 action=accept place-before=0` rule and verify `/ip/service/print`.              |
+| `HTTP 401 Unauthorized`                                   | Wrong password or workstation IP outside user's `address=` CIDR             | Check your IP with `hostname -I` and verify `/user/print` `address=` and `www-ssl` ACL match your real source IP. |
+| `TLS_PIN_MISMATCH` / self-signed certificate error        | Missing or stale SHA-256 fingerprint                                        | Re-run the `openssl s_client` command in Section 2 and paste the exact 64-hex fingerprint.                        |
+| `Insecure inventory permissions (0644)`                   | `routers.yaml` readable by group/others                                     | Run `chmod 600 ~/.config/mcp-mikrotik-rest/routers.yaml`.                                                         |
 
 ### Upgrading & Clean Uninstall
 

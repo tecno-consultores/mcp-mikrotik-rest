@@ -37,6 +37,7 @@ description: Zero-trust NOC operator runbook for MikroTik RouterOS v7.13+ fleets
 ## 4. Safe Mode 60s Change Protocol (Opt-In Only)
 
 When mutations are authorized:
+
 1. Always call `mikrotik_plan_network_change` first (`PUT` create with `[mcp-sm:<id>]` marker, `PATCH` update, `DELETE` remove, or `POST <menu>/set|add`).
 2. Present `before_state`, `planned_payload`, and `rollback_script_preview` to the human operator and obtain explicit approval.
 3. Optionally validate with `mikrotik_apply_planned_change(..., dry_run=true)` without consuming the proposal.
@@ -49,7 +50,7 @@ When mutations are authorized:
 - **Read-Only Tools (21):** `mikrotik_list_routers`, `mikrotik_get_router_health`, `mikrotik_check_sfp_optical_ddm`, `mikrotik_inspect_interfaces_and_l1`, `mikrotik_get_l2_topology`, `mikrotik_query_readonly`, `mikrotik_inspect_routing_bgp_ospf`, `mikrotik_query_bgp_looking_glass`, `mikrotik_inspect_routing_deep`, `mikrotik_run_live_diagnostic`, `mikrotik_run_360_diagnostics`, `mikrotik_profile_router_performance`, `mikrotik_detect_traffic_anomalies`, `mikrotik_inspect_isp_services`, `mikrotik_get_router_logs`, `mikrotik_run_cis_audit`, `mikrotik_check_fleet_cves`, `mikrotik_router_triage_snapshot`, `mikrotik_diff_config`, `mikrotik_search_docs`, `mikrotik_get_doc_topic`.
 - **Guarded Mutation Tools (4):** `mikrotik_plan_network_change`, `mikrotik_apply_planned_change`, `mikrotik_reconnect_pppoe_session`, `mikrotik_plan_poe_aware_upgrade`.
 - **SOP Prompts (10):** `sop_router_health_and_triage`, `sop_wan_routing_bgp_ospf_instability`, `sop_security_cis_audit_and_drift`, `sop_safe_change_plan_and_safemode`, `sop_topology_l2_and_poe_upgrade_plan`, `sop_cve_and_log_incident_response`, `sop_mikrotik_docs_grounding`, `sop_cpu_saturation_triage`, `sop_cgnat_conntrack_exhaustion`, `sop_radius_pppoe_and_mpls_diagnostics`.
-- **RouterOS v7 Policy Profiles:**
-  - Baseline Read-Only: `rest-api,read,test`
-  - Extended CIS Audit: `rest-api,read,test,policy` (avoid `sensitive`)
-  - Safe Mode Mutations: `rest-api,read,write,test,policy` (add `ftp` only for `source="export_file"`)
+- **RouterOS v7 Policy Profiles** (keep `/ip/service/disable api` so binary port `8728` stays closed; `api` policy is required internally by RouterOS REST):
+  - Baseline Read-Only: `rest-api,api,read,test`
+  - Extended CIS Audit: `rest-api,api,read,test,policy` (avoid `sensitive`)
+  - Safe Mode Mutations: `rest-api,api,read,write,test,policy` (add `ftp` only for `source="export_file"`)

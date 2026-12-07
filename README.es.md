@@ -28,6 +28,8 @@ Diseñado para equipos NOC de ISP, WISP, Carrier, Enterprise y SecOps que operan
 
 ## Inicio Rápido
 
+> **¿Instalación desde cero?** RouterOS **no** trae certificado HTTPS, servicio `www-ssl` activo, regla de firewall TCP 443 ni usuario REST por defecto. Sigue primero la [Instalación Limpia Paso a Paso](#paso-a-paso-instalación-limpia-router-único-o-flota-de-6-routers) (o [docs/ROUTEROS_SETUP.es.md](docs/ROUTEROS_SETUP.es.md)) y luego usa los comandos rápidos de abajo.
+
 ### 1. Modo Router Único (Solo Lectura por Defecto)
 
 ```bash
@@ -86,36 +88,92 @@ export MIKROTIK_PASS_CORE_01="secreto-robusto-para-core-01"
 
 ---
 
-## Paso a Paso: Flota de 6 Routers en Antigravity, Cursor o Claude Desktop
+## Paso a Paso: Instalación Limpia (Router Único o Flota de 6 Routers)
 
-Sigue estos 5 pasos (copiar y pegar) para conectar varios routers sin tener que buscar configuraciones dispersas.
+Sigue estos 7 pasos verificados en vivo desde un RouterOS v7.13+ limpio y una estación de trabajo Linux/macOS nueva, sin pasos ocultos.
 
-### Paso 1 — Habilita `www-ssl` y crea el usuario en cada router (RouterOS v7.13+)
+### Paso 0 — Prerrequisitos y Reloj del Router
 
-Elige **Solo Lectura + Auditoría CIS completa (`mcp-cis`, recomendado por defecto)** o **Privilegiado con Safe Mode 60s (`mcp-rw`, opt-in)**:
+En tu **estación de trabajo**:
+
+```bash
+node -v        # Requiere Node.js >= 20.19.0
+openssl version
+# Obtén la IP de tu estación/bastión NOC (se usa como 10.255.0.10/32 en las ACLs de RouterOS):
+hostname -I | awk '{print $1}'   # macOS: ipconfig getifaddr en0
+```
+
+En **cada router MikroTik** (WinBox/Terminal), verifica fecha y hora antes de generar certificados TLS para evitar fechas inválidas:
 
 ```routeros
-# Habilitar API REST HTTPS (TLS 1.2+) y deshabilitar servicios en texto plano
-/ip/service/set www-ssl disabled=no certificate=mcp-https tls-version=only-1.2 address=10.255.0.10/32
-# En RouterOS >= 7.24 restringe además: /ip/service/set www-ssl available-from=10.255.0.10/32
-/ip/service/disable telnet,ftp,www,api
+/system/clock/print
+# Si la fecha está desfasada, sincroniza NTP primero:
+/system/ntp/client/set enabled=yes servers=pool.ntp.org
+```
 
+### Paso 1 — RouterOS: Genera y Firma el Certificado TLS HTTPS
+
+Omite este paso solo si tu router ya tiene un certificado HTTPS firmado (cambia `10.255.0.1` por la IP de gestión de cada router):
+
+```routeros
+/certificate/add name=mcp-ca common-name=mcp-ca key-usage=key-cert-sign,crl-sign days-valid=3650
+/certificate/sign mcp-ca
+/certificate/add name=mcp-https common-name=router.example.local subject-alt-name=IP:10.255.0.1 key-usage=digital-signature,key-encipherment,tls-server days-valid=1825
+/certificate/sign mcp-https ca=mcp-ca
+
+# Espera ~5 segundos y confirma que ambos certificados aparezcan firmados/confiables antes del Paso 2:
+/certificate/print
+```
+
+### Paso 2 — RouterOS: Habilita REST HTTPS (`www-ssl`), Permite TCP 443 en Firewall y Desactiva Texto Plano
+
+> **Nota de versión:** RouterOS `7.13 – 7.23` usa `address=`; RouterOS `>= 7.24` lo reemplazó por `available-from=`. Ejecuta **únicamente** el bloque que corresponda a tu `/system/resource/print`.
+
+**RouterOS 7.13 – 7.23:**
+
+```routeros
+/ip/service/set www-ssl disabled=no certificate=mcp-https tls-version=only-1.2 address=10.255.0.10/32
+/ip/service/disable telnet,ftp,www,api
+/ip/firewall/filter/add chain=input protocol=tcp dst-port=443 src-address=10.255.0.10/32 action=accept place-before=0 comment="Allow MCP HTTPS REST"
+```
+
+**RouterOS >= 7.24:**
+
+```routeros
+/ip/service/set www-ssl disabled=no certificate=mcp-https tls-version=only-1.2 available-from=10.255.0.10/32
+/ip/service/disable telnet,ftp,www,api
+/ip/firewall/filter/add chain=input protocol=tcp dst-port=443 src-address=10.255.0.10/32 action=accept place-before=0 comment="Allow MCP HTTPS REST"
+```
+
+### Paso 3 — RouterOS: Crea el Grupo y Usuario de Mínimo Privilegio + Prueba REST con `curl`
+
+Elige **Opción A — Solo Lectura + Auditoría CIS completa (`mcp-cis`, recomendado por defecto)** o **Opción B — Privilegiado con Safe Mode 60s (`mcp-rw`, opt-in)**:
+
+```routeros
 # Opción A — Solo Lectura + Auditoría CIS de 36 reglas (recomendado por defecto)
-/user/group/add name=mcp-cis policy=rest-api,read,test,policy,!write,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff
+/user/group/add name=mcp-cis policy=rest-api,api,read,test,policy,!write,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff,!local,!web,!password
 /user/add name=mcp_cis group=mcp-cis address=10.255.0.10/32 password="CLAVE_UNICA_ROBUSTA"
 
 # Opción B — Usuario Privilegiado con Safe Mode 60s (nunca otorgues 'sensitive' ni 'reboot')
-/user/group/add name=mcp-rw policy=rest-api,read,write,policy,test,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff
+/user/group/add name=mcp-rw policy=rest-api,api,read,write,policy,test,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff,!local,!web,!password
 /user/add name=mcp_rw group=mcp-rw address=10.255.0.10/32 password="CLAVE_UNICA_ROBUSTA"
 ```
 
-> **Nota:** Si tu versión de RouterOS devuelve HTTP `403` al autenticar por REST con solo `rest-api`, agrega `api` a la política del grupo (manteniendo `/ip/service/disable api` para dejar cerrado el puerto binario 8728).
+> **¿Por qué `rest-api,api,...`?** La API REST de RouterOS v7 se apoya internamente en la capa de permisos `api`; omitir `api` devuelve `HTTP 500 std failure: not allowed (9)` en toda consulta. Al ejecutar `/ip/service/disable api` en el Paso 2, el puerto binario `8728` queda totalmente cerrado.
 
-### Paso 2 — Extrae las huellas TLS SHA-256 (TOFU) de los 6 routers en 1 comando
-
-Si tus routers usan certificados HTTPS autofirmados, obtén las 6 huellas de una sola vez (nunca uses `NODE_TLS_REJECT_UNAUTHORIZED=0`):
+Comprueba desde tu estación que HTTPS, el firewall TCP 443 y el usuario funcionan antes de configurar el MCP:
 
 ```bash
+curl -k -sS -u "mcp_cis:CLAVE_UNICA_ROBUSTA" https://10.255.0.1/rest/system/identity
+# Esperado: {"name":"identidad-de-tu-router"}
+```
+
+### Paso 4 — Estación: Extrae las Huellas TLS SHA-256 (TOFU)
+
+Para certificados autofirmados, obtén las huellas SHA-256 exactas (nunca uses `NODE_TLS_REJECT_UNAUTHORIZED=0`):
+
+```bash
+# Un router o el listado completo de tus 6 routers:
 for ip in 10.255.0.1 10.255.0.2 10.255.0.3 10.255.0.4 10.255.0.5 10.255.0.6; do
   fp=$(openssl s_client -connect "${ip}:443" </dev/null 2>/dev/null \
     | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')
@@ -123,7 +181,9 @@ for ip in 10.255.0.1 10.255.0.2 10.255.0.3 10.255.0.4 10.255.0.5 10.255.0.6; do
 done
 ```
 
-### Paso 3 — Crea tu inventario de 6 routers (`chmod 600 routers.yaml`)
+### Paso 5 — Estación: Crea tu Inventario `routers.yaml` (`chmod 600`) (Modo Flota)
+
+Salta al Paso 6 si usas Modo Router Único con `MIKROTIK_HOST`. Para una flota multi-router (ej. 6 routers):
 
 ```bash
 mkdir -p -m 700 ~/.config/mcp-mikrotik-rest
@@ -198,7 +258,19 @@ EOF
 chmod 600 ~/.config/mcp-mikrotik-rest/routers.yaml
 ```
 
-### Paso 4 — Registra el MCP y la Skill NOC en tu IDE de IA
+### Paso 6 — Estación: Verifica Conectividad y Permisos con `doctor` Antes del IDE
+
+Ejecuta `doctor` **antes** de tocar tu IDE para detectar al instante cualquier error de firewall, huella TLS o permisos:
+
+```bash
+MIKROTIK_INVENTORY_FILE="$HOME/.config/mcp-mikrotik-rest/routers.yaml" \
+MIKROTIK_PASS_R1="..." MIKROTIK_PASS_R2="..." MIKROTIK_PASS_R3="..." \
+MIKROTIK_PASS_R4="..." MIKROTIK_PASS_R5="..." MIKROTIK_PASS_R6="..." \
+npx -y @sinfallas/mcp-mikrotik-rest doctor
+# Confirma que cada router muestre: reachable=true version=7.x >=7.13=true cis_policy=true
+```
+
+### Paso 7 — Registra el MCP y la Skill NOC en tu IDE de IA, Reinicia y Prueba tu Primer Prompt
 
 ```bash
 # Inyección automática en Antigravity (o cambia 'antigravity' por cursor, claude-desktop, claude-code, vscode, gemini-cli, auto)
@@ -206,7 +278,7 @@ npx -y @sinfallas/mcp-mikrotik-rest mcp-config --client antigravity --install
 npx -y @sinfallas/mcp-mikrotik-rest install-skill --target antigravity
 ```
 
-Luego abre el archivo MCP de tu IDE (en Antigravity: `~/.gemini/config/mcp_config.json` o `~/.gemini/antigravity/mcp_config.json`; tabla completa por IDE en [docs/ROUTEROS_SETUP.es.md](docs/ROUTEROS_SETUP.es.md)) y conecta tu `routers.yaml` + contraseñas:
+> **Importante:** `mcp-config --install` escribe placeholders de router único (`MIKROTIK_HOST`, `MIKROTIK_USERNAME`, `MIKROTIK_PASSWORD`). Abre el archivo MCP de tu IDE (en Antigravity: `~/.gemini/antigravity/mcp_config.json` o `~/.gemini/config/mcp_config.json`; tabla por IDE en [docs/ROUTEROS_SETUP.es.md](docs/ROUTEROS_SETUP.es.md)) y **reemplaza** el bloque `env` con tus datos verificados (las rutas con `~/` inicial se expanden automáticamente):
 
 **Configuración de Flota Solo Lectura (Por Defecto):**
 
@@ -217,7 +289,7 @@ Luego abre el archivo MCP de tu IDE (en Antigravity: `~/.gemini/config/mcp_confi
       "command": "npx",
       "args": ["-y", "@sinfallas/mcp-mikrotik-rest", "serve", "--read-only"],
       "env": {
-        "MIKROTIK_INVENTORY_FILE": "/home/TU_USUARIO/.config/mcp-mikrotik-rest/routers.yaml",
+        "MIKROTIK_INVENTORY_FILE": "~/.config/mcp-mikrotik-rest/routers.yaml",
         "MIKROTIK_PASS_R1": "CLAVE_ROBUSTA_R1",
         "MIKROTIK_PASS_R2": "CLAVE_ROBUSTA_R2",
         "MIKROTIK_PASS_R3": "CLAVE_ROBUSTA_R3",
@@ -230,15 +302,6 @@ Luego abre el archivo MCP de tu IDE (en Antigravity: `~/.gemini/config/mcp_confi
 }
 ```
 
-### Paso 5 — Verifica con `doctor`, reinicia el IDE y prueba tu primer prompt
-
-```bash
-MIKROTIK_INVENTORY_FILE="$HOME/.config/mcp-mikrotik-rest/routers.yaml" \
-MIKROTIK_PASS_R1="..." MIKROTIK_PASS_R2="..." MIKROTIK_PASS_R3="..." \
-MIKROTIK_PASS_R4="..." MIKROTIK_PASS_R5="..." MIKROTIK_PASS_R6="..." \
-npx -y @sinfallas/mcp-mikrotik-rest doctor
-```
-
 Reinicia Antigravity / tu IDE y pega este primer prompt de verificación:
 
 > _"Lista los 6 routers MikroTik de mi flota, revisa su versión de RouterOS y salud CPU/RAM, y ejecuta una auditoría CIS base en `r1-edge`."_
@@ -249,7 +312,7 @@ Reinicia Antigravity / tu IDE y pega este primer prompt de verificación:
 
 Si deseas que el agente IA pueda aplicar cambios (reglas de firewall, address-lists, peers WireGuard, rutas estáticas, DNS) con rollback automático a 60 segundos, solo cambian **3 cosas exactas** (Doble Candado):
 
-1. **En MikroTik:** Crea el grupo y usuario `mcp-rw` (`policy=rest-api,read,write,policy,test,!sensitive,!reboot,...`) — nunca otorgues `sensitive`, `reboot`, `ftp` ni `ssh`.
+1. **En MikroTik:** Crea el grupo y usuario `mcp-rw` (`policy=rest-api,api,read,write,policy,test,!sensitive,!reboot,...`) — nunca otorgues `sensitive`, `reboot`, `ftp` ni `ssh`.
 2. **En `routers.yaml`:** Cambia `username: mcp_rw` y `allow_writes: true` **únicamente** en los routers donde autorices escrituras (puedes dejar `allow_writes: false` en tus routers Core/Edge de producción dentro del mismo archivo).
 3. **En `mcp_config.json`:** Quita `"--read-only"` de `args` y agrega `"MIKROTIK_ENABLE_MUTATIONS": "true"` en `env`:
 
@@ -296,18 +359,20 @@ npx -y @sinfallas/mcp-mikrotik-rest install-skill --target auto
 ## Preparación en MikroTik RouterOS v7 (Mínimo Privilegio)
 
 ```routeros
-# Perfil NOC solo-lectura (recomendado por defecto)
-/user/group/add name=mcp-ro policy=rest-api,read,test,!write,!policy,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff
+# Perfil NOC solo-lectura mínimo
+/user/group/add name=mcp-ro policy=rest-api,api,read,test,!write,!policy,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff,!local,!web,!password
 /user/add name=mcp_ro group=mcp-ro address=10.255.0.10/32 password="CAMBIAR_CLAVE_ROBUSTA"
 
-# Perfil extendido para auditoría CIS completa (añade 'policy' para /user; evita 'sensitive')
-/user/group/add name=mcp-cis policy=rest-api,read,test,policy,!write,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff
+# Perfil extendido para auditoría CIS completa de 36 reglas (recomendado por defecto; evita 'sensitive')
+/user/group/add name=mcp-cis policy=rest-api,api,read,test,policy,!write,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff,!local,!web,!password
+/user/add name=mcp_cis group=mcp-cis address=10.255.0.10/32 password="CAMBIAR_CLAVE_ROBUSTA"
 
 # Perfil opcional de escritura Safe Mode 60s (solo si MIKROTIK_ENABLE_MUTATIONS=true y allow_writes=true)
-/user/group/add name=mcp-rw policy=rest-api,read,write,policy,test,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff
+/user/group/add name=mcp-rw policy=rest-api,api,read,write,policy,test,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff,!local,!web,!password
+/user/add name=mcp_rw group=mcp-rw address=10.255.0.10/32 password="CAMBIAR_CLAVE_ROBUSTA"
 ```
 
-> Habilita `www-ssl` con certificado TLS válido y deshabilita `www`, `telnet`, `ftp` y `api` en texto plano. En RouterOS `>= 7.24`, restringe `/ip/service/set www-ssl available-from=...`.
+> Genera/firma primero el certificado TLS (`mcp-ca` + `mcp-https`), habilita `www-ssl` (`address=` en `7.13–7.23`, `available-from=` en `>= 7.24`), permite TCP `443` en `chain=input` desde tu IP de gestión y deshabilita `www`, `telnet`, `ftp` y `api` en texto plano. Guía completa y resolución de problemas: [docs/ROUTEROS_SETUP.es.md](docs/ROUTEROS_SETUP.es.md).
 
 ---
 

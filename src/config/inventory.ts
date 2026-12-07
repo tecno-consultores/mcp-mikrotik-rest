@@ -12,6 +12,7 @@ import {
   ROUTER_ID_REGEX,
   ROUTER_ROLES,
   assertNoControlChars,
+  expandLeadingTilde,
   normalizeSha256Fingerprint,
   parseRouterHostPort,
   parseStrictEnvBoolean,
@@ -137,10 +138,14 @@ function extractOptionalTlsAndGolden(entry: ParsedInventoryEntry): {
       )
     : undefined;
   const caCertPath = entry.ca_cert_path
-    ? assertNoControlChars(entry.ca_cert_path, `${entry.router_id}.ca_cert_path`)
+    ? expandLeadingTilde(
+        assertNoControlChars(entry.ca_cert_path, `${entry.router_id}.ca_cert_path`)
+      )
     : undefined;
   const goldenPath = entry.golden_rsc_path
-    ? assertNoControlChars(entry.golden_rsc_path, `${entry.router_id}.golden_rsc_path`)
+    ? expandLeadingTilde(
+        assertNoControlChars(entry.golden_rsc_path, `${entry.router_id}.golden_rsc_path`)
+      )
     : undefined;
   return {
     ...optionalField('fingerprint', fingerprint),
@@ -261,7 +266,9 @@ function resolveSingleTlsOptions(env: NodeJS.ProcessEnv): {
       )
     : undefined;
   const rawCa = env.MIKROTIK_CA_CERT_PATH?.trim();
-  const caCertPath = rawCa ? assertNoControlChars(rawCa, 'MIKROTIK_CA_CERT_PATH') : undefined;
+  const caCertPath = rawCa
+    ? expandLeadingTilde(assertNoControlChars(rawCa, 'MIKROTIK_CA_CERT_PATH'))
+    : undefined;
   const allowInsecure = parseStrictEnvBoolean(
     env.MIKROTIK_ALLOW_INSECURE_TLS,
     false,

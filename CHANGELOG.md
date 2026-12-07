@@ -6,6 +6,14 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **Clean-Install Path Expansion & Doctor Diagnostics (`src/config/env.ts`, `src/config/inventory.ts`, `src/cli/doctor.ts`):**
+  - Expanded leading `~/` paths cleanly via `expandLeadingTilde()` for `MIKROTIK_INVENTORY_FILE`, `MIKROTIK_BASELINES_DIR`, `MCP_HTTP_AUDIT_LOG_PATH`, `MIKROTIK_CA_CERT_PATH`, `ca_cert_path`, and `golden_rsc_path` so JSON IDE configs using `"~/.config/mcp-mikrotik-rest/routers.yaml"` never fail with `ENOENT`.
+  - Displayed inline redacted `error="..."` details on unreachable routers in `doctor` text output (previously only visible in `--json`).
+- **Live-Verified Clean-Install Quickstart (`README.md`, `README.es.md`, `docs/ROUTEROS_SETUP.md`, `docs/ROUTEROS_SETUP.es.md`, `assets/SKILL.md`):**
+  - Added missing clean-install steps uncovered on live RouterOS `7.21.5` & `7.25.2` CHRs: workstation prerequisites & router clock/NTP verification, TLS CA + HTTPS certificate generation & signing (`mcp-ca` + `mcp-https`), mutually exclusive `7.13–7.23` (`address=`) vs `>= 7.24` (`available-from=`) `www-ssl` blocks, TCP `443` `chain=input` firewall rule, mandatory `policy=rest-api,api,...` (preventing `HTTP 500 std failure: not allowed (9)` while keeping `/ip/service/disable api`), `curl` REST pre-flight check, running `doctor` before IDE setup, replacing `mcp-config --install` placeholders in Fleet mode, and a troubleshooting quick-reference table.
+
 ## [1.1.0] - 2026-12-06
 
 ### Added

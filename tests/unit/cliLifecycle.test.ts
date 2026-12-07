@@ -365,6 +365,19 @@ describe('CLI Lifecycle Subcommands & QA-CLI-TTY-01', () => {
     expect(envOffline.exitCode).toBe(0);
     expect(JSON.parse(envOffline.output).offline).toBe(true);
 
+    const badPinText = await runDoctorCli(['--offline'], {
+      homeDir: home,
+      env: {
+        MIKROTIK_HOST: mock.origin,
+        MIKROTIK_USERNAME: mock.username,
+        MIKROTIK_PASSWORD: mock.password,
+        MIKROTIK_TLS_FINGERPRINT_SHA256: 'f'.repeat(64),
+      },
+    });
+    expect(badPinText.exitCode).toBe(0);
+    expect(badPinText.output).toContain('reachable=false');
+    expect(badPinText.output).toContain('error="');
+
     const badEnv = await runDoctorCli(['--offline'], {
       homeDir: home,
       env: { MIKROTIK_ENABLE_MUTATIONS: 'not-a-bool' },

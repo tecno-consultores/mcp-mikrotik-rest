@@ -7,6 +7,7 @@ import * as path from 'node:path';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import {
   ConfigValidationError,
+  expandLeadingTilde,
   normalizeSha256Fingerprint,
   parsePortNumber,
   parseRouterHostPort,
@@ -82,12 +83,35 @@ describe('config/env & config/inventory', () => {
     expect(() => normalizeSha256Fingerprint('short', 'FP')).toThrow(ConfigValidationError);
 
     const cfg = parseRuntimeEnv(
-      { MIKROTIK_ENABLE_MUTATIONS: 'true', LOG_LEVEL: 'debug', MCP_HTTP_AUDIT_MAX_BYTES: '4096' },
+      {
+        MIKROTIK_ENABLE_MUTATIONS: 'true',
+        LOG_LEVEL: 'debug',
+        MCP_HTTP_AUDIT_MAX_BYTES: '4096',
+        MIKROTIK_INVENTORY_FILE: '~/.config/mcp-mikrotik-rest/routers.yaml',
+        MIKROTIK_BASELINES_DIR: '~/.config/mcp-mikrotik-rest/baselines',
+        MCP_HTTP_AUDIT_LOG_PATH: '~/audit.jsonl',
+      },
       { readOnly: true }
     );
     expect(cfg.enableMutations).toBe(false);
     expect(cfg.readOnlyMode).toBe(true);
     expect(cfg.logLevel).toBe('debug');
+    expect(expandLeadingTilde('~', '/home/tester')).toBe('/home/tester');
+    expect(expandLeadingTilde('~/routers.yaml', '/home/tester')).toBe('/home/tester/routers.yaml');
+    expect(expandLeadingTilde('/etc/routers.yaml', '/home/tester')).toBe('/etc/routers.yaml');
+    expect(cfg.inventoryFile).toBe(
+      path.join(os.homedir(), '.config/mcp-mikrotik-rest/routers.yaml')
+    );
+    expect(cfg.baselinesDir).toBe(path.join(os.homedir(), '.config/mcp-mikrotik-rest/baselines'));
+    expect(cfg.http.auditLogPath).toBe(path.join(os.homedir(), 'audit.jsonl'));
+
+    const singleTildeCa = loadFleetInventory(parseRuntimeEnv({}), {
+      MIKROTIK_HOST: 'https://192.0.2.10',
+      MIKROTIK_USERNAME: 'mcp_cis',
+      MIKROTIK_PASSWORD: 'secret',
+      MIKROTIK_CA_CERT_PATH: '~/ca.pem',
+    });
+    expect(singleTildeCa.getRouter('default').ca_cert_path).toBe(path.join(os.homedir(), 'ca.pem'));
     expect(() => parseRuntimeEnv({ LOG_LEVEL: 'verbose' })).toThrow(ConfigValidationError);
     expect(() => parseRuntimeEnv({ MCP_HTTP_AUDIT_MAX_BYTES: '100' })).toThrow(
       ConfigValidationError

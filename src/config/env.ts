@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { z } from 'zod';
 import { hasControlCharacters } from '../security/redactor.js';
 import type { LogLevel } from '../utils/logger.js';
@@ -192,6 +194,18 @@ function parseOptionalClean(raw: string | undefined, name: string): string | und
   return assertNoControlChars(raw.trim(), name);
 }
 
+export function expandLeadingTilde(rawPath: string, homeDir: string = os.homedir()): string {
+  if (rawPath === '~' || rawPath.startsWith('~/')) {
+    return path.join(homeDir, rawPath.slice(2));
+  }
+  return rawPath;
+}
+
+function parseOptionalPath(raw: string | undefined, name: string): string | undefined {
+  const cleaned = parseOptionalClean(raw, name);
+  return cleaned !== undefined ? expandLeadingTilde(cleaned) : undefined;
+}
+
 function optionalProp<K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> {
   return value !== undefined ? ({ [key]: value } as Partial<Record<K, V>>) : {};
 }
@@ -201,7 +215,7 @@ function parseHttpConfig(env: NodeJS.ProcessEnv, cliPort?: number): HttpRuntimeC
   const port = cliPort ?? parsePortNumber(env.MCP_HTTP_PORT, 'MCP_HTTP_PORT') ?? 3000;
   const bearerToken = parseOptionalClean(env.MCP_HTTP_BEARER_TOKEN, 'MCP_HTTP_BEARER_TOKEN');
   const allowedCidrs = parseOptionalClean(env.MCP_HTTP_ALLOWED_CIDRS, 'MCP_HTTP_ALLOWED_CIDRS');
-  const auditLogPath = parseOptionalClean(env.MCP_HTTP_AUDIT_LOG_PATH, 'MCP_HTTP_AUDIT_LOG_PATH');
+  const auditLogPath = parseOptionalPath(env.MCP_HTTP_AUDIT_LOG_PATH, 'MCP_HTTP_AUDIT_LOG_PATH');
   return {
     host,
     port,
@@ -232,7 +246,7 @@ export function parseRuntimeEnv(
     readOnlyMode,
     ...optionalProp(
       'inventoryFile',
-      parseOptionalClean(env.MIKROTIK_INVENTORY_FILE, 'MIKROTIK_INVENTORY_FILE')
+      parseOptionalPath(env.MIKROTIK_INVENTORY_FILE, 'MIKROTIK_INVENTORY_FILE')
     ),
     skipPermsCheck: parseStrictEnvBoolean(
       env.MIKROTIK_SKIP_PERMS_CHECK,
@@ -241,7 +255,7 @@ export function parseRuntimeEnv(
     ),
     ...optionalProp(
       'baselinesDir',
-      parseOptionalClean(env.MIKROTIK_BASELINES_DIR, 'MIKROTIK_BASELINES_DIR')
+      parseOptionalPath(env.MIKROTIK_BASELINES_DIR, 'MIKROTIK_BASELINES_DIR')
     ),
     ...optionalProp('nvdApiKey', parseOptionalClean(env.NVD_API_KEY, 'NVD_API_KEY')),
     logLevel: parseLogLevel(env.LOG_LEVEL),
