@@ -4,6 +4,11 @@
 import type { HardwareOptionalResult, MikrotikRestClient } from '../../mikrotik/client.js';
 import { parseRouterOsNumber, parseRouterOsUptimeSeconds } from '../../mikrotik/normalizers.js';
 import { redactSecrets } from '../../security/redactor.js';
+import {
+  getBestEffortCertificatesSummary,
+  type CertificateAuditOptions,
+  type CertificatesHealthSummary,
+} from '../certLifecycle.js';
 
 export interface RouterHealthReport {
   readonly router_id: string;
@@ -27,6 +32,7 @@ export interface RouterHealthReport {
   };
   readonly sensors: HardwareOptionalResult<readonly Record<string, unknown>[]>;
   readonly routerboard: HardwareOptionalResult<Record<string, unknown>>;
+  readonly certificates_summary: CertificatesHealthSummary;
 }
 
 function strField(obj: Record<string, unknown>, key: string, fallback = 'unknown'): string {
@@ -67,12 +73,16 @@ function normalizeRouterboardResult(
   return { supported: true, data: redactSecrets(obj) };
 }
 
-export async function getRouterHealth(client: MikrotikRestClient): Promise<RouterHealthReport> {
-  const [resource, identity, sensorsRaw, rbRaw] = await Promise.all([
+export async function getRouterHealth(
+  client: MikrotikRestClient,
+  certOptions?: CertificateAuditOptions
+): Promise<RouterHealthReport> {
+  const [resource, identity, sensorsRaw, rbRaw, certificatesSummary] = await Promise.all([
     client.get<Record<string, unknown>>('system/resource'),
     client.get<Record<string, unknown>>('system/identity'),
     client.getHardwareOptional<unknown>('system/health'),
     client.getHardwareOptional<unknown>('system/routerboard'),
+    getBestEffortCertificatesSummary(client, client.router.router_id, certOptions),
   ]);
   const uptime = strField(resource, 'uptime', '0s');
   return {
@@ -92,5 +102,6 @@ export async function getRouterHealth(client: MikrotikRestClient): Promise<Route
     },
     sensors: normalizeSensorResult(sensorsRaw),
     routerboard: normalizeRouterboardResult(rbRaw),
+    certificates_summary: certificatesSummary,
   };
 }

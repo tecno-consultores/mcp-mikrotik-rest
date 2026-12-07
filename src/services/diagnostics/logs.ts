@@ -6,6 +6,7 @@ import {
   applyRowCapAndRedact,
   assertReadonlyPathAllowed,
   evaluateHighCardinalityPolicy,
+  stripVolatileReadonlyCounters,
 } from '../../mikrotik/readonlyGuard.js';
 import { redactSecrets } from '../../security/redactor.js';
 
@@ -91,6 +92,35 @@ export interface ReadonlyQueryParams {
   readonly filters?: Record<string, string>;
   readonly proplist?: readonly string[];
   readonly limit?: number;
+  readonly offset?: number;
+  readonly compact?: boolean;
+}
+
+const WIDE_ROW_KEY_THRESHOLD = 8;
+
+function normalizeOffset(rawOffset: number | undefined): number {
+  if (rawOffset === undefined || !Number.isFinite(rawOffset)) {
+    return 0;
+  }
+  return Math.max(0, Math.trunc(rawOffset));
+}
+
+function maxRowFieldCount(rows: readonly Record<string, unknown>[]): number {
+  return rows.reduce((max, row) => Math.max(max, Object.keys(row).length), 0);
+}
+
+function buildProplistHint(
+  proplist: readonly string[] | undefined,
+  rows: readonly Record<string, unknown>[]
+): string | undefined {
+  if (proplist?.length) {
+    return undefined;
+  }
+  const maxKeys = maxRowFieldCount(rows);
+  if (maxKeys < WIDE_ROW_KEY_THRESHOLD) {
+    return undefined;
+  }
+  return `Rows have ${maxKeys} fields; pass "proplist" or "compact": true to reduce payload size.`;
 }
 
 function buildRpnQueryFromFilters(filters: Record<string, string> | undefined): string[] {
@@ -136,13 +166,24 @@ export async function executeReadonlyQuery(
     buildPrintBody(params.proplist, query)
   );
   const rows = normalizePrintRows(raw);
-  const capped = applyRowCapAndRedact(rows, policy.effectiveLimit);
+  const offset = normalizeOffset(params.offset);
+  const pagedRows = offset > 0 ? rows.slice(offset) : rows;
+  const capped = applyRowCapAndRedact(pagedRows, policy.effectiveLimit);
+  const compactEnabled = params.compact === true;
+  const items = compactEnabled ? stripVolatileReadonlyCounters(capped.items) : capped.items;
+  const proplistHint = buildProplistHint(params.proplist, items);
   return {
     router_id: client.router.router_id,
     ros_path: normalizedPath,
     high_cardinality_table: policy.highCardinality,
-    total_returned: capped.totalReturned,
+    compact: compactEnabled,
+    total_available: rows.length,
+    offset,
+    returned_count: items.length,
+    total_returned: items.length,
+    has_more: offset + items.length < rows.length,
     truncated: capped.truncated,
-    items: capped.items,
+    ...(proplistHint !== undefined ? { proplist_hint: proplistHint } : {}),
+    items,
   };
 }

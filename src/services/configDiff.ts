@@ -3,19 +3,63 @@
 
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as path from 'node:path';
 import type { FleetInventory } from '../config/inventory.js';
 import type { MikrotikRestClient } from '../mikrotik/client.js';
 import { parseRouterOsNumber } from '../mikrotik/normalizers.js';
 import { REDACTED_VALUE, redactSecrets, scrubSecretStrings } from '../security/redactor.js';
-import { resolveContainedRealPath } from '../utils/pathGuard.js';
+import {
+  PathGuardError,
+  assertNoNullByte,
+  assertNoSymlinkSegments,
+  isPathInsideRoot,
+  resolveContainedRealPath,
+} from '../utils/pathGuard.js';
 import { WriteGateDeniedError } from './topology.js';
 
 export type ConfigDiffSource = 'rest_snapshot' | 'export_file';
+
+export type BaselineIntegrityErrorCode = 'BASELINE_DIGEST_MISMATCH' | 'BASELINE_SIGNATURE_INVALID';
+
+export class BaselineIntegrityError extends Error {
+  readonly code: BaselineIntegrityErrorCode;
+
+  constructor(code: BaselineIntegrityErrorCode, message: string) {
+    super(message);
+    this.name = 'BaselineIntegrityError';
+    this.code = code;
+  }
+}
+
+export interface BaselineIntegrityStatus {
+  readonly sha256_verified: boolean;
+  readonly signature_verified: boolean;
+}
+
+export interface SaveGoldenSnapshotOptions {
+  readonly baselinesDir: string;
+  readonly targetPath: string;
+  readonly content: string;
+  readonly writeSha256Sidecar?: boolean;
+}
+
+export interface SavedGoldenSnapshotResult {
+  readonly path: string;
+  readonly sha256: string;
+  readonly mode: '0600';
+  readonly sha256_sidecar_path?: string;
+}
 
 export interface DiffConfigParams {
   readonly baseline_file_path?: string;
   readonly compare_with_golden?: boolean;
   readonly source?: ConfigDiffSource;
+  readonly expectedBaselineSha256?: string;
+  readonly expected_baseline_sha256?: string;
+  readonly baselinePubkeyPath?: string;
+  readonly baseline_pubkey_path?: string;
+  readonly save_golden_snapshot?: boolean;
+  readonly write_sha256_sidecar?: boolean;
 }
 
 const EXPORT_TRUNCATION_THRESHOLD_BYTES = 4096;
@@ -407,6 +451,295 @@ export function buildUnifiedDiff(
   return { has_drift: true, unified_diff: lines.join('\n') };
 }
 
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+const ED25519_SIG_BYTES = 64;
+const BASE64_ED25519_RE = /^[A-Za-z0-9+/]{86}(?:==)?$/;
+
+interface BaselineIntegrityOptions {
+  readonly expectedSha256?: string;
+  readonly pubkeyPath?: string;
+}
+
+interface LoadedBaseline {
+  readonly path: string;
+  readonly content: string;
+  readonly sha256: string;
+  readonly integrity: BaselineIntegrityStatus;
+}
+
+interface CapturedSnapshot {
+  readonly snapshot: string;
+  readonly warnings: readonly string[];
+}
+
+function lstatOrNullOnEnoent(
+  filePath: string,
+  errorCode: BaselineIntegrityErrorCode,
+  label: string
+): fs.Stats | null {
+  try {
+    return fs.lstatSync(filePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return null;
+    }
+    throw new BaselineIntegrityError(errorCode, `Cannot inspect ${label} at '${filePath}'.`);
+  }
+}
+
+function tryLstatRegularFile(
+  filePath: string,
+  errorCode: BaselineIntegrityErrorCode,
+  label: string
+): fs.Stats | null {
+  const stat = lstatOrNullOnEnoent(filePath, errorCode, label);
+  if (stat === null) {
+    return null;
+  }
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new BaselineIntegrityError(
+      errorCode,
+      `${label} at '${filePath}' must be a regular non-symlink file.`
+    );
+  }
+  return stat;
+}
+
+function normalizeExpectedSha256(raw: string): string {
+  const cleaned = raw.trim().toLowerCase();
+  if (!SHA256_HEX_RE.test(cleaned)) {
+    throw new BaselineIntegrityError(
+      'BASELINE_DIGEST_MISMATCH',
+      'Expected baseline SHA-256 digest must be a 64-character hex string.'
+    );
+  }
+  return cleaned;
+}
+
+function assertSha256Equal(actualHex: string, expectedHex: string, sourceLabel: string): void {
+  const a = Buffer.from(actualHex, 'ascii');
+  const b = Buffer.from(expectedHex, 'ascii');
+  if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) {
+    throw new BaselineIntegrityError(
+      'BASELINE_DIGEST_MISMATCH',
+      `Baseline SHA-256 digest mismatch against ${sourceLabel}.`
+    );
+  }
+}
+
+function parseSha256SidecarText(rawText: string): string {
+  const firstLine = rawText
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .find((line) => line.length > 0);
+  const firstToken = firstLine ? firstLine.split(/\s+/)[0] : undefined;
+  if (!firstToken || !SHA256_HEX_RE.test(firstToken.toLowerCase())) {
+    throw new BaselineIntegrityError(
+      'BASELINE_DIGEST_MISMATCH',
+      'Companion .sha256 sidecar file is malformed.'
+    );
+  }
+  return firstToken.toLowerCase();
+}
+
+function verifyBaselineSha256(
+  baselinePath: string,
+  actualSha256: string,
+  expectedOption: string | undefined
+): boolean {
+  let verified = false;
+  if (expectedOption !== undefined) {
+    assertSha256Equal(actualSha256, normalizeExpectedSha256(expectedOption), 'expected SHA-256');
+    verified = true;
+  }
+  const sidecarPath = `${baselinePath}.sha256`;
+  const sidecarStat = tryLstatRegularFile(
+    sidecarPath,
+    'BASELINE_DIGEST_MISMATCH',
+    'baseline .sha256 sidecar'
+  );
+  if (sidecarStat !== null) {
+    const expectedFromSidecar = parseSha256SidecarText(fs.readFileSync(sidecarPath, 'utf8'));
+    assertSha256Equal(actualSha256, expectedFromSidecar, 'companion .sha256 sidecar');
+    verified = true;
+  }
+  return verified;
+}
+
+function parseEd25519PublicKeyPem(pemText: string, pubkeyPath: string): crypto.KeyObject {
+  if (pemText.includes('PRIVATE KEY')) {
+    throw new BaselineIntegrityError(
+      'BASELINE_SIGNATURE_INVALID',
+      `Baseline verification key '${pubkeyPath}' must be a public key, not a private key.`
+    );
+  }
+  let key: crypto.KeyObject;
+  try {
+    key = crypto.createPublicKey(pemText);
+  } catch {
+    throw new BaselineIntegrityError(
+      'BASELINE_SIGNATURE_INVALID',
+      `Invalid PEM public key at '${pubkeyPath}'.`
+    );
+  }
+  if (key.asymmetricKeyType !== 'ed25519') {
+    throw new BaselineIntegrityError(
+      'BASELINE_SIGNATURE_INVALID',
+      `Baseline public key '${pubkeyPath}' must be Ed25519.`
+    );
+  }
+  return key;
+}
+
+function loadEd25519PublicKey(pubkeyPath: string): crypto.KeyObject {
+  const stat = tryLstatRegularFile(
+    pubkeyPath,
+    'BASELINE_SIGNATURE_INVALID',
+    'baseline Ed25519 public key'
+  );
+  if (stat === null) {
+    throw new BaselineIntegrityError(
+      'BASELINE_SIGNATURE_INVALID',
+      `Baseline Ed25519 public key file not found at '${pubkeyPath}'.`
+    );
+  }
+  return parseEd25519PublicKeyPem(fs.readFileSync(pubkeyPath, 'utf8'), pubkeyPath);
+}
+
+function padBase64Ed25519(cleaned: string): string {
+  return cleaned.length === 86 ? `${cleaned}==` : cleaned;
+}
+
+function decodeBase64Ed25519Signature(rawSig: Buffer): Buffer {
+  const cleaned = rawSig.toString('utf8').replaceAll(/\s+/g, '');
+  if (!BASE64_ED25519_RE.test(cleaned)) {
+    throw new BaselineIntegrityError(
+      'BASELINE_SIGNATURE_INVALID',
+      'Baseline .sig file is not a valid raw 64-byte or base64 Ed25519 signature.'
+    );
+  }
+  const padded = padBase64Ed25519(cleaned);
+  const decoded = Buffer.from(padded, 'base64');
+  if (decoded.length !== ED25519_SIG_BYTES || decoded.toString('base64') !== padded) {
+    throw new BaselineIntegrityError(
+      'BASELINE_SIGNATURE_INVALID',
+      'Baseline .sig base64 payload does not decode to a valid 64-byte Ed25519 signature.'
+    );
+  }
+  return decoded;
+}
+
+function readSignatureBytes(sigPath: string): Buffer {
+  const stat = tryLstatRegularFile(sigPath, 'BASELINE_SIGNATURE_INVALID', 'baseline .sig file');
+  if (stat === null) {
+    throw new BaselineIntegrityError(
+      'BASELINE_SIGNATURE_INVALID',
+      `Required detached signature '${sigPath}' is missing.`
+    );
+  }
+  const raw = fs.readFileSync(sigPath);
+  return raw.length === ED25519_SIG_BYTES ? raw : decodeBase64Ed25519Signature(raw);
+}
+
+function verifyBaselineEd25519Signature(
+  baselinePath: string,
+  baselineBytes: Buffer,
+  pubkeyPath: string | undefined
+): boolean {
+  if (!pubkeyPath) {
+    return false;
+  }
+  const publicKey = loadEd25519PublicKey(pubkeyPath);
+  const sigBytes = readSignatureBytes(`${baselinePath}.sig`);
+  if (!crypto.verify(null, baselineBytes, publicKey, sigBytes)) {
+    throw new BaselineIntegrityError(
+      'BASELINE_SIGNATURE_INVALID',
+      `Ed25519 signature verification failed for baseline '${baselinePath}'.`
+    );
+  }
+  return true;
+}
+
+function resolveBaselinesRoot(baselinesDir: string): string {
+  assertNoNullByte(baselinesDir);
+  try {
+    return fs.realpathSync(path.resolve(baselinesDir));
+  } catch {
+    throw new PathGuardError('Cannot resolve baselines root directory.');
+  }
+}
+
+interface ContainedWriteTarget {
+  readonly realRoot: string;
+  readonly resolvedTarget: string;
+}
+
+function assertNotExistingDirectory(filePath: string): void {
+  let stat: fs.Stats;
+  try {
+    stat = fs.lstatSync(filePath);
+  } catch (err) {
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return;
+    }
+    throw err;
+  }
+  if (stat.isDirectory()) {
+    throw new PathGuardError(`Target golden snapshot path '${filePath}' is a directory.`);
+  }
+}
+
+function writeSecureFile0600(filePath: string, content: Buffer): void {
+  assertNotExistingDirectory(filePath);
+  const flags =
+    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW;
+  const fd = fs.openSync(filePath, flags, 0o600);
+  try {
+    fs.fchmodSync(fd, 0o600);
+    fs.writeFileSync(fd, content);
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function prepareContainedWriteTarget(
+  baselinesDir: string,
+  targetPath: string
+): ContainedWriteTarget {
+  assertNoNullByte(targetPath);
+  const realRoot = resolveBaselinesRoot(baselinesDir);
+  const resolvedTarget = path.resolve(realRoot, targetPath);
+  if (!isPathInsideRoot(realRoot, resolvedTarget) || resolvedTarget === realRoot) {
+    throw new PathGuardError(`Path '${targetPath}' escapes baselines directory.`);
+  }
+  assertNoSymlinkSegments(realRoot, resolvedTarget);
+  const parentDir = path.dirname(resolvedTarget);
+  fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
+  const realParent = fs.realpathSync(parentDir);
+  if (!isPathInsideRoot(realRoot, realParent)) {
+    throw new PathGuardError(`Parent directory for '${targetPath}' escapes baselines directory.`);
+  }
+  return { realRoot, resolvedTarget };
+}
+
+export function saveGoldenSnapshot(options: SaveGoldenSnapshotOptions): SavedGoldenSnapshotResult {
+  const { realRoot, resolvedTarget } = prepareContainedWriteTarget(
+    options.baselinesDir,
+    options.targetPath
+  );
+  const bytes = Buffer.from(options.content, 'utf8');
+  writeSecureFile0600(resolvedTarget, bytes);
+  const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
+  if (options.writeSha256Sidecar !== true) {
+    return { path: resolvedTarget, sha256, mode: '0600' };
+  }
+  const sidecarPath = `${resolvedTarget}.sha256`;
+  assertNoSymlinkSegments(realRoot, sidecarPath);
+  const sidecarLine = `${sha256}  ${path.basename(resolvedTarget)}\n`;
+  writeSecureFile0600(sidecarPath, Buffer.from(sidecarLine, 'utf8'));
+  return { path: resolvedTarget, sha256, mode: '0600', sha256_sidecar_path: sidecarPath };
+}
+
 function resolveBaselineCandidate(
   inventory: FleetInventory,
   routerId: string,
@@ -425,18 +758,119 @@ function resolveBaselineCandidate(
   return undefined;
 }
 
+function resolvePubkeyPath(
+  inventory: FleetInventory,
+  params: DiffConfigParams
+): string | undefined {
+  return (
+    params.baselinePubkeyPath ??
+    params.baseline_pubkey_path ??
+    inventory.runtimeConfig.baselinePubkeyPath
+  );
+}
+
+function resolveIntegrityOptions(
+  inventory: FleetInventory,
+  params: DiffConfigParams
+): BaselineIntegrityOptions {
+  const expectedSha256 = params.expectedBaselineSha256 ?? params.expected_baseline_sha256;
+  const pubkeyPath = resolvePubkeyPath(inventory, params);
+  return {
+    ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
+    ...(pubkeyPath !== undefined ? { pubkeyPath } : {}),
+  };
+}
+
 function loadBaselineFile(
   baselinesDir: string | undefined,
-  candidate: string
-): {
-  readonly path: string;
-  readonly content: string;
-} {
+  candidate: string,
+  integrityOptions: BaselineIntegrityOptions = {}
+): LoadedBaseline {
   if (!baselinesDir) {
     throw new Error('MIKROTIK_BASELINES_DIR must be configured to compare against baseline files.');
   }
   const safePath = resolveContainedRealPath(baselinesDir, candidate);
-  return { path: safePath, content: stripVolatileExportHeaders(fs.readFileSync(safePath, 'utf8')) };
+  const rawBytes = fs.readFileSync(safePath);
+  const sha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
+  const sha256Verified = verifyBaselineSha256(safePath, sha256, integrityOptions.expectedSha256);
+  const signatureVerified = verifyBaselineEd25519Signature(
+    safePath,
+    rawBytes,
+    integrityOptions.pubkeyPath
+  );
+  return {
+    path: safePath,
+    content: stripVolatileExportHeaders(rawBytes.toString('utf8')),
+    sha256,
+    integrity: { sha256_verified: sha256Verified, signature_verified: signatureVerified },
+  };
+}
+
+function resolveSaveTargetPath(
+  inventory: FleetInventory,
+  routerId: string,
+  params: DiffConfigParams
+): string {
+  const target = params.baseline_file_path ?? inventory.getRouter(routerId).golden_rsc_path;
+  if (!target) {
+    throw new Error(
+      `Router '${routerId}' needs golden_rsc_path or baseline_file_path to save golden snapshot.`
+    );
+  }
+  return target;
+}
+
+function saveRouterGoldenSnapshot(
+  inventory: FleetInventory,
+  routerId: string,
+  params: DiffConfigParams,
+  captured: CapturedSnapshot
+): SavedGoldenSnapshotResult {
+  const baselinesDir = inventory.runtimeConfig.baselinesDir;
+  if (!baselinesDir) {
+    throw new Error('MIKROTIK_BASELINES_DIR must be configured to save golden snapshots.');
+  }
+  const targetPath = resolveSaveTargetPath(inventory, routerId, params);
+  return saveGoldenSnapshot({
+    baselinesDir,
+    targetPath,
+    content: captured.snapshot,
+    ...(params.write_sha256_sidecar !== undefined
+      ? { writeSha256Sidecar: params.write_sha256_sidecar }
+      : {}),
+  });
+}
+
+function buildSavedSnapshotResponse(
+  routerId: string,
+  source: ConfigDiffSource,
+  captured: CapturedSnapshot,
+  saved: SavedGoldenSnapshotResult
+): Record<string, unknown> {
+  return {
+    router_id: routerId,
+    source,
+    baseline_compared: false,
+    has_drift: false,
+    diff: null,
+    warnings: captured.warnings,
+    snapshot: captured.snapshot,
+    golden_snapshot_saved: true,
+    saved_golden_path: saved.path,
+    saved_golden_sha256: saved.sha256,
+    ...(saved.sha256_sidecar_path ? { saved_sha256_sidecar_path: saved.sha256_sidecar_path } : {}),
+  };
+}
+
+async function captureConfigSnapshot(
+  inventory: FleetInventory,
+  client: MikrotikRestClient,
+  source: ConfigDiffSource
+): Promise<CapturedSnapshot> {
+  if (source === 'export_file') {
+    return captureExportFileSnapshot(inventory, client);
+  }
+  return { snapshot: await captureReadonlyRestSnapshot(client), warnings: [] };
 }
 
 export async function diffRouterConfig(
@@ -445,10 +879,11 @@ export async function diffRouterConfig(
   params: DiffConfigParams = {}
 ): Promise<Record<string, unknown>> {
   const source: ConfigDiffSource = params.source ?? 'rest_snapshot';
-  const captured =
-    source === 'export_file'
-      ? await captureExportFileSnapshot(inventory, client)
-      : { snapshot: await captureReadonlyRestSnapshot(client), warnings: [] };
+  const captured = await captureConfigSnapshot(inventory, client, source);
+  if (params.save_golden_snapshot === true) {
+    const saved = saveRouterGoldenSnapshot(inventory, client.router.router_id, params, captured);
+    return buildSavedSnapshotResponse(client.router.router_id, source, captured, saved);
+  }
   const candidate = resolveBaselineCandidate(inventory, client.router.router_id, params);
   if (!candidate) {
     return {
@@ -461,7 +896,11 @@ export async function diffRouterConfig(
       snapshot: captured.snapshot,
     };
   }
-  const baseline = loadBaselineFile(inventory.runtimeConfig.baselinesDir, candidate);
+  const baseline = loadBaselineFile(
+    inventory.runtimeConfig.baselinesDir,
+    candidate,
+    resolveIntegrityOptions(inventory, params)
+  );
   const diff = buildUnifiedDiff(
     baseline.path,
     `${client.router.router_id}:${source}`,
@@ -473,6 +912,8 @@ export async function diffRouterConfig(
     source,
     baseline_compared: true,
     baseline_path: baseline.path,
+    baseline_sha256: baseline.sha256,
+    baseline_integrity: baseline.integrity,
     has_drift: diff.has_drift,
     diff: diff.unified_diff,
     warnings: captured.warnings,
