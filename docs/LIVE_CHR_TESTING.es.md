@@ -74,14 +74,14 @@ Agrega `--offline-external` si el entorno del laboratorio no tiene salida a Inte
 Valida que cualquier máquina nueva que instale directamente desde `registry.npmjs.org` funciona de punta a punta (contenedor Docker no-root en `/tmp` sin código local ni `node_modules` montados):
 
 ```bash
-./scripts/smoke-npmjs-install.sh        # Prueba @latest desde registry.npmjs.org (o pasa una versión ej. 1.0.0)
+./scripts/smoke-npmjs-install.sh        # Prueba @latest desde registry.npmjs.org (o pasa una versión ej. 1.1.0)
 # O vía Makefile:
 make smoke-npm
 ```
 
 ---
 
-## 3. Publicación de v1.0.0 en npmjs y Official MCP Registry (100% Docker Local)
+## 3. Publicación de v1.1.0 en npmjs y Official MCP Registry (100% Docker Local)
 
 Toda publicación se ejecuta exclusivamente dentro de contenedores Docker efímeros no-root locales (**cero GitHub Actions / runners externos**), publicando en **npmjs.org** (`@sinfallas/mcp-mikrotik-rest`) y en el **Official MCP Registry** (`https://registry.modelcontextprotocol.io` bajo `io.github.tecno-consultores/mcp-mikrotik-rest`, el mismo registro oficial donde se publica `@sinfallas/mcp-qa-11x`).
 
@@ -94,7 +94,7 @@ Toda publicación se ejecuta exclusivamente dentro de contenedores Docker efíme
 2. **Completa los dos tokens requeridos en `.env`:**
    - `NPM_TOKEN`: Granular Access Token en `https://www.npmjs.com/settings/<usuario>/tokens` con permiso **Read and write** sobre `@sinfallas` y la casilla **[x] Bypass two-factor authentication (2FA)** marcada.
    - `MCP_GITHUB_TOKEN`: GitHub Classic PAT en `https://github.com/settings/tokens` con el scope exclusivo `read:org` (autoriza el namespace de organización `io.github.tecno-consultores/mcp-mikrotik-rest` en `registry.modelcontextprotocol.io`).
-3. **Árbol Git Limpio y Paridad de Versión:** Confirma todos los cambios localmente y verifica que `package.json`, `server.json`, `.claude-plugin/{plugin,marketplace}.json`, `gemini-extension.json`, `CHANGELOG.md` y `CHANGELOG.es.md` tengan exactamente la versión `1.0.0`.
+3. **Árbol Git Limpio y Paridad de Versión:** Confirma todos los cambios localmente y verifica que `package.json`, `server.json`, `.claude-plugin/{plugin,marketplace}.json`, `gemini-extension.json`, `CHANGELOG.md` y `CHANGELOG.es.md` tengan exactamente la versión `1.1.0`.
 
 ### Comandos de Publicación (Regla Cero Docker Local)
 
@@ -112,7 +112,7 @@ Toda publicación se ejecuta exclusivamente dentro de contenedores Docker efíme
 ### Verificación Post-Publicación
 
 ```bash
-npx -y @sinfallas/mcp-mikrotik-rest@1.0.0 --version
-npx -y @sinfallas/mcp-mikrotik-rest@1.0.0 mcp-config --client claude-desktop
+npx -y @sinfallas/mcp-mikrotik-rest@1.1.0 --version
+npx -y @sinfallas/mcp-mikrotik-rest@1.1.0 mcp-config --client claude-desktop
 curl -fsSL "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.tecno-consultores/mcp-mikrotik-rest"
 ```

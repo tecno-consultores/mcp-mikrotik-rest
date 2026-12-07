@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.1.0] - 2026-12-06
+
 ### Added
 
 - **Corporate Network Diagnostic Workflow & Error-Detection Suite (`tests/integration/corporateDiagnosticWorkflow.test.ts`, Scenario 29 in `scripts/live-chr-suite.mjs`):** End-to-end 7-stage corporate troubleshooting simulation (L1/L2 triage, WireGuard site-to-site VPN, CAPsMAN WiFi controller, conntrack anomalies, corporate CIS profile, offline CVEs, and zero-leak check) plus fault-injection tests for mistyped `-32602` schemas, HTTP `403` fail-closed CIS, high-CPU saturation guard, partial fleet outage isolation, read-only guardrails, and Double-Lock `dry_run` remediation.

@@ -362,7 +362,7 @@ describe('Mutation Hardening: redactor.ts & ssrfGuard.ts', () => {
     });
     expect(exactOk.body).toBe('1234');
     expect(seenMethod).toBe('GET');
-    expect(seenUa).toBe('mcp-mikrotik-rest/1.0.0');
+    expect(seenUa).toBe('mcp-mikrotik-rest/1.1.0');
 
     await expect(
       safeExternalFetch(new URL('https://manual.mikrotik.com/docs/bgp'), {

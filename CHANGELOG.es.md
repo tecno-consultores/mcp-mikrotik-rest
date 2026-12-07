@@ -6,6 +6,8 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [No publicado]
 
+## [1.1.0] - 2026-12-06
+
 ### Añadido
 
 - **Suite de Flujo de Diagnóstico Corporativo y Detección de Errores (`tests/integration/corporateDiagnosticWorkflow.test.ts`, Escenario 29 en `scripts/live-chr-suite.mjs`):** Simulación completa en 7 etapas de diagnóstico de red corporativa (triaje L1/L2, VPN WireGuard, controlador WiFi CAPsMAN, anomalías conntrack, perfil CIS corporativo, CVEs offline y cero fugas) más pruebas de inyección de fallos para esquemas `-32602`, HTTP `403` fail-closed en CIS, guardia de CPU saturada, aislamiento ante caída parcial de flota, barreras solo lectura y remediación `dry_run` con doble candado.

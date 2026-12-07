@@ -177,7 +177,7 @@ export async function safeExternalFetch(
       redirect: 'error',
       signal: controller.signal,
       headers: {
-        'user-agent': 'mcp-mikrotik-rest/1.0.0',
+        'user-agent': 'mcp-mikrotik-rest/1.1.0',
         ...options.headers,
       },
     });

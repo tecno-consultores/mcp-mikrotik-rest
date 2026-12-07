@@ -74,14 +74,14 @@ Add `--offline-external` if the lab container has no Internet egress (skips live
 Verify that any blank machine installing directly from `registry.npmjs.org` works end-to-end (runs inside non-root Docker with `-w /tmp` and zero local code or `node_modules` mounted):
 
 ```bash
-./scripts/smoke-npmjs-install.sh        # Tests @latest from registry.npmjs.org (or pass a specific version e.g. 1.0.0)
+./scripts/smoke-npmjs-install.sh        # Tests @latest from registry.npmjs.org (or pass a specific version e.g. 1.1.0)
 # Or via Makefile:
 make smoke-npm
 ```
 
 ---
 
-## 3. Publishing v1.0.0 to npmjs & Official MCP Registry (100% Local Docker)
+## 3. Publishing v1.1.0 to npmjs & Official MCP Registry (100% Local Docker)
 
 All publishing executes exclusively inside local ephemeral non-root Docker containers (**zero GitHub Actions / external CI runners**), targeting both **npmjs.org** (`@sinfallas/mcp-mikrotik-rest`) and the **Official MCP Registry** (`https://registry.modelcontextprotocol.io` under `io.github.tecno-consultores/mcp-mikrotik-rest`, the exact same registry used by `@sinfallas/mcp-qa-11x`).
 
@@ -94,7 +94,7 @@ All publishing executes exclusively inside local ephemeral non-root Docker conta
 2. **Fill the two required tokens in `.env`:**
    - `NPM_TOKEN`: Granular Access Token from `https://www.npmjs.com/settings/<user>/tokens` with **Read and write** on `@sinfallas` and **[x] Bypass two-factor authentication (2FA)** checked.
    - `MCP_GITHUB_TOKEN`: GitHub Classic PAT from `https://github.com/settings/tokens` with only the `read:org` scope (authorizes publishing `io.github.tecno-consultores/mcp-mikrotik-rest` on `registry.modelcontextprotocol.io`).
-3. **Clean Git Tree & Version Parity:** Ensure all changes are committed locally and `package.json`, `server.json`, `.claude-plugin/{plugin,marketplace}.json`, `gemini-extension.json`, `CHANGELOG.md`, and `CHANGELOG.es.md` share the exact same version (`1.0.0`).
+3. **Clean Git Tree & Version Parity:** Ensure all changes are committed locally and `package.json`, `server.json`, `.claude-plugin/{plugin,marketplace}.json`, `gemini-extension.json`, `CHANGELOG.md`, and `CHANGELOG.es.md` share the exact same version (`1.1.0`).
 
 ### Release Commands (Rule Zero Local Docker)
 
@@ -112,7 +112,7 @@ All publishing executes exclusively inside local ephemeral non-root Docker conta
 ### Post-Publish Smoke Verification
 
 ```bash
-npx -y @sinfallas/mcp-mikrotik-rest@1.0.0 --version
-npx -y @sinfallas/mcp-mikrotik-rest@1.0.0 mcp-config --client claude-desktop
+npx -y @sinfallas/mcp-mikrotik-rest@1.1.0 --version
+npx -y @sinfallas/mcp-mikrotik-rest@1.1.0 mcp-config --client claude-desktop
 curl -fsSL "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.tecno-consultores/mcp-mikrotik-rest"
 ```
