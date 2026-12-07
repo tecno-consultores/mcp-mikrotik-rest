@@ -106,6 +106,7 @@ describe('Change Blueprints (8 strictly-typed templates)', () => {
     expect(isValidMacAddress('aa:bb:cc:dd:ee:ff')).toBe(true);
     expect(isValidMacAddress('aa:bb:cc:dd:ee')).toBe(false);
     expect(isValidMacAddress('gg:bb:cc:dd:ee:ff')).toBe(false);
+    expect(isValidMacAddress('aa:bb:cc:dd:ee:ff\n')).toBe(false);
 
     expect(isValidWireGuardKey(VALID_WG_KEY_A)).toBe(true);
     expect(isValidWireGuardKey('short=')).toBe(false);
@@ -1069,7 +1070,7 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
         strict_schema_validation: false,
       });
       expect(plannedCis.status).toBe('PLANNED');
-      expect(plannedCis.actionable_steps_count).toBe(3);
+      expect(plannedCis.actionable_steps_count).toBe(4);
       expect(plannedCis.actor).toEqual({
         principal_id: 'noc-lead',
         role: 'operator',
@@ -1088,6 +1089,7 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
       expect(mock.state.singletons['ip/dns']!['allow-remote-requests']).toBe('false');
       expect(mock.state.singletons['ip/cloud']!['ddns-enabled']).toBe('false');
       expect(mock.state.tables['ip/service']![0]!.disabled).toBe('true');
+      expect(mock.state.tables['ip/service']![0]!['available-from']).toBe('10.10.0.0/24');
       // Protected admin user MUST NOT be mutated!
       expect(mock.state.tables.user![0]!.disabled).toBe('false');
 

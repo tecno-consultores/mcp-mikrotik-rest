@@ -48,7 +48,7 @@ const ROUTEROS_ID_RE = /^\*[0-9A-Fa-f]+$/;
 const STRICT_IPV4_CHARS_RE = /^[\d.]+$/;
 const STRICT_IP_CHARS_RE = /^[0-9a-fA-F.:]+$/;
 const DIGITS_ONLY_RE = /^\d{1,5}$/;
-const MAC_ADDRESS_RE = /^([0-9A-Fa-f]{2}:){5}[0-9A-Fa-f]{2}$/;
+const MAC_OCTET_RE = /^[0-9A-Fa-f]{2}$/;
 const WIREGUARD_B64_RE = /^[A-Za-z0-9+/]{43}=$/;
 const HOSTNAME_LABEL_RE = /^[A-Za-z0-9-]+$/;
 const DURATION_RE = /^\d{1,6}[smhdw]$/;
@@ -83,21 +83,25 @@ function parseStrictPrefix(prefixStr: string, maxBits: number): boolean {
   return bits >= 0 && bits <= maxBits;
 }
 
-function detectStrictIpFamily(host: string): 4 | 6 | 0 {
+type IpFamilyOption = 4 | 6 | 'any';
+type IpVersionFamily = 4 | 6;
+type DetectedIpFamily = IpVersionFamily | 0;
+
+function detectStrictIpFamily(host: string): DetectedIpFamily {
   if (isValidStrictIpv4(host)) {
     return 4;
   }
   return isValidStrictIpv6(host) ? 6 : 0;
 }
 
-function matchesIpFamily(detected: 4 | 6 | 0, family: 4 | 6 | 'any'): boolean {
+function matchesIpFamily(detected: DetectedIpFamily, family: IpFamilyOption): boolean {
   if (detected === 0) {
     return false;
   }
   return family === 'any' || detected === family;
 }
 
-function isValidCidrPrefixPart(prefix: string | undefined, detected: 4 | 6): boolean {
+function isValidCidrPrefixPart(prefix: string | undefined, detected: IpVersionFamily): boolean {
   if (prefix === undefined) {
     return true;
   }
@@ -111,7 +115,7 @@ function hasAllowedSlashCount(count: number, requirePrefix: boolean): boolean {
   return count === 1 || count === 2;
 }
 
-function checkCidrParts(parts: readonly string[], family: 4 | 6 | 'any'): boolean {
+function checkCidrParts(parts: readonly string[], family: IpFamilyOption): boolean {
   const host = parts[0];
   if (host === undefined) {
     return false;
@@ -120,12 +124,12 @@ function checkCidrParts(parts: readonly string[], family: 4 | 6 | 'any'): boolea
   if (!matchesIpFamily(detected, family)) {
     return false;
   }
-  return isValidCidrPrefixPart(parts[1], detected as 4 | 6);
+  return isValidCidrPrefixPart(parts[1], detected as IpVersionFamily);
 }
 
 export function isValidStrictCidr(
   value: string,
-  family: 4 | 6 | 'any' = 'any',
+  family: IpFamilyOption = 'any',
   requirePrefix = true
 ): boolean {
   const parts = value.split('/');
@@ -136,7 +140,11 @@ export function isValidStrictCidr(
 }
 
 export function isValidMacAddress(value: string): boolean {
-  return isCleanBlueprintString(value) && MAC_ADDRESS_RE.test(value);
+  if (!isCleanBlueprintString(value)) {
+    return false;
+  }
+  const octets = value.split(':');
+  return octets.length === 6 && octets.every((octet) => MAC_OCTET_RE.test(octet));
 }
 
 export function isValidWireGuardKey(value: string): boolean {
@@ -243,14 +251,19 @@ function assignOptionalPort(
   }
 }
 
+function isValidSafeIdent(value: string): boolean {
+  return isCleanBlueprintString(value) && SAFE_IDENT_RE.test(value);
+}
+
+function isValidIpOrHostname(value: string): boolean {
+  return isValidStrictIp(value) || isValidHostname(value);
+}
+
 const SAFE_IDENT_SCHEMA = z
   .string()
   .min(1)
   .max(64)
-  .refine(
-    (v) => isCleanBlueprintString(v) && SAFE_IDENT_RE.test(v),
-    'Invalid RouterOS identifier.'
-  );
+  .refine(isValidSafeIdent, 'Invalid RouterOS identifier.');
 
 const ROUTEROS_ID_SCHEMA = z
   .string()
@@ -288,10 +301,7 @@ const HOSTNAME_SCHEMA = z
 
 const IP_OR_HOSTNAME_SCHEMA = z
   .string()
-  .refine(
-    (v) => isValidStrictIp(v) || isValidHostname(v),
-    'Must be a strict IPv4/IPv6 literal or valid DNS hostname.'
-  );
+  .refine(isValidIpOrHostname, 'Must be a strict IPv4/IPv6 literal or valid DNS hostname.');
 
 const WIREGUARD_KEY_SCHEMA = z
   .string()
@@ -319,6 +329,8 @@ const FIREWALL_ADDRESS_LIST_SCHEMA = z
   })
   .strict();
 
+const KEEPALIVE_SECONDS_SCHEMA = z.number().int().min(1).max(65535);
+
 const WIREGUARD_PEER_SCHEMA = z
   .object({
     interface: SAFE_IDENT_SCHEMA,
@@ -330,9 +342,7 @@ const WIREGUARD_PEER_SCHEMA = z
     name: SAFE_IDENT_SCHEMA.optional(),
     endpoint_address: IP_OR_HOSTNAME_SCHEMA.optional(),
     endpoint_port: z.number().int().min(1).max(65535).optional(),
-    persistent_keepalive: z
-      .union([DURATION_SCHEMA, z.number().int().min(1).max(65535)])
-      .optional(),
+    persistent_keepalive: z.union([DURATION_SCHEMA, KEEPALIVE_SECONDS_SCHEMA]).optional(),
     preshared_key: WIREGUARD_KEY_SCHEMA.optional(),
     disabled: z.boolean().optional(),
     comment: SAFE_COMMENT_SCHEMA.optional(),
@@ -452,7 +462,7 @@ function assertAddressListRemoveId(itemId: string | undefined): string {
   return itemId;
 }
 
-function resolveIpVersionFamily(ipVersion: 'ipv4' | 'ipv6'): 4 | 6 {
+function resolveIpVersionFamily(ipVersion: 'ipv4' | 'ipv6'): IpVersionFamily {
   return ipVersion === 'ipv6' ? 6 : 4;
 }
 
