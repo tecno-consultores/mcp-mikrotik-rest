@@ -122,10 +122,7 @@ function assertExportFileScope(ctx: ToolRuntimeContext, source: string | undefin
   }
 }
 
-function buildDiffParams(
-  ctx: ToolRuntimeContext,
-  rest: Record<string, unknown>
-): DiffConfigParams {
+function buildDiffParams(ctx: ToolRuntimeContext, rest: Record<string, unknown>): DiffConfigParams {
   const pubkey = ctx.inventory.runtimeConfig.baselinePubkeyPath;
   return {
     ...(stripUndefinedKeys(rest) as DiffConfigParams),

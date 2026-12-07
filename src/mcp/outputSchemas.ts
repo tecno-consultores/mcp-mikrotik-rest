@@ -224,14 +224,7 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
       acceleration: OBJ,
       profiler: OBJ,
     },
-    [
-      'router_id',
-      'total_cpu_load_pct',
-      'single_core_alerts',
-      'cores',
-      'acceleration',
-      'profiler',
-    ]
+    ['router_id', 'total_cpu_load_pct', 'single_core_alerts', 'cores', 'acceleration', 'profiler']
   ),
   mikrotik_detect_traffic_anomalies: buildOutputSchema(
     {

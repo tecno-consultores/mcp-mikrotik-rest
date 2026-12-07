@@ -18,14 +18,23 @@ const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = Object.freeze({
   "'": '&#39;',
 });
 
+function stringifyWidgetValue(raw: unknown): string {
+  if (typeof raw === 'string') {
+    return raw;
+  }
+  if (typeof raw === 'number' || typeof raw === 'boolean') {
+    return String(raw);
+  }
+  return '';
+}
+
 export function escapeHtml(raw: unknown): string {
-  const text = typeof raw === 'string' ? raw : String(raw ?? '');
+  const text = stringifyWidgetValue(raw);
   return text.replace(/[&<>"']/g, (ch) => HTML_ESCAPE_MAP[ch] ?? ch);
 }
 
 export function escapeSafeWidgetText(raw: unknown): string {
-  const text = typeof raw === 'string' ? scrubSecretStrings(raw) : String(raw ?? '');
-  return escapeHtml(text);
+  return escapeHtml(scrubSecretStrings(stringifyWidgetValue(raw)));
 }
 
 export interface L2TopologyWidgetInput {

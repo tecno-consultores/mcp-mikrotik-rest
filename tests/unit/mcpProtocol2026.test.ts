@@ -447,6 +447,9 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
     const attrPayload = '"><svg/onload=alert(1)>';
     expect(escapeHtml(xssPayload)).toBe('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;');
     expect(escapeHtml("a&b'c")).toBe('a&amp;b&#39;c');
+    expect(escapeHtml(42)).toBe('42');
+    expect(escapeHtml(true)).toBe('true');
+    expect(escapeHtml(null)).toBe('');
 
     // Pure renderer XSS & edge cases (empty/offline/WARN/CRITICAL)
     const emptyTopo = renderL2TopologyWidgetHtml({ scope: 'fleet', router_count: 0, nodes: [] });
