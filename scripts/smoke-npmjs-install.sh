@@ -9,7 +9,7 @@
 #
 # Usage:
 #   ./scripts/smoke-npmjs-install.sh            # tests @latest
-#   ./scripts/smoke-npmjs-install.sh 1.2.0      # tests @1.2.0
+#   ./scripts/smoke-npmjs-install.sh 1.3.0      # tests @1.3.0
 
 LC_ALL=C
 set -euo pipefail
@@ -138,8 +138,8 @@ function checkStdioMode(label, extraArgs, envOverrides, expectedTools) {
             reject(new Error(`${label}: expected ${expectedTools} tools, got ${tools.length}`));
             return;
           }
-          if (prompts.length !== 10 || resources.length !== 3) {
-            reject(new Error(`${label}: expected 10 prompts & 3 resources, got ${prompts.length}/${resources.length}`));
+          if (prompts.length !== 10 || resources.length !== 5) {
+            reject(new Error(`${label}: expected 10 prompts & 5 resources, got ${prompts.length}/${resources.length}`));
             return;
           }
           if (!docsCall || docsCall.isError || !Array.isArray(docsCall.content) || docsCall.content.length === 0) {
@@ -169,10 +169,16 @@ function checkStdioMode(label, extraArgs, envOverrides, expectedTools) {
   console.log("PASS [npmjs] --version:", version);
 
   const help = runNpx(["--help"]);
-  for (const cmd of ["serve", "doctor", "mcp-config", "install-skill"]) {
+  for (const cmd of ["serve", "doctor", "mcp-config", "install-skill", "export-compliance"]) {
     if (!help.includes(cmd)) throw new Error(`--help missing subcommand: ${cmd}`);
   }
-  console.log("PASS [npmjs] --help subcommands verified");
+  console.log("PASS [npmjs] --help subcommands verified (including export-compliance)");
+
+  const exportHelp = runNpx(["export-compliance", "--help"]);
+  if (!exportHelp.includes("sarif") || !exportHelp.includes("rosgrid-bundle")) {
+    throw new Error(`Unexpected export-compliance --help output: ${exportHelp}`);
+  }
+  console.log("PASS [npmjs] export-compliance --help verified");
 
   const rawCfg = runNpx(["mcp-config", "--client", "antigravity", "--print"]);
   const jsonStart = rawCfg.indexOf("{");
@@ -189,10 +195,10 @@ function checkStdioMode(label, extraArgs, envOverrides, expectedTools) {
   }
   console.log("PASS [npmjs] install-skill --target antigravity --dry-run verified");
 
-  const ro = await checkStdioMode("stdio-ro", ["--read-only"], { MIKROTIK_ENABLE_MUTATIONS: "false" }, 21);
+  const ro = await checkStdioMode("stdio-ro", ["--read-only"], { MIKROTIK_ENABLE_MUTATIONS: "false" }, 24);
   console.log("PASS [npmjs] stdio read-only MCP handshake + tools/call:", JSON.stringify(ro));
 
-  const rw = await checkStdioMode("stdio-rw", [], { MIKROTIK_ENABLE_MUTATIONS: "true" }, 25);
+  const rw = await checkStdioMode("stdio-rw", [], { MIKROTIK_ENABLE_MUTATIONS: "true" }, 29);
   console.log("PASS [npmjs] stdio mutations-enabled MCP handshake + tools/call:", JSON.stringify(rw));
 
   console.log("\n✅ CLEAN-ROOM NPMJS SMOKE TEST PASSED (100% from registry.npmjs.org)");

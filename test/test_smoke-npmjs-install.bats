@@ -27,19 +27,23 @@ teardown() {
   [[ "$output" == *"Unknown option"* ]]
 }
 
-@test "smoke-npmjs-install.sh invokes pinned Node 26 non-root Docker with PKG_TAG and MCP 2025-03-26" {
+@test "smoke-npmjs-install.sh invokes pinned Node 26 non-root Docker with PKG_TAG 1.3.0, export-compliance, and 24/29 MCP tools" {
   cat >"${FAKE_BIN}/docker" <<'EOF'
 #!/usr/bin/env bash
 printf '%s\n' "$@"
 EOF
   chmod +x "${FAKE_BIN}/docker"
 
-  run env PATH="${FAKE_BIN}:${PATH}" bash "${SCRIPT}" 1.2.0
+  run env PATH="${FAKE_BIN}:${PATH}" bash "${SCRIPT}" 1.3.0
   [ "$status" -eq 0 ]
   [[ "$output" == *"--cap-drop=ALL"* ]]
   [[ "$output" == *"no-new-privileges:true"* ]]
   [[ "$output" == *"sinfallas/base-node-ionic:26@sha256:"* ]]
-  [[ "$output" == *"PKG_TAG=1.2.0"* ]]
+  [[ "$output" == *"PKG_TAG=1.3.0"* ]]
   [[ "$output" == *"2025-03-26"* ]]
   [[ "$output" == *"mikrotik_search_docs"* ]]
+  [[ "$output" == *"export-compliance"* ]]
+  [[ "$output" == *"resources.length !== 5"* ]]
+  [[ "$output" == *"}, 24)"* ]]
+  [[ "$output" == *"}, 29)"* ]]
 }

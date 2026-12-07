@@ -82,9 +82,54 @@ function createMockRouterOsServer(certPem, keyPem) {
     'tool/romon': { enabled: 'false' },
     'system/ntp/client': { enabled: 'true', status: 'synchronized' },
     snmp: { enabled: 'false', 'trap-version': '3' },
+    'system/clock': { date: '2026-12-07', time: '12:00:00' },
+    'system/routerboard': { routerboard: 'false' },
   };
   const tables = {
     user: [{ '.id': '*1', name: 'noc-admin', disabled: 'false', address: '10.0.0.0/24' }],
+    certificate: [
+      {
+        '.id': '*1',
+        name: 'tls',
+        'common-name': 'bdd-edge-01.isp.example',
+        issuer: 'CN=ISP-Root-CA',
+        'key-type': 'rsa',
+        'key-size': '2048',
+        'expires-after': '180d',
+        expired: 'false',
+        revoked: 'false',
+        trusted: 'true',
+        ca: 'false',
+      },
+    ],
+    'ip/ipsec/identity': [],
+    'ip/neighbor': [
+      {
+        '.id': '*1',
+        interface: 'ether1',
+        identity: 'core-sw-01',
+        platform: 'MikroTik',
+        board: 'CRS326',
+        address: '10.0.0.2',
+      },
+    ],
+    'interface/ethernet/poe': [],
+    'interface/wireguard': [
+      { '.id': '*1', name: 'wg0', 'listen-port': '51820', running: 'true', disabled: 'false' },
+    ],
+    'interface/wireguard/peers': [
+      {
+        '.id': '*1',
+        interface: 'wg0',
+        name: 'peer-1',
+        'allowed-address': '10.200.0.2/32',
+        'last-handshake': '10s',
+        disabled: 'false',
+      },
+    ],
+    'system/health': [],
+    'system/package': [{ name: 'routeros', version: '7.24.1', disabled: 'false' }],
+    interface: [{ '.id': '*1', name: 'ether1', type: 'ether', running: 'true', disabled: 'false' }],
     'ip/service': [
       {
         '.id': '*1',
@@ -150,7 +195,13 @@ function createMockRouterOsServer(certPem, keyPem) {
       res.end(JSON.stringify({ error: 401, detail: 'Unauthorized' }));
       return;
     }
-    const clean = (req.url ?? '').replace(/^\/rest\//, '').replace(/\/$/, '');
+    const rawPath = (req.url ?? '').split('?')[0] ?? '';
+    const clean = rawPath.replace(/^\/rest\//, '').replace(/\/$/, '');
+    if (clean === 'console/inspect') {
+      res.writeHead(403, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 403, detail: 'not enough permissions' }));
+      return;
+    }
     const isPrint = clean.endsWith('/print');
     const menu = isPrint ? clean.slice(0, -6) : clean;
     if (Object.hasOwn(singletons, menu)) {
@@ -181,13 +232,13 @@ async function main() {
     MIKROTIK_PASSWORD: MOCK_PASS,
     MIKROTIK_ROUTER_ID: 'bdd-edge',
     MIKROTIK_TLS_FINGERPRINT_SHA256: cert.fp,
-    MIKROTIK_ENABLE_MUTATIONS: 'false',
+    MIKROTIK_ENABLE_MUTATIONS: 'true',
     MCP_HTTP_HOST: '0.0.0.0',
     MCP_HTTP_PORT: String(PORT),
     MCP_HTTP_BEARER_TOKEN: BEARER,
     MCP_HTTP_ALLOWED_CIDRS: '0.0.0.0/0,::/0',
   };
-  const inv = loadFleetInventory(parseRuntimeEnv(env, { readOnly: true, httpPort: PORT }), env);
+  const inv = loadFleetInventory(parseRuntimeEnv(env, { readOnly: false, httpPort: PORT }), env);
   const bundle = createMikrotikRuntimeBundle(inv);
   const started = await startStatelessHttpMcpServer(bundle, PORT);
 

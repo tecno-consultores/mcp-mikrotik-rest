@@ -235,11 +235,15 @@ run_docker_offline node -e '
   }
   const versions = {
     "server.json": srv.version,
-    "server.json#packages[0]": srv.packages?.[0]?.version,
     ".claude-plugin/plugin.json": plugin.version,
     ".claude-plugin/marketplace.json#plugins[0]": market.plugins?.[0]?.version,
     "gemini-extension.json": gemini.version
   };
+  if (Array.isArray(srv.packages)) {
+    srv.packages.forEach((p, idx) => {
+      versions[`server.json#packages[${idx}](${p?.registryType ?? "unknown"})`] = p?.version;
+    });
+  }
   for (const [label, ver] of Object.entries(versions)) {
     if (ver !== pkg.version) {
       console.error(`Version mismatch in ${label}: expected ${pkg.version}, found ${ver}`);

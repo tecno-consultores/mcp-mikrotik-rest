@@ -46,7 +46,7 @@ teardown() {
   cat >"${FAKE_REPO}/package.json" <<'EOF'
 {
   "name": "@sinfallas/mcp-mikrotik-rest",
-  "version": "1.2.0",
+  "version": "1.3.0",
   "mcpName": "io.github.tecno-consultores/mcp-mikrotik-rest"
 }
 EOF
@@ -81,8 +81,8 @@ EOF
   JSON_TEST="${TMP_DIR}/nested.json"
   cat >"${JSON_TEST}" <<'EOF'
 {
-  "packages": [{ "version": "0.0.1-nested" }],
-  "version": "1.2.0"
+  "packages": [{ "version": "0.0.1-nested" }, { "registryType": "oci", "version": "0.0.2-oci" }],
+  "version": "1.3.0"
 }
 EOF
   run bash -c "
@@ -90,5 +90,16 @@ EOF
     read_json_string_field version '${JSON_TEST}'
   "
   [ "$status" -eq 0 ]
-  [ "$output" = "1.2.0" ]
+  [ "$output" = "1.3.0" ]
+}
+
+@test "publicar-mcp.sh validates live repository package.json and server.json at 1.3.0" {
+  run bash -c "
+    source <(sed -n '/^read_json_string_field()/,/^}/p' '${SCRIPT}')
+    pkg_ver=\$(read_json_string_field version '${REPO_ROOT}/package.json')
+    srv_ver=\$(read_json_string_field version '${REPO_ROOT}/server.json')
+    printf '%s|%s' \"\$pkg_ver\" \"\$srv_ver\"
+  "
+  [ "$status" -eq 0 ]
+  [ "$output" = "1.3.0|1.3.0" ]
 }

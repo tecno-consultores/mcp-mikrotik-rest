@@ -110,7 +110,26 @@ async function main() {
     assert(rlResp.status === 429, `Expected 429 on batch amplification, got ${rlResp.status}`);
     assert(Number(rlResp.headers.get('retry-after')) >= 1, 'Missing Retry-After on 429');
 
-    console.log('✅ QA-11X Active DAST HTTP Security Audit PASSED (6/6 OWASP probes verified)');
+    // 7. RFC 9728 OAuth protected resource metadata GET returns 200 with OWASP headers, POST returns 405
+    const metaGet = await fetch(`${base}/.well-known/oauth-protected-resource`, {
+      method: 'GET',
+      headers: { 'x-forwarded-for': '10.50.1.4' },
+    });
+    assert(metaGet.status === 200, `Expected 200 on RFC 9728 GET, got ${metaGet.status}`);
+    assert(
+      metaGet.headers.get('x-content-type-options') === 'nosniff',
+      'Missing nosniff on RFC 9728'
+    );
+    const metaText = await metaGet.text();
+    assert(!metaText.includes(token), 'Bearer token leaked in RFC 9728 metadata');
+    const metaPost = await fetch(`${base}/.well-known/oauth-protected-resource`, {
+      method: 'POST',
+      headers: { 'x-forwarded-for': '10.50.1.4' },
+    });
+    assert(metaPost.status === 405, `Expected 405 on RFC 9728 POST, got ${metaPost.status}`);
+    assert(metaPost.headers.get('allow') === 'GET', 'Missing Allow: GET on RFC 9728 405');
+
+    console.log('✅ QA-11X Active DAST HTTP Security Audit PASSED (7/7 OWASP probes verified)');
   } finally {
     await started.close();
     await bundle.close();
