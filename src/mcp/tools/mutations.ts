@@ -163,7 +163,7 @@ export const MUTATION_TOOLS: readonly RegisteredToolSpec[] = [
         additionalProperties: false,
         required: ['router_ids'],
         properties: {
-          router_ids: { type: 'array', items: { type: 'string' }, minItems: 1 },
+          router_ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 64 },
           channel: { type: 'string', enum: ['stable', 'long-term', 'testing', 'development'] },
           safety_stop_threshold_percent: { type: 'number', minimum: 0.1, maximum: 100 },
           check_for_updates: { type: 'boolean' },

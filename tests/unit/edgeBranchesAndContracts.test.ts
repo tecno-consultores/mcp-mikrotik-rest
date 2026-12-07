@@ -313,8 +313,14 @@ describe('Full 25-Tool & 10-Prompt MCP Surface + Edge Branch Coverage', () => {
     expect((await runCli(['upgrade', '--help']))?.exitCode).toBe(0);
     expect((await runCli(['uninstall', '--help']))?.exitCode).toBe(0);
 
-    // normalizers edge: prerelease without number
-    expect(parseRouterOsVersion('7.19rc')).toBeNull();
+    // normalizers edge: unnumbered & hyphenated prereleases vs invalid suffix
+    expect(parseRouterOsVersion('7.19rc')).toMatchObject({
+      major: 7,
+      minor: 19,
+      prereleaseKind: 'rc',
+      prereleaseNum: 0,
+    });
+    expect(parseRouterOsVersion('7.19foo')).toBeNull();
     expect(parseRouterOsVersion('7.19 ()')?.channel).toBeUndefined();
 
     // httpAuth edge: rate limit eviction & stderr audit

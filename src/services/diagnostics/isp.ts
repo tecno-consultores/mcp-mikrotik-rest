@@ -27,14 +27,17 @@ async function inspectIpamPools(
   client: MikrotikRestClient,
   limit: number
 ): Promise<Record<string, unknown>> {
-  const [pools, leases, dhcpServers, dhcpNetworks] = await Promise.all([
+  const [pools, poolUsed, leases, dhcpServers, dhcpNetworks] = await Promise.all([
     client.print<Record<string, unknown>>('ip/pool'),
+    safePrintOptional(client, 'ip/pool/used'),
     client.print<Record<string, unknown>>('ip/dhcp-server/lease'),
     safePrintOptional(client, 'ip/dhcp-server'),
     safePrintOptional(client, 'ip/dhcp-server/network'),
   ]);
   return {
     pools: redactSecrets(pools.slice(0, limit)),
+    pool_used_count: poolUsed.length,
+    pool_used: redactSecrets(poolUsed.slice(0, limit)),
     dhcp_servers: redactSecrets(dhcpServers.slice(0, limit)),
     dhcp_networks: redactSecrets(dhcpNetworks.slice(0, limit)),
     leases_count: leases.length,

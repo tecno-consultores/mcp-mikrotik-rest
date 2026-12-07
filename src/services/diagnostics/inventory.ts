@@ -22,7 +22,7 @@ export interface FleetRouterStatusSummary {
   readonly routeros_version?: string;
   readonly board_name?: string;
   readonly error?: string;
-  readonly checked_at: string;
+  readonly checked_at?: string;
 }
 
 export interface ListRoutersFilter {
@@ -70,7 +70,7 @@ function buildBaseSummary(
     tls_mode: router.tls_mode,
     allow_writes: router.allow_writes,
     status,
-    checked_at: new Date().toISOString(),
+    ...(status !== 'unknown' ? { checked_at: new Date().toISOString() } : {}),
     ...extra,
   };
 }

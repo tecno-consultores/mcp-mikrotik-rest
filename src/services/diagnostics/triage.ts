@@ -21,6 +21,7 @@ function stateMatches(row: Record<string, unknown>, expected: string): boolean {
 }
 
 interface RoutingCountsSummary {
+  readonly bgp_connections_enabled: number;
   readonly bgp_sessions_total: number;
   readonly bgp_sessions_established: number;
   readonly ospf_neighbors_total: number;
@@ -36,11 +37,13 @@ interface ConntrackSummary {
 }
 
 function summarizeRoutingCounts(
+  bgpConns: readonly Record<string, unknown>[],
   bgp: readonly Record<string, unknown>[],
   ospf: readonly Record<string, unknown>[],
   bfd: readonly Record<string, unknown>[]
 ): RoutingCountsSummary {
   return {
+    bgp_connections_enabled: bgpConns.filter((c) => !parseRouterOsBool(c.disabled)).length,
     bgp_sessions_total: bgp.length,
     bgp_sessions_established: bgp.filter((s) => parseRouterOsBool(s.established)).length,
     ospf_neighbors_total: ospf.length,
@@ -73,9 +76,10 @@ function collectResourceAlerts(cpuPct: number, memUsedPct: number, conntrackPct:
 
 function collectRoutingAlerts(routing: RoutingCountsSummary): string[] {
   const alerts: string[] = [];
-  const bgpDown = routing.bgp_sessions_total - routing.bgp_sessions_established;
+  const bgpExpected = Math.max(routing.bgp_sessions_total, routing.bgp_connections_enabled);
+  const bgpDown = bgpExpected - routing.bgp_sessions_established;
   if (bgpDown > 0) {
-    alerts.push(`BGP_PEERS_DOWN:${bgpDown}/${routing.bgp_sessions_total}`);
+    alerts.push(`BGP_PEERS_DOWN:${bgpDown}/${bgpExpected}`);
   }
   const ospfDown = routing.ospf_neighbors_total - routing.ospf_neighbors_full;
   if (ospfDown > 0) {
@@ -119,31 +123,49 @@ function collectOperationalAlerts(
 
 async function safePrintTable(
   client: MikrotikRestClient,
-  menu: string
+  menu: string,
+  degradedProbes: string[]
 ): Promise<Record<string, unknown>[]> {
   try {
     return await client.print<Record<string, unknown>>(menu);
   } catch {
+    degradedProbes.push(menu);
     return [];
+  }
+}
+
+async function safeGetTracking(
+  client: MikrotikRestClient,
+  degradedProbes: string[]
+): Promise<Record<string, unknown>> {
+  try {
+    return await client.get<Record<string, unknown>>('ip/firewall/connection/tracking');
+  } catch {
+    degradedProbes.push('ip/firewall/connection/tracking');
+    return {};
   }
 }
 
 export async function getRouterTriageSnapshot(
   client: MikrotikRestClient
 ): Promise<Record<string, unknown>> {
-  const [health, l1, bgp, ospf, bfd, tracking, simpleQ, treeQ, criticalLogs] = await Promise.all([
-    getRouterHealth(client),
-    inspectInterfacesAndL1(client, { include_traffic_sample: false, only_anomalies: true }),
-    safePrintTable(client, 'routing/bgp/session'),
-    safePrintTable(client, 'routing/ospf/neighbor'),
-    safePrintTable(client, 'routing/bfd/session'),
-    client.get<Record<string, unknown>>('ip/firewall/connection/tracking').catch(() => ({})),
-    safePrintTable(client, 'queue/simple'),
-    safePrintTable(client, 'queue/tree'),
-    getRouterLogs(client, { limit: 15, severity_min: 'error' }),
-  ]);
-  const queuesWithDrops = redactSecrets([...simpleQ, ...treeQ].filter(hasQueueDrops).slice(0, 20));
-  const routing = summarizeRoutingCounts(bgp, ospf, bfd);
+  const degradedProbes: string[] = [];
+  const [health, l1, bgpConns, bgp, ospf, bfd, tracking, simpleQ, treeQ, criticalLogs] =
+    await Promise.all([
+      getRouterHealth(client),
+      inspectInterfacesAndL1(client, { include_traffic_sample: false, only_anomalies: true }),
+      safePrintTable(client, 'routing/bgp/connection', degradedProbes),
+      safePrintTable(client, 'routing/bgp/session', degradedProbes),
+      safePrintTable(client, 'routing/ospf/neighbor', degradedProbes),
+      safePrintTable(client, 'routing/bfd/session', degradedProbes),
+      safeGetTracking(client, degradedProbes),
+      safePrintTable(client, 'queue/simple', degradedProbes),
+      safePrintTable(client, 'queue/tree', degradedProbes),
+      getRouterLogs(client, { limit: 15, severity_min: 'error' }),
+    ]);
+  const allQueuesWithDrops = [...simpleQ, ...treeQ].filter(hasQueueDrops);
+  const queuesWithDrops = redactSecrets(allQueuesWithDrops.slice(0, 20));
+  const routing = summarizeRoutingCounts(bgpConns, bgp, ospf, bfd);
   const conntrack = summarizeConntrack(tracking);
   const alerts = [
     ...collectResourceAlerts(
@@ -152,17 +174,18 @@ export async function getRouterTriageSnapshot(
       conntrack.utilization_pct
     ),
     ...collectRoutingAlerts(routing),
-    ...collectOperationalAlerts(l1.anomaly_count, queuesWithDrops.length, criticalLogs.entries),
+    ...collectOperationalAlerts(l1.anomaly_count, allQueuesWithDrops.length, criticalLogs.entries),
   ];
   return {
     router_id: client.router.router_id,
     captured_at: new Date().toISOString(),
     alerts,
+    degraded_probes: degradedProbes,
     health,
     l1_anomalies: l1,
     routing,
     conntrack,
-    qos_drops_count: queuesWithDrops.length,
+    qos_drops_count: allQueuesWithDrops.length,
     qos_drops: queuesWithDrops,
     critical_logs: criticalLogs.entries,
   };

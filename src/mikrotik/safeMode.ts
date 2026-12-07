@@ -69,6 +69,18 @@ export const READONLY_RUNTIME_ATTRS: ReadonlySet<string> = new Set([
   'last-handshake',
   'rx',
   'tx',
+  'fp-rx-byte',
+  'fp-tx-byte',
+  'fp-rx-packet',
+  'fp-tx-packet',
+  'rx-drop',
+  'tx-drop',
+  'rx-error',
+  'tx-error',
+  'last-link-down-time',
+  'default',
+  'builtin',
+  'slave',
 ]);
 
 export const READONLY_MENU_ATTRS: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
@@ -102,8 +114,13 @@ const COMMENT_UNSUPPORTED_TABLES: ReadonlySet<string> = new Set([
 ]);
 
 const MENU_SEGMENT_RE = /^[a-z0-9-]+$/;
+const SHORT_ID_RE = /^[a-zA-Z0-9_-]{4,32}$/;
 const ROUTEROS_ID_RE = /^\*[0-9A-Fa-f]+$/;
 const SAFE_MODE_SCHEDULER_POLICY = 'read,write,policy,test';
+
+function isValidAttrKey(key: string): boolean {
+  return key.length > 0 && key.split('.').every((seg) => MENU_SEGMENT_RE.test(seg));
+}
 
 export class SafeModeError extends Error {
   readonly code: string;
@@ -375,14 +392,44 @@ const CLI_BOOL_MAP = new Map<unknown, 'yes' | 'no'>([
   ['false', 'no'],
 ]);
 
-function formatCliAttrPair(key: string, value: unknown): string {
-  if (!MENU_SEGMENT_RE.test(key)) {
+function assertValidAttrKey(key: string): void {
+  if (!isValidAttrKey(key)) {
     throw new SafeModeError('CLI_INJECTION_BLOCKED', `Invalid RouterOS attribute key '${key}'.`);
   }
+}
+
+function formatCliAttrPair(key: string, value: unknown): string {
+  assertValidAttrKey(key);
   const boolLiteral = LITERAL_TEXT_ATTRS.has(key) ? undefined : CLI_BOOL_MAP.get(value);
   return boolLiteral !== undefined
     ? `${key}=${boolLiteral}`
     : `${key}="${escapeRouterOsCliValue(value)}"`;
+}
+
+function formatUpdateRestoreToken(menuPath: string, key: string, prevVal: unknown): string {
+  if (isBareFlagMenuAttr(menuPath, key)) {
+    return ACTIVE_BARE_FLAG_VALUES.has(prevVal) ? key : `${key}=no`;
+  }
+  return formatCliAttrPair(key, prevVal);
+}
+
+function formatTargetSelector(target: ParsedMutationTarget): string {
+  return target.isSingleton ? '' : `[find .id="${escapeRouterOsCliValue(target.itemId!)}"] `;
+}
+
+function classifyUpdateRollbackKey(
+  menuPath: string,
+  before: Record<string, unknown>,
+  key: string
+): { readonly kind: 'set' | 'unset'; readonly token: string } {
+  assertValidAttrKey(key);
+  if (Object.hasOwn(before, key) && before[key] !== undefined) {
+    return { kind: 'set', token: formatUpdateRestoreToken(menuPath, key, before[key]) };
+  }
+  if (isBareFlagMenuAttr(menuPath, key)) {
+    return { kind: 'set', token: `${key}=no` };
+  }
+  return { kind: 'unset', token: key };
 }
 
 function buildUpdateRollbackCli(
@@ -398,11 +445,24 @@ function buildUpdateRollbackCli(
       'Update payload must specify at least one attribute.'
     );
   }
-  const restorePairs = keys.map((k) => formatCliAttrPair(k, before[k] ?? ''));
-  if (target.isSingleton) {
-    return `/${target.menuPath} set ${restorePairs.join(' ')}`;
+  const selector = formatTargetSelector(target);
+  const classified = keys.map((k) => classifyUpdateRollbackKey(target.menuPath, before, k));
+  const setPairs = classified.filter((c) => c.kind === 'set').map((c) => c.token);
+  const unsetCmds = classified
+    .filter((c) => c.kind === 'unset')
+    .map((c) => `/${target.menuPath} unset ${selector}${c.token}`);
+  const setCmd =
+    setPairs.length > 0 ? [`/${target.menuPath} set ${selector}${setPairs.join(' ')}`] : [];
+  return [...setCmd, ...unsetCmds].join('; ');
+}
+
+function assertValidShortId(shortId: string): void {
+  if (!SHORT_ID_RE.test(shortId)) {
+    throw new SafeModeError(
+      'CLI_INJECTION_BLOCKED',
+      'Safe Mode shortId must match ^[a-zA-Z0-9_-]{4,32}$.'
+    );
   }
-  return `/${target.menuPath} set [find .id="${escapeRouterOsCliValue(target.itemId!)}"] ${restorePairs.join(' ')}`;
 }
 
 function buildCreateRollbackCli(
@@ -410,6 +470,7 @@ function buildCreateRollbackCli(
   payload: Record<string, unknown>,
   shortId: string
 ): { readonly rollbackScript: string; readonly enrichedPayload: Record<string, unknown> } {
+  assertValidShortId(shortId);
   if (
     CANONICAL_SINGLETON_MENUS.has(target.menuPath) ||
     COMMENT_UNSUPPORTED_TABLES.has(target.menuPath)
@@ -435,7 +496,7 @@ function isNonEmptyAttrValue(value: unknown): boolean {
 }
 
 function isWritableDeleteAttr(menuPath: string, key: string, value: unknown): boolean {
-  if (isReadonlyAttr(menuPath, key) || !MENU_SEGMENT_RE.test(key)) {
+  if (isReadonlyAttr(menuPath, key) || !isValidAttrKey(key)) {
     return false;
   }
   return isBareFlagMenuAttr(menuPath, key)
@@ -518,6 +579,17 @@ function readClockField(raw: Record<string, unknown>, key: string): string {
   return typeof val === 'string' ? val : '';
 }
 
+function readNonEmptyStringField(obj: Record<string, unknown>, key: string): string | undefined {
+  const val = obj[key];
+  return typeof val === 'string' && val.length > 0 ? val : undefined;
+}
+
+function extractCreatedId(created: Record<string, unknown>, fallback: string): string {
+  return (
+    readNonEmptyStringField(created, 'ret') ?? readNonEmptyStringField(created, '.id') ?? fallback
+  );
+}
+
 async function armRollbackScheduler(
   client: MikrotikRestClient,
   schedulerName: string,
@@ -544,7 +616,7 @@ async function armRollbackScheduler(
     policy: SAFE_MODE_SCHEDULER_POLICY,
     'on-event': onEvent,
   });
-  const schedulerId = typeof created['.id'] === 'string' ? created['.id'] : schedulerName;
+  const schedulerId = extractCreatedId(created, schedulerName);
   return { schedulerId, startDate: trigger.startDate, startTime: trigger.startTime };
 }
 
@@ -579,13 +651,13 @@ interface ArmedSchedulerRef {
   readonly safemodeSeconds: number;
 }
 
+const NON_DEFINITIVE_CLIENT_STATUSES = new Set([408, 429]);
+
 function isDefinitiveClientRejection(err: unknown): boolean {
-  return (
-    err instanceof MikrotikRestError &&
-    err.status !== undefined &&
-    err.status >= 400 &&
-    err.status < 500
-  );
+  if (!(err instanceof MikrotikRestError) || err.status === undefined) {
+    return false;
+  }
+  return err.status >= 400 && err.status < 500 && !NON_DEFINITIVE_CLIENT_STATUSES.has(err.status);
 }
 
 function makeRollbackTriggeredError(
@@ -636,6 +708,15 @@ async function applyArmedMutation(
   }
 }
 
+function assertValidSafemodeSeconds(seconds: number): void {
+  if (!Number.isInteger(seconds) || seconds < 10 || seconds > 300) {
+    throw new SafeModeError(
+      'INVALID_SAFEMODE_WINDOW',
+      'safemodeSeconds must be an integer between 10 and 300 seconds.'
+    );
+  }
+}
+
 export async function executeSafeModeMutation(
   client: MikrotikRestClient,
   options: {
@@ -645,6 +726,8 @@ export async function executeSafeModeMutation(
     readonly safemodeSeconds: number;
   }
 ): Promise<SafeModeExecutionResult> {
+  assertValidShortId(options.shortId);
+  assertValidSafemodeSeconds(options.safemodeSeconds);
   const schedulerName = `mcp-safemode-${options.shortId}`;
   const armed = await armRollbackScheduler(
     client,
@@ -661,18 +744,49 @@ export async function executeSafeModeMutation(
   return verifyAndDisarmSafeMode(client, { ...ref, mutationResult });
 }
 
+async function fetchIdentityBounded(
+  client: MikrotikRestClient,
+  maxWaitMs: number
+): Promise<Record<string, unknown>> {
+  let timer: NodeJS.Timeout | undefined;
+  try {
+    return await Promise.race([
+      client.get<Record<string, unknown>>('system/identity'),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(
+          () => reject(new Error(`Safe Mode verification timed out after ${maxWaitMs}ms`)),
+          maxWaitMs
+        );
+      }),
+    ]);
+  } finally {
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 async function verifyAndDisarmSafeMode(
   client: MikrotikRestClient,
   ctx: ArmedSchedulerRef & { readonly mutationResult: unknown }
 ): Promise<SafeModeExecutionResult> {
+  const maxVerifyMs = Math.max(3000, (ctx.safemodeSeconds - 5) * 1000);
   let identity: Record<string, unknown>;
   try {
-    identity = await client.get<Record<string, unknown>>('system/identity');
+    identity = await fetchIdentityBounded(client, maxVerifyMs);
   } catch (err) {
     // Preserve rollback scheduler untouched so RouterOS reverts automatically
     throw makeRollbackTriggeredError('Post-change connectivity check failed', err, ctx);
   }
-  await client.delete(`system/scheduler/${ctx.schedulerId}`);
+  try {
+    await client.delete(`system/scheduler/${ctx.schedulerId}`);
+  } catch (err) {
+    throw new SafeModeError(
+      'SAFE_MODE_DISARM_FAILED',
+      `Mutation applied and router reachable, but failed to disarm rollback scheduler '${ctx.schedulerName}' (${redactErrorMessage(err)}); router will auto-revert in ~${ctx.safemodeSeconds}s unless disarmed manually.`,
+      { scheduler_name: ctx.schedulerName, scheduler_id: ctx.schedulerId }
+    );
+  }
   return {
     status: 'APPLIED_AND_VERIFIED',
     scheduler_name: ctx.schedulerName,

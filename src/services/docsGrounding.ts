@@ -96,11 +96,13 @@ export const OFFLINE_MIKROTIK_DOCS_INDEX: readonly DocIndexEntry[] = Object.free
 ]);
 
 const DOCS_INDEX_TTL_MS = 24 * 60 * 60 * 1000;
+const DOCS_NEGATIVE_TTL_MS = 5 * 60 * 1000;
 const DOCS_URL_PREFIX = 'https://manual.mikrotik.com/docs/';
 
 export class DocsIndexCache {
   private entry: { readonly fetchedAtMs: number; readonly items: readonly DocIndexEntry[] } | null =
     null;
+  private lastFailureMs: number | null = null;
 
   get(nowMs: number = Date.now()): readonly DocIndexEntry[] | null {
     if (!this.entry) {
@@ -111,7 +113,29 @@ export class DocsIndexCache {
 
   set(items: readonly DocIndexEntry[], nowMs: number = Date.now()): void {
     this.entry = { fetchedAtMs: nowMs, items };
+    this.lastFailureMs = null;
   }
+
+  isInNegativeCooldown(nowMs: number = Date.now()): boolean {
+    return this.lastFailureMs !== null && nowMs - this.lastFailureMs < DOCS_NEGATIVE_TTL_MS;
+  }
+
+  recordFailure(nowMs: number = Date.now()): void {
+    this.lastFailureMs = nowMs;
+  }
+}
+
+const PAREN_DELTA: Readonly<Record<string, number>> = { '(': 1, ')': -1 };
+
+function findBalancedCloseParen(line: string, urlStart: number): number {
+  let depth = 0;
+  for (let i = urlStart; i < line.length; i += 1) {
+    depth += PAREN_DELTA[line[i] ?? ''] ?? 0;
+    if (depth < 0) {
+      return i;
+    }
+  }
+  return -1;
 }
 
 function extractLinkBounds(line: string): { closeBracket: number; closeParen: number } | null {
@@ -119,8 +143,11 @@ function extractLinkBounds(line: string): { closeBracket: number; closeParen: nu
     return null;
   }
   const closeBracket = line.indexOf('](');
-  const closeParen = closeBracket > 0 ? line.indexOf(')', closeBracket + 2) : -1;
-  return closeBracket > 0 && closeParen > closeBracket ? { closeBracket, closeParen } : null;
+  if (closeBracket <= 0) {
+    return null;
+  }
+  const closeParen = findBalancedCloseParen(line, closeBracket + 2);
+  return closeParen > closeBracket ? { closeBracket, closeParen } : null;
 }
 
 function parseMarkdownDocLine(line: string, category: string): DocIndexEntry | null {
@@ -221,11 +248,15 @@ async function loadDocsIndex(
   if (cached) {
     return { source: 'cache', items: cached };
   }
+  if (cache.isInNegativeCooldown()) {
+    return { source: 'offline_fallback', items: OFFLINE_MIKROTIK_DOCS_INDEX };
+  }
   const live = await fetchLiveDocsIndex(fetchFn);
   if (live.length > 0) {
     cache.set(live);
     return { source: 'live', items: live };
   }
+  cache.recordFailure();
   return { source: 'offline_fallback', items: OFFLINE_MIKROTIK_DOCS_INDEX };
 }
 
@@ -234,15 +265,81 @@ export async function searchMikrotikDocs(
   params: { readonly query: string; readonly category?: string; readonly max_results?: number },
   fetchFn?: typeof fetch
 ): Promise<Record<string, unknown>> {
+  const cleanQuery = params.query.trim();
   const maxResults = Math.min(Math.max(1, params.max_results ?? 5), 10);
   const loaded = await loadDocsIndex(cache, fetchFn);
-  const results = rankDocs(loaded.items, params.query, params.category, maxResults);
+  const results = rankDocs(loaded.items, cleanQuery, params.category, maxResults);
   return {
-    query: params.query,
+    query: cleanQuery,
     source: loaded.source,
     total_returned: results.length,
     results,
   };
+}
+
+function stripPairedHtmlBlock(text: string, tagName: string): string {
+  const openToken = `<${tagName}`;
+  const closeToken = `</${tagName}>`;
+  let out = text;
+  while (true) {
+    const lower = out.toLowerCase();
+    const start = lower.indexOf(openToken);
+    if (start === -1) {
+      return out;
+    }
+    const end = lower.indexOf(closeToken, start);
+    if (end === -1) {
+      return out.slice(0, start);
+    }
+    out = `${out.slice(0, start)} ${out.slice(end + closeToken.length)}`;
+  }
+}
+
+function stripAllHtmlTags(html: string): string {
+  const parts: string[] = [];
+  let inTag = false;
+  for (const ch of html) {
+    if (ch === '<') {
+      inTag = true;
+      parts.push(' ');
+    } else if (ch === '>') {
+      inTag = false;
+    } else if (!inTag) {
+      parts.push(ch);
+    }
+  }
+  return parts.join('');
+}
+
+function decodeBasicHtmlEntities(text: string): string {
+  return text
+    .replaceAll('&nbsp;', ' ')
+    .replaceAll('&amp;', '&')
+    .replaceAll('&lt;', '<')
+    .replaceAll('&gt;', '>')
+    .replaceAll('&quot;', '"')
+    .replaceAll('&#39;', "'");
+}
+
+function looksLikeHtmlDocument(raw: string): boolean {
+  const head = raw.trimStart().slice(0, 64).toLowerCase();
+  return head.startsWith('<!doctype html') || head.startsWith('<html') || head.includes('<head');
+}
+
+export function extractReadableDocText(rawBody: string): string {
+  if (!looksLikeHtmlDocument(rawBody)) {
+    return rawBody;
+  }
+  let cleaned = stripPairedHtmlBlock(rawBody, 'head');
+  cleaned = stripPairedHtmlBlock(cleaned, 'script');
+  cleaned = stripPairedHtmlBlock(cleaned, 'style');
+  cleaned = cleaned.replaceAll('</p>', '\n').replaceAll('</div>', '\n').replaceAll('</li>', '\n');
+  const decoded = decodeBasicHtmlEntities(stripAllHtmlTags(cleaned));
+  return decoded
+    .split(/\r?\n/)
+    .map((line) => line.replace(/[ \t]+/g, ' ').trim())
+    .filter((line) => line.length > 0)
+    .join('\n');
 }
 
 export async function getMikrotikDocTopic(
@@ -254,13 +351,16 @@ export async function getMikrotikDocTopic(
   const res = await safeExternalFetch(url, {
     timeoutMs: 10_000,
     maxBytes: 1024 * 1024,
+    allowedRedirectValidator: assertAllowedDocsUrl,
+    maxRedirects: 1,
     ...(fetchFn ? { fetchFn } : {}),
   });
   if (res.status !== 200) {
     throw new Error(`MikroTik documentation returned HTTP ${res.status} for ${url.toString()}`);
   }
-  const truncated = res.body.length > maxChars;
-  const content = truncated ? res.body.slice(0, maxChars) : res.body;
+  const readable = extractReadableDocText(res.body);
+  const truncated = readable.length > maxChars;
+  const content = truncated ? readable.slice(0, maxChars) : readable;
   return {
     url: url.toString(),
     truncated,

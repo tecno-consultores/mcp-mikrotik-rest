@@ -100,6 +100,30 @@ function buildRpnQueryFromFilters(filters: Record<string, string> | undefined): 
   return Object.entries(filters).map(([k, v]) => `=${k}=${v}`);
 }
 
+function normalizePrintRows(raw: unknown): Record<string, unknown>[] {
+  if (Array.isArray(raw)) {
+    return raw as Record<string, unknown>[];
+  }
+  if (typeof raw === 'object' && raw !== null && Object.keys(raw).length > 0) {
+    return [raw as Record<string, unknown>];
+  }
+  return [];
+}
+
+function buildPrintBody(
+  proplist: readonly string[] | undefined,
+  query: readonly string[]
+): Record<string, unknown> {
+  const body: Record<string, unknown> = {};
+  if (proplist?.length) {
+    body['.proplist'] = [...proplist];
+  }
+  if (query.length > 0) {
+    body['.query'] = [...query];
+  }
+  return body;
+}
+
 export async function executeReadonlyQuery(
   client: MikrotikRestClient,
   params: ReadonlyQueryParams
@@ -107,10 +131,11 @@ export async function executeReadonlyQuery(
   const normalizedPath = assertReadonlyPathAllowed(params.ros_path);
   const policy = evaluateHighCardinalityPolicy(normalizedPath, params.filters, params.limit);
   const query = buildRpnQueryFromFilters(params.filters);
-  const rows = await client.print<Record<string, unknown>>(normalizedPath, {
-    ...(params.proplist ? { proplist: params.proplist } : {}),
-    ...(query.length > 0 ? { query } : {}),
-  });
+  const raw = await client.postCommand<unknown>(
+    `${normalizedPath}/print`,
+    buildPrintBody(params.proplist, query)
+  );
+  const rows = normalizePrintRows(raw);
   const capped = applyRowCapAndRedact(rows, policy.effectiveLimit);
   return {
     router_id: client.router.router_id,

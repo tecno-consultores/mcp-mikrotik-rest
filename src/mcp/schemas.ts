@@ -36,7 +36,7 @@ export function assertNoNullBytesDeep(value: unknown): void {
 }
 
 export function strictNonEmptyString(maxLen = 256): z.ZodString {
-  return z.string().min(1).max(maxLen);
+  return z.string().trim().min(1).max(maxLen);
 }
 
 export const ROUTER_ID_SCHEMA = z

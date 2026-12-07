@@ -5,7 +5,8 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import type { FleetInventory } from '../config/inventory.js';
 import type { MikrotikRestClient } from '../mikrotik/client.js';
-import { redactSecrets, scrubSecretStrings } from '../security/redactor.js';
+import { parseRouterOsNumber } from '../mikrotik/normalizers.js';
+import { REDACTED_VALUE, redactSecrets, scrubSecretStrings } from '../security/redactor.js';
 import { resolveContainedRealPath } from '../utils/pathGuard.js';
 import { WriteGateDeniedError } from './topology.js';
 
@@ -53,6 +54,17 @@ const VOLATILE_SNAPSHOT_KEYS: ReadonlySet<string> = new Set([
   'running',
   'complete',
   'invalid',
+  'dynamic-servers',
+  'synced-server',
+  'immediate-gw',
+  'last-started',
+  'run-count',
+]);
+
+const ORDERED_SNAPSHOT_MENUS: ReadonlySet<string> = new Set([
+  'ip/firewall/filter',
+  'ip/firewall/nat',
+  'ip/firewall/raw',
 ]);
 
 function isStaticSnapshotRow(value: unknown): value is Record<string, unknown> {
@@ -75,11 +87,11 @@ function formatSingleRow(row: Record<string, unknown>): string {
 function renderSection(title: string, data: unknown): string {
   const lines = [`/${title}`];
   if (Array.isArray(data)) {
-    const renderedRows = data
-      .filter(isStaticSnapshotRow)
-      .map((r) => `add ${formatSingleRow(r)}`)
-      .sort((a, b) => a.localeCompare(b));
-    lines.push(...renderedRows);
+    const renderedRows = data.filter(isStaticSnapshotRow).map((r) => `add ${formatSingleRow(r)}`);
+    const orderedRows = ORDERED_SNAPSHOT_MENUS.has(title)
+      ? renderedRows
+      : renderedRows.toSorted((a, b) => a.localeCompare(b));
+    lines.push(...orderedRows);
   } else if (typeof data === 'object' && data !== null) {
     lines.push(`set ${formatSingleRow(data as Record<string, unknown>)}`);
   }
@@ -107,35 +119,64 @@ const SNAPSHOT_SECTIONS: readonly {
 async function fetchSnapshotSection(
   client: MikrotikRestClient,
   spec: { readonly menu: string; readonly kind: 'singleton' | 'table' }
-): Promise<string> {
+): Promise<{ readonly ok: boolean; readonly text: string }> {
   try {
     const data =
       spec.kind === 'singleton'
         ? await client.get<Record<string, unknown>>(spec.menu)
         : await client.print<Record<string, unknown>>(spec.menu);
-    return renderSection(spec.menu, data);
+    return { ok: true, text: renderSection(spec.menu, data) };
   } catch {
-    return `/${spec.menu}\n# unavailable`;
+    return { ok: false, text: `/${spec.menu}\n# unavailable` };
   }
 }
 
 export async function captureReadonlyRestSnapshot(client: MikrotikRestClient): Promise<string> {
-  const blocks = await Promise.all(
+  const results = await Promise.all(
     SNAPSHOT_SECTIONS.map((spec) => fetchSnapshotSection(client, spec))
   );
-  return scrubSecretStrings(blocks.join('\n\n'));
+  if (results.every((r) => !r.ok)) {
+    throw new Error(
+      `Failed to capture any REST configuration snapshot section from router '${client.router.router_id}'.`
+    );
+  }
+  return scrubSecretStrings(results.map((r) => r.text).join('\n\n'));
+}
+
+const SNMP_NAME_QUOTED_RE = /(\bname=)"[^"]*"/g;
+const SNMP_NAME_UNQUOTED_RE = /(\bname=)[^\s]+/g;
+
+function redactSnmpCommunityLine(line: string, inSnmpCommunity: boolean): string {
+  if (!inSnmpCommunity) {
+    return line;
+  }
+  if (line.includes('name="')) {
+    return line.replace(SNMP_NAME_QUOTED_RE, `$1"${REDACTED_VALUE}"`);
+  }
+  return line.replace(SNMP_NAME_UNQUOTED_RE, `$1${REDACTED_VALUE}`);
+}
+
+function isVolatileExportComment(trimmed: string): boolean {
+  if (trimmed.startsWith('# software id =') || trimmed.startsWith('# serial number =')) {
+    return true;
+  }
+  return trimmed.startsWith('# ') && trimmed.includes(' by RouterOS ');
 }
 
 function stripVolatileExportHeaders(rawRsc: string): string {
-  const lines = rawRsc.split(/\r?\n/);
-  const filtered = lines.filter((line) => {
+  const out: string[] = [];
+  let inSnmpCommunity = false;
+  for (const line of rawRsc.split(/\r?\n/)) {
     const trimmed = line.trim();
-    if (trimmed.startsWith('# software id =')) {
-      return false;
+    if (isVolatileExportComment(trimmed)) {
+      continue;
     }
-    return !(trimmed.startsWith('# ') && trimmed.includes(' by RouterOS '));
-  });
-  return scrubSecretStrings(filtered.join('\n').trim());
+    if (trimmed.startsWith('/')) {
+      inSnmpCommunity = trimmed.startsWith('/snmp community');
+    }
+    out.push(redactSnmpCommunityLine(line, inSnmpCommunity));
+  }
+  return scrubSecretStrings(out.join('\n').trim());
 }
 
 async function deleteTempExportFile(
@@ -152,10 +193,23 @@ async function deleteTempExportFile(
   }
 }
 
-function buildExportWarnings(rawContents: string): readonly string[] {
-  return Buffer.byteLength(rawContents, 'utf8') >= EXPORT_TRUNCATION_THRESHOLD_BYTES
-    ? ['TRUNCATED_4KIB_WARNING']
-    : [];
+function buildExportWarnings(rawContents: string, reportedSize: number | null): readonly string[] {
+  const contentBytes = Buffer.byteLength(rawContents, 'utf8');
+  const effectiveSize = Math.max(contentBytes, reportedSize ?? 0);
+  if (effectiveSize < EXPORT_TRUNCATION_THRESHOLD_BYTES) {
+    return [];
+  }
+  return rawContents.length === 0
+    ? ['TRUNCATED_4KIB_WARNING', 'EXPORT_CONTENTS_OMITTED_OVER_4KIB']
+    : ['TRUNCATED_4KIB_WARNING'];
+}
+
+function readOptionalString(
+  entry: Record<string, unknown> | undefined,
+  key: string
+): string | undefined {
+  const val = entry?.[key];
+  return typeof val === 'string' ? val : undefined;
 }
 
 function parseExportedFileEntry(entry: Record<string, unknown> | undefined): {
@@ -163,12 +217,10 @@ function parseExportedFileEntry(entry: Record<string, unknown> | undefined): {
   readonly rawContents: string;
   readonly warnings: readonly string[];
 } {
-  const rawContents = typeof entry?.contents === 'string' ? entry.contents : '';
-  const warnings = buildExportWarnings(rawContents);
-  if (typeof entry?.['.id'] === 'string') {
-    return { fileId: entry['.id'], rawContents, warnings };
-  }
-  return { rawContents, warnings };
+  const rawContents = readOptionalString(entry, 'contents') ?? '';
+  const warnings = buildExportWarnings(rawContents, parseRouterOsNumber(entry?.size));
+  const fileId = readOptionalString(entry, '.id');
+  return fileId ? { fileId, rawContents, warnings } : { rawContents, warnings };
 }
 
 async function captureExportFileSnapshot(

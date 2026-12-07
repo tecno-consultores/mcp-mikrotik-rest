@@ -149,7 +149,7 @@ export const INVENTORY_TOOLS: readonly RegisteredToolSpec[] = [
         required: ['router_id'],
         properties: {
           router_id: { type: 'string' },
-          interface_names: { type: 'array', items: { type: 'string' } },
+          interface_names: { type: 'array', items: { type: 'string' }, maxItems: 32 },
           include_traffic_sample: { type: 'boolean' },
           only_anomalies: { type: 'boolean' },
         },

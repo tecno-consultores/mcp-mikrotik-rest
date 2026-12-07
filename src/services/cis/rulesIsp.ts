@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
-import { parseRouterOsBool } from '../../mikrotik/normalizers.js';
+import { parseRouterOsBool, parseRouterOsNumber } from '../../mikrotik/normalizers.js';
 import {
   hasNonEmptyRestriction,
   isNonDynamicActive,
@@ -84,21 +84,84 @@ async function evalCis204(
   return makeFinding(meta, 'FAIL', 'No bogon/martian ingress filtering rule found.');
 }
 
+async function fetchBgpTemplatesMap(
+  ctx: CisAuditContext
+): Promise<Map<string, Record<string, unknown>>> {
+  const rows = await ctx.client
+    .print<Record<string, unknown>>('routing/bgp/template')
+    .catch(() => []);
+  const map = new Map<string, Record<string, unknown>>();
+  for (const row of rows) {
+    const name = readStr(row, 'name');
+    if (name) {
+      map.set(name, row);
+    }
+  }
+  return map;
+}
+
+function resolveBgpEffective(
+  conn: Record<string, unknown>,
+  templates: ReadonlyMap<string, Record<string, unknown>>
+): Record<string, unknown> {
+  const tplNames = readStr(conn, 'templates')
+    .split(',')
+    .map((s) => s.trim())
+    .filter(Boolean);
+  const merged: Record<string, unknown> = {};
+  for (const name of tplNames) {
+    Object.assign(merged, templates.get(name));
+  }
+  return { ...merged, ...conn };
+}
+
+function hasPositiveRouteLimit(conn: Record<string, unknown>): boolean {
+  const v4 = parseRouterOsNumber(conn['input.limit-process-routes-ipv4']) ?? 0;
+  const v6 = parseRouterOsNumber(conn['input.limit-process-routes-ipv6']) ?? 0;
+  return v4 > 0 || v6 > 0;
+}
+
+function hasBgpInputFilter(conn: Record<string, unknown>): boolean {
+  return readStr(conn, 'input.filter') !== '' || readStr(conn, 'in-filter') !== '';
+}
+
+function hasBgpOutputFilter(conn: Record<string, unknown>): boolean {
+  return (
+    readStr(conn, 'output.filter-chain') !== '' ||
+    readStr(conn, 'output.filter') !== '' ||
+    readStr(conn, 'out-filter') !== ''
+  );
+}
+
 function hasBgpOperationalHardening(conn: Record<string, unknown>): boolean {
-  const bfd = parseRouterOsBool(conn['use-bfd']);
-  const hasLimit =
-    readStr(conn, 'input.limit-process-routes-ipv4') !== '' ||
-    readStr(conn, 'input.limit-process-routes-ipv6') !== '';
-  const hasFilter = readStr(conn, 'input.filter') !== '' || readStr(conn, 'in-filter') !== '';
-  return bfd && hasLimit && hasFilter;
+  return (
+    parseRouterOsBool(conn['use-bfd']) && hasPositiveRouteLimit(conn) && hasBgpInputFilter(conn)
+  );
+}
+
+function classifyBgpMd5State(
+  rows: readonly Record<string, unknown>[]
+): 'ok' | 'explicit_empty' | 'hidden_sensitive' {
+  if (rows.some((c) => Object.hasOwn(c, 'tcp-md5-key') && readStr(c, 'tcp-md5-key') === '')) {
+    return 'explicit_empty';
+  }
+  if (rows.some((c) => !Object.hasOwn(c, 'tcp-md5-key'))) {
+    return 'hidden_sensitive';
+  }
+  return 'ok';
 }
 
 async function evalCis205(
   ctx: CisAuditContext,
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
-  const conns = await ctx.client.print<Record<string, unknown>>('routing/bgp/connection');
-  const active = conns.filter((c) => !parseRouterOsBool(c.disabled));
+  const [conns, templates] = await Promise.all([
+    ctx.client.print<Record<string, unknown>>('routing/bgp/connection'),
+    fetchBgpTemplatesMap(ctx),
+  ]);
+  const active = conns
+    .filter((c) => !parseRouterOsBool(c.disabled))
+    .map((c) => resolveBgpEffective(c, templates));
   if (active.length === 0) {
     return makeFinding(meta, 'NOT_APPLICABLE', 'No active BGP connections configured.');
   }
@@ -107,14 +170,15 @@ async function evalCis205(
     return makeFinding(
       meta,
       'FAIL',
-      'Active BGP peer(s) missing BFD, prefix limit, or input filter.',
+      'Active BGP peer(s) missing BFD, positive prefix limit, or input filter.',
       missingCore
     );
   }
-  const missingMd5 = active.some(
-    (c) => !Object.hasOwn(c, 'tcp-md5-key') || readStr(c, 'tcp-md5-key') === ''
-  );
-  if (missingMd5) {
+  const md5State = classifyBgpMd5State(active);
+  if (md5State === 'explicit_empty') {
+    return makeFinding(meta, 'FAIL', 'Active BGP peer(s) have empty tcp-md5-key.', active);
+  }
+  if (md5State === 'hidden_sensitive') {
     return makeFinding(
       meta,
       'WARN',
@@ -131,17 +195,20 @@ async function evalCis205(
 }
 
 function hasBgpInOutFilters(conn: Record<string, unknown>): boolean {
-  const hasIn = readStr(conn, 'input.filter') !== '' || readStr(conn, 'in-filter') !== '';
-  const hasOut = readStr(conn, 'output.filter') !== '' || readStr(conn, 'out-filter') !== '';
-  return hasIn && hasOut;
+  return hasBgpInputFilter(conn) && hasBgpOutputFilter(conn);
 }
 
 async function evalCis206(
   ctx: CisAuditContext,
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
-  const conns = await ctx.client.print<Record<string, unknown>>('routing/bgp/connection');
-  const active = conns.filter((c) => !parseRouterOsBool(c.disabled));
+  const [conns, templates] = await Promise.all([
+    ctx.client.print<Record<string, unknown>>('routing/bgp/connection'),
+    fetchBgpTemplatesMap(ctx),
+  ]);
+  const active = conns
+    .filter((c) => !parseRouterOsBool(c.disabled))
+    .map((c) => resolveBgpEffective(c, templates));
   if (active.length === 0) {
     return makeFinding(meta, 'NOT_APPLICABLE', 'No active BGP connections configured.');
   }
@@ -161,6 +228,8 @@ async function evalCis206(
   );
 }
 
+const WEAK_OSPF_AUTH = new Set(['', 'none', 'simple']);
+
 async function evalCis207(
   ctx: CisAuditContext,
   meta: CisDirectiveMeta
@@ -172,26 +241,43 @@ async function evalCis207(
   if (active.length === 0) {
     return makeFinding(meta, 'NOT_APPLICABLE', 'No active OSPF interface templates configured.');
   }
-  const unauth = active.filter((t) => {
-    const auth = readStr(t, 'auth').toLowerCase();
-    return auth === '' || auth === 'none';
-  });
+  const unauth = active.filter((t) => WEAK_OSPF_AUTH.has(readStr(t, 'auth').toLowerCase()));
   if (unauth.length > 0) {
     return makeFinding(
       meta,
       'FAIL',
-      `${unauth.length} OSPF interface template(s) lack authentication.`,
+      `${unauth.length} OSPF interface template(s) lack cryptographic authentication.`,
       unauth
     );
   }
-  return makeFinding(meta, 'PASS', 'All active OSPF interface templates enforce authentication.');
+  return makeFinding(
+    meta,
+    'PASS',
+    'All active OSPF interface templates enforce cryptographic authentication.'
+  );
 }
+
+const DEFAULT_SNMP_NAMES = new Set(['', 'public', 'private']);
 
 function isSnmpCommunityHardened(row: Record<string, unknown>): boolean {
   const name = readStr(row, 'name').toLowerCase();
-  const isDefault = name === 'public' || name === 'private' || name === '';
   const sec = readStr(row, 'security').toLowerCase();
-  return !isDefault && sec === 'private' && hasNonEmptyRestriction(row.addresses);
+  return (
+    !DEFAULT_SNMP_NAMES.has(name) &&
+    sec === 'private' &&
+    !parseRouterOsBool(row['write-access']) &&
+    hasNonEmptyRestriction(row.addresses)
+  );
+}
+
+function isSnmpTrapVersionSafe(snmp: Record<string, unknown>): boolean {
+  const trapVer = readStr(snmp, 'trap-version');
+  const trapTarget = readStr(snmp, 'trap-target');
+  const hasTrapTarget = trapTarget !== '' && trapTarget !== '0.0.0.0' && trapTarget !== '::';
+  if (hasTrapTarget) {
+    return trapVer === '3';
+  }
+  return trapVer === '' || trapVer === '3';
 }
 
 async function evalCis208(
@@ -204,20 +290,20 @@ async function evalCis208(
   }
   const communities = await ctx.client.print<Record<string, unknown>>('snmp/community');
   const evidence = scrubSnmpCommunityEvidence(communities);
-  const v3 = readStr(snmp, 'trap-version') === '3';
+  const trapOk = isSnmpTrapVersionSafe(snmp);
   const allHardened = communities.length > 0 && communities.every(isSnmpCommunityHardened);
-  if (v3 && allHardened) {
+  if (trapOk && allHardened) {
     return makeFinding(
       meta,
       'PASS',
-      'SNMP restricted to SNMPv3 private with restricted addresses.',
+      'SNMP restricted to read-only SNMPv3 private with restricted addresses.',
       evidence
     );
   }
   return makeFinding(
     meta,
     'FAIL',
-    'SNMP enabled without strict SNMPv3 authPriv and restricted addresses.',
+    'SNMP enabled without strict read-only SNMPv3 authPriv and restricted addresses.',
     evidence
   );
 }

@@ -14,6 +14,8 @@ export interface InterfaceL1Summary {
   readonly l2mtu: number;
   readonly link_downs: number;
   readonly rx_fcs_errors: number;
+  readonly rx_errors: number;
+  readonly tx_errors: number;
   readonly rx_drops: number;
   readonly tx_drops: number;
   readonly anomalies: readonly string[];
@@ -31,7 +33,16 @@ export interface InspectL1Options {
   readonly only_anomalies?: boolean;
 }
 
-const DEGRADED_SPEEDS = new Set(['10mbps', '100mbps', '10m', '100m']);
+const DEGRADED_SPEED_PREFIXES = ['10mbps', '100mbps', '10m-', '100m-'] as const;
+const DEGRADED_SPEED_EXACT = new Set(['10m', '100m']);
+
+function isDegradedEthernetSpeed(speed: string): boolean {
+  const lower = speed.trim().toLowerCase();
+  return (
+    DEGRADED_SPEED_EXACT.has(lower) ||
+    DEGRADED_SPEED_PREFIXES.some((prefix) => lower.startsWith(prefix))
+  );
+}
 
 function computeFlags(row: Record<string, unknown>): string[] {
   const flags: string[] = [];
@@ -54,21 +65,27 @@ function detectSpeedAnomaly(speed: string, running: boolean): string[] {
   if (!running) {
     return [];
   }
-  return DEGRADED_SPEEDS.has(speed.toLowerCase()) ? [`DEGRADED_SPEED:${speed}`] : [];
+  return isDegradedEthernetSpeed(speed) ? [`DEGRADED_SPEED:${speed}`] : [];
+}
+
+function formatPairAnomaly(label: string, rx: number, tx: number): string[] {
+  return rx > 0 || tx > 0 ? [`${label}:rx=${rx},tx=${tx}`] : [];
 }
 
 function detectCounterAnomalies(counters: {
   readonly fcs: number;
+  readonly rxErrors: number;
+  readonly txErrors: number;
   readonly rxDrops: number;
   readonly txDrops: number;
   readonly linkDowns: number;
 }): string[] {
-  const anomalies: string[] = [];
+  const anomalies: string[] = [
+    ...formatPairAnomaly('IO_ERRORS', counters.rxErrors, counters.txErrors),
+    ...formatPairAnomaly('DROPS', counters.rxDrops, counters.txDrops),
+  ];
   if (counters.fcs > 0) {
-    anomalies.push(`CRC_FCS_ERRORS:${counters.fcs}`);
-  }
-  if (counters.rxDrops > 0 || counters.txDrops > 0) {
-    anomalies.push(`DROPS:rx=${counters.rxDrops},tx=${counters.txDrops}`);
+    anomalies.unshift(`CRC_FCS_ERRORS:${counters.fcs}`);
   }
   if (counters.linkDowns > 0) {
     anomalies.push(`LINK_FLAPS:${counters.linkDowns}`);
@@ -89,8 +106,10 @@ function mergeInterfaceRow(
   eth: Record<string, unknown> | undefined
 ): InterfaceL1Summary {
   const running = parseRouterOsBool(iface.running);
-  const speed = strOrFallback(eth?.speed, 'unknown');
+  const speed = strOrFallback(eth?.rate ?? eth?.speed, 'unknown');
   const fcs = numOrZero(eth?.['rx-fcs-error']);
+  const rxErrors = numOrZero(iface['rx-error']);
+  const txErrors = numOrZero(iface['tx-error']);
   const rxDrops = numOrZero(iface['rx-drop']);
   const txDrops = numOrZero(iface['tx-drop']);
   const linkDowns = numOrZero(iface['link-downs']);
@@ -104,11 +123,13 @@ function mergeInterfaceRow(
     l2mtu: numOrZero(iface.l2mtu),
     link_downs: linkDowns,
     rx_fcs_errors: fcs,
+    rx_errors: rxErrors,
+    tx_errors: txErrors,
     rx_drops: rxDrops,
     tx_drops: txDrops,
     anomalies: [
       ...detectSpeedAnomaly(speed, running),
-      ...detectCounterAnomalies({ fcs, rxDrops, txDrops, linkDowns }),
+      ...detectCounterAnomalies({ fcs, rxErrors, txErrors, rxDrops, txDrops, linkDowns }),
     ],
   };
 }
@@ -173,6 +194,58 @@ function filterByRequestedNames(
   return rows.filter((r) => typeof r.name === 'string' && allowed.has(r.name));
 }
 
+function extractNonEmptyRate(res: unknown): string | undefined {
+  const row = Array.isArray(res) ? (res[0] as Record<string, unknown> | undefined) : undefined;
+  return typeof row?.rate === 'string' && row.rate.length > 0 ? row.rate : undefined;
+}
+
+async function sampleEthernetRate(
+  client: MikrotikRestClient,
+  ifaceName: string
+): Promise<string | undefined> {
+  try {
+    const res = await client.postCommand<Record<string, unknown>[]>('interface/ethernet/monitor', {
+      numbers: ifaceName,
+      once: '',
+    });
+    return extractNonEmptyRate(res);
+  } catch {
+    return undefined;
+  }
+}
+
+async function attachNegotiatedRateIfUnknown(
+  client: MikrotikRestClient,
+  item: InterfaceL1Summary,
+  isEthernet: boolean
+): Promise<InterfaceL1Summary> {
+  if (!isEthernet || !item.running || item.speed !== 'unknown') {
+    return item;
+  }
+  const rate = await sampleEthernetRate(client, item.name);
+  if (!rate) {
+    return item;
+  }
+  return {
+    ...item,
+    speed: rate,
+    anomalies: [...item.anomalies, ...detectSpeedAnomaly(rate, item.running)],
+  };
+}
+
+async function fetchEthernetStats(
+  client: MikrotikRestClient
+): Promise<readonly Record<string, unknown>[]> {
+  try {
+    const res = await client.postCommand<Record<string, unknown>[]>('interface/ethernet/print', {
+      stats: '',
+    });
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return client.print<Record<string, unknown>>('interface/ethernet');
+  }
+}
+
 export async function inspectInterfacesAndL1(
   client: MikrotikRestClient,
   options: InspectL1Options = {}
@@ -181,20 +254,28 @@ export async function inspectInterfacesAndL1(
   readonly total: number;
   readonly total_inspected: number;
   readonly anomaly_count: number;
+  readonly truncated: boolean;
   readonly interfaces: readonly InterfaceL1Summary[];
 }> {
   const [ifaces, ethernets] = await Promise.all([
     client.print<Record<string, unknown>>('interface'),
-    client.print<Record<string, unknown>>('interface/ethernet'),
+    fetchEthernetStats(client),
   ]);
   const ethMap = indexByName(ethernets);
   const selected = filterByRequestedNames(ifaces, options.interface_names);
   const merged = selected.map((row) =>
     mergeInterfaceRow(row, typeof row.name === 'string' ? ethMap.get(row.name) : undefined)
   );
+  const preFiltered = options.only_anomalies
+    ? merged.filter((i) => i.anomalies.length > 0)
+    : merged;
+  const truncated = preFiltered.length > 32;
   const includeTraffic = options.include_traffic_sample !== false;
   const enriched = await Promise.all(
-    merged.slice(0, 32).map((item) => attachTrafficIfRequested(client, item, includeTraffic))
+    preFiltered.slice(0, 32).map(async (item) => {
+      const withRate = await attachNegotiatedRateIfUnknown(client, item, ethMap.has(item.name));
+      return attachTrafficIfRequested(client, withRate, includeTraffic);
+    })
   );
   const finalList = options.only_anomalies
     ? enriched.filter((i) => i.anomalies.length > 0)
@@ -202,8 +283,9 @@ export async function inspectInterfacesAndL1(
   return {
     router_id: client.router.router_id,
     total: finalList.length,
-    total_inspected: enriched.length,
-    anomaly_count: enriched.filter((i) => i.anomalies.length > 0).length,
+    total_inspected: merged.length,
+    anomaly_count: merged.filter((i) => i.anomalies.length > 0).length,
+    truncated,
     interfaces: finalList,
   };
 }

@@ -682,7 +682,8 @@ describe('Precision Branch Coverage Suite', () => {
       const cisEdge = await runCisAudit(client, 'all');
       expect(cisEdge.findings.find((f) => f.id === 'CIS-1.06')?.status).toBe('PASS');
       expect(cisEdge.findings.find((f) => f.id === 'CIS-2.04')?.status).toBe('PASS');
-      expect(cisEdge.findings.find((f) => f.id === 'CIS-3.04')?.status).toBe('PASS');
+      // Omitted/empty security.wps defaults to push-button (WPS enabled) in RouterOS v7 -> FAIL
+      expect(cisEdge.findings.find((f) => f.id === 'CIS-3.04')?.status).toBe('FAIL');
       expect(cisEdge.findings.find((f) => f.id === 'CIS-3.05')?.status).toBe('PASS');
       mock.state.tables['ip/service'] = savedSvc;
       mock.state.tables['ip/firewall/raw'] = savedRaw;

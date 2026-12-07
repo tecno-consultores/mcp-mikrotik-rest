@@ -69,6 +69,7 @@ const PROFILE_SCHEMA = z
 const ANOMALY_SCHEMA = z
   .object({
     router_id: ROUTER_ID_SCHEMA,
+    threshold_packets: strictIntRange(1, 10_000_000).optional(),
     threshold_pps: strictIntRange(1, 10_000_000).optional(),
     threshold_conns: strictIntRange(1, 10_000_000).optional(),
   })
@@ -106,7 +107,7 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
     definition: {
       name: 'mikrotik_query_readonly',
       description:
-        'Universal zero-trust RouterOS v7 read-only REST query guarded by 5 security barriers (32-path denylist, verb blocker, anti-OOM, deep redaction).',
+        'Universal zero-trust RouterOS v7 read-only REST query guarded by 5 security barriers (34-path denylist, verb blocker, anti-OOM, deep redaction).',
       annotations: TOOL_ANNOTATIONS.mikrotik_query_readonly!,
       inputSchema: {
         type: 'object',
@@ -116,7 +117,7 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
           router_id: { type: 'string' },
           ros_path: { type: 'string' },
           filters: { type: 'object', additionalProperties: { type: 'string' } },
-          proplist: { type: 'array', items: { type: 'string' } },
+          proplist: { type: 'array', items: { type: 'string' }, maxItems: 32 },
           limit: { type: 'integer', minimum: 1, maximum: 100 },
         },
       },
@@ -173,7 +174,7 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
     definition: {
       name: 'mikrotik_run_360_diagnostics',
       description:
-        'Composite 360-degree path diagnostic: multi-MTU DF pings (64/512/1472B), log correlation, and bounded Torch on dynamically resolved egress interface.',
+        'Composite 360-degree path diagnostic: multi-MTU DF pings (64/512/1500B total IP size), correlated logs, and bounded Torch on dynamically resolved egress interface.',
       annotations: TOOL_ANNOTATIONS.mikrotik_run_360_diagnostics!,
       inputSchema: {
         type: 'object',
@@ -239,8 +240,9 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
         required: ['router_id'],
         properties: {
           router_id: { type: 'string' },
-          threshold_pps: { type: 'integer', minimum: 1 },
-          threshold_conns: { type: 'integer', minimum: 1 },
+          threshold_packets: { type: 'integer', minimum: 1, maximum: 10000000 },
+          threshold_pps: { type: 'integer', minimum: 1, maximum: 10000000 },
+          threshold_conns: { type: 'integer', minimum: 1, maximum: 10000000 },
         },
       },
     },

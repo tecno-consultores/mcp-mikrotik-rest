@@ -4,7 +4,9 @@
 import type { FleetInventory } from '../config/inventory.js';
 import type { MikrotikClientRegistry, MikrotikRestClient } from '../mikrotik/client.js';
 import { parseRouterOsNumber } from '../mikrotik/normalizers.js';
-import { redactSecrets } from '../security/redactor.js';
+import { redactErrorMessage, redactSecrets } from '../security/redactor.js';
+
+const MAX_TOPOLOGY_CONCURRENCY = 5;
 
 export interface L2TopologyEdge {
   readonly source_router_id: string;
@@ -29,31 +31,61 @@ function readStr(row: Record<string, unknown>, key: string): string {
   return typeof val === 'string' ? val : '';
 }
 
+type PoePortReading = { readonly powered: boolean; readonly watts: number | null };
+
+function resolvePoePowered(status: string, prev: PoePortReading | undefined): boolean {
+  return status ? status === 'powered-on' : (prev?.powered ?? false);
+}
+
+function mergePoeEntry(map: Map<string, PoePortReading>, row: Record<string, unknown>): void {
+  const name = readStr(row, 'name');
+  if (!name) {
+    return;
+  }
+  const prev = map.get(name);
+  const powered = resolvePoePowered(readStr(row, 'poe-out-status').toLowerCase(), prev);
+  const watts = parseRouterOsNumber(row['poe-out-power']) ?? prev?.watts ?? null;
+  map.set(name, { powered, watts });
+}
+
 function indexPoePorts(
-  rows: readonly Record<string, unknown>[]
+  configRows: readonly Record<string, unknown>[],
+  monitorRows: readonly Record<string, unknown>[] = []
 ): Map<string, { readonly powered: boolean; readonly watts: number | null }> {
   const map = new Map<string, { readonly powered: boolean; readonly watts: number | null }>();
-  for (const row of rows) {
-    const name = readStr(row, 'name');
-    if (!name) {
-      continue;
-    }
-    const status = readStr(row, 'poe-out-status').toLowerCase();
-    map.set(name, {
-      powered: status === 'powered-on',
-      watts: parseRouterOsNumber(row['poe-out-power']),
-    });
+  for (const row of configRows) {
+    mergePoeEntry(map, row);
+  }
+  for (const row of monitorRows) {
+    mergePoeEntry(map, row);
   }
   return map;
+}
+
+function lookupPoeForInterface(
+  localIface: string,
+  poeMap: ReadonlyMap<string, { readonly powered: boolean; readonly watts: number | null }>
+): { readonly powered: boolean; readonly watts: number | null } | undefined {
+  const direct = poeMap.get(localIface);
+  if (direct) {
+    return direct;
+  }
+  for (const segment of localIface.split(',')) {
+    const found = poeMap.get(segment.trim());
+    if (found) {
+      return found;
+    }
+  }
+  return undefined;
 }
 
 function buildEdge(
   routerId: string,
   neighbor: Record<string, unknown>,
-  poeMap: Map<string, { readonly powered: boolean; readonly watts: number | null }>
+  poeMap: ReadonlyMap<string, { readonly powered: boolean; readonly watts: number | null }>
 ): L2TopologyEdge {
   const localIface = readStr(neighbor, 'interface');
-  const poe = poeMap.get(localIface);
+  const poe = lookupPoeForInterface(localIface, poeMap);
   return {
     source_router_id: routerId,
     local_interface: localIface,
@@ -66,6 +98,10 @@ function buildEdge(
   };
 }
 
+function stripBrackets(host: string): string {
+  return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
+}
+
 function isSelfLoopNeighbor(
   neighbor: Record<string, unknown>,
   selfIdentity: string,
@@ -73,32 +109,82 @@ function isSelfLoopNeighbor(
 ): boolean {
   const nId = readStr(neighbor, 'identity');
   const nAddr = readStr(neighbor, 'address');
-  return nId !== '' && nAddr !== '' && nId === selfIdentity && nAddr === selfHost;
+  if (nId === '' || nId !== selfIdentity) {
+    return false;
+  }
+  return nAddr !== '' && nAddr === stripBrackets(selfHost);
+}
+
+async function fetchLivePoeMonitor(
+  client: MikrotikRestClient,
+  configRows: readonly Record<string, unknown>[]
+): Promise<readonly Record<string, unknown>[]> {
+  const names = configRows.map((r) => readStr(r, 'name')).filter((n) => n.length > 0);
+  if (names.length === 0) {
+    return [];
+  }
+  try {
+    const res = await client.postCommand<Record<string, unknown>[]>(
+      'interface/ethernet/poe/monitor',
+      {
+        numbers: names.join(','),
+        once: '',
+      }
+    );
+    return Array.isArray(res) ? res : [];
+  } catch {
+    return [];
+  }
+}
+
+async function loadPoePortMap(
+  client: MikrotikRestClient,
+  includePoe: boolean
+): Promise<{ readonly supported: boolean; readonly map: ReadonlyMap<string, PoePortReading> }> {
+  if (!includePoe) {
+    return { supported: false, map: new Map() };
+  }
+  const poeRes =
+    await client.getHardwareOptional<Record<string, unknown>[]>('interface/ethernet/poe');
+  if (!poeRes.supported || !Array.isArray(poeRes.data)) {
+    return { supported: false, map: new Map() };
+  }
+  const monitorRows = await fetchLivePoeMonitor(client, poeRes.data);
+  return { supported: true, map: indexPoePorts(poeRes.data, monitorRows) };
 }
 
 async function fetchSingleRouterTopology(
   client: MikrotikRestClient,
   includePoe: boolean
 ): Promise<RouterL2Topology> {
-  const [identityObj, neighbors, poeRes] = await Promise.all([
+  const [identityObj, neighbors, poe] = await Promise.all([
     client.get<Record<string, unknown>>('system/identity'),
     client.print<Record<string, unknown>>('ip/neighbor'),
-    includePoe
-      ? client.getHardwareOptional<Record<string, unknown>[]>('interface/ethernet/poe')
-      : Promise.resolve({ supported: false as const, reason: 'UNSUPPORTED_ON_HARDWARE' as const }),
+    loadPoePortMap(client, includePoe),
   ]);
   const selfIdentity = readStr(identityObj, 'name') || client.router.name;
-  const poeRows = poeRes.supported && Array.isArray(poeRes.data) ? poeRes.data : [];
-  const poeMap = indexPoePorts(poeRows);
   const peerNeighbors = neighbors.filter(
     (n) => !isSelfLoopNeighbor(n, selfIdentity, client.router.host)
   );
   return {
     router_id: client.router.router_id,
     identity: selfIdentity,
-    poe_supported: poeRes.supported,
-    edges: redactSecrets(peerNeighbors.map((n) => buildEdge(client.router.router_id, n, poeMap))),
+    poe_supported: poe.supported,
+    edges: redactSecrets(peerNeighbors.map((n) => buildEdge(client.router.router_id, n, poe.map))),
   };
+}
+
+async function runBounded<T, R>(
+  items: readonly T[],
+  limit: number,
+  fn: (item: T) => Promise<R>
+): Promise<R[]> {
+  const results: R[] = [];
+  for (let i = 0; i < items.length; i += limit) {
+    const batch = items.slice(i, i + limit);
+    results.push(...(await Promise.all(batch.map(fn))));
+  }
+  return results;
 }
 
 export async function getL2Topology(
@@ -109,18 +195,34 @@ export async function getL2Topology(
   readonly scope: string;
   readonly router_count: number;
   readonly nodes: readonly RouterL2Topology[];
+  readonly unreachable_routers?: readonly { readonly router_id: string; readonly error: string }[];
 }> {
   const includePoe = options.include_poe !== false;
-  const targetIds = options.router_id
-    ? [inventory.getRouter(options.router_id).router_id]
-    : inventory.listRouters().map((r) => r.router_id);
-  const nodes = await Promise.all(
-    targetIds.map((id) => fetchSingleRouterTopology(clients.getClient(id), includePoe))
-  );
+  if (options.router_id) {
+    const id = inventory.getRouter(options.router_id).router_id;
+    const node = await fetchSingleRouterTopology(clients.getClient(id), includePoe);
+    return { scope: options.router_id, router_count: 1, nodes: [node] };
+  }
+  const targetIds = inventory.listRouters().map((r) => r.router_id);
+  const settled = await runBounded(targetIds, MAX_TOPOLOGY_CONCURRENCY, async (id) => {
+    try {
+      return {
+        ok: true as const,
+        node: await fetchSingleRouterTopology(clients.getClient(id), includePoe),
+      };
+    } catch (err) {
+      return { ok: false as const, router_id: id, error: redactErrorMessage(err) };
+    }
+  });
+  const nodes = settled.filter((s) => s.ok).map((s) => s.node);
+  const unreachable = settled
+    .filter((s) => !s.ok)
+    .map((s) => ({ router_id: s.router_id, error: s.error }));
   return {
-    scope: options.router_id ?? 'fleet',
+    scope: 'fleet',
     router_count: nodes.length,
     nodes,
+    ...(unreachable.length > 0 ? { unreachable_routers: unreachable } : {}),
   };
 }
 
@@ -223,11 +325,13 @@ function pickNextWaveBatch(
   remaining: readonly RouterUpgradeProbe[],
   depsByRouter: ReadonlyMap<string, readonly string[]>,
   scheduled: ReadonlySet<string>
-): RouterUpgradeProbe[] {
+): { readonly batch: RouterUpgradeProbe[]; readonly cycleDetected: boolean } {
   const ready = remaining.filter((p) =>
     (depsByRouter.get(p.router_id) ?? []).every((dep) => scheduled.has(dep))
   );
-  return ready.length > 0 ? ready : [...remaining];
+  return ready.length > 0
+    ? { batch: ready, cycleDetected: false }
+    : { batch: [...remaining], cycleDetected: true };
 }
 
 function peelParentWaves(
@@ -235,20 +339,28 @@ function peelParentWaves(
   depsByRouter: ReadonlyMap<string, readonly string[]>,
   scheduled: Set<string>,
   waves: UpgradeWave[]
-): void {
+): boolean {
   let remaining = [...initialRemaining];
+  let cycleDetected = false;
   while (remaining.length > 0) {
-    const batch = pickNextWaveBatch(remaining, depsByRouter, scheduled);
-    const batchIds = batch.map((p) => p.router_id);
+    const picked = pickNextWaveBatch(remaining, depsByRouter, scheduled);
+    if (picked.cycleDetected) {
+      cycleDetected = true;
+    }
+    const batchIds = picked.batch.map((p) => p.router_id);
     waves.push({ wave: waves.length + 1, role: 'poe_parents_and_core', router_ids: batchIds });
     for (const id of batchIds) {
       scheduled.add(id);
     }
     remaining = remaining.filter((p) => !scheduled.has(p.router_id));
   }
+  return cycleDetected;
 }
 
-function computeReverseDagWaves(probes: readonly RouterUpgradeProbe[]): UpgradeWave[] {
+function computeReverseDagWaves(probes: readonly RouterUpgradeProbe[]): {
+  readonly waves: UpgradeWave[];
+  readonly cycleDetected: boolean;
+} {
   const lookup = buildIdentityLookup(probes);
   const depsByRouter = new Map<string, readonly string[]>(
     probes.map((p) => [p.router_id, resolveInPlanDeps(p, lookup)])
@@ -263,21 +375,65 @@ function computeReverseDagWaves(probes: readonly RouterUpgradeProbe[]): UpgradeW
     }
   }
   const parents = probes.filter((p) => !scheduled.has(p.router_id));
-  peelParentWaves(parents, depsByRouter, scheduled, waves);
-  return waves;
+  const cycleDetected = peelParentWaves(parents, depsByRouter, scheduled, waves);
+  return { waves, cycleDetected };
+}
+
+function buildSafetyGate(thresholdPct: number, totalRouters: number): Record<string, unknown> {
+  const maxFailures = Math.floor((totalRouters * thresholdPct) / 100);
+  return {
+    threshold_percent: thresholdPct,
+    max_failures_before_halt: maxFailures,
+    halt_action: 'ABORT_NEXT_WAVES_IF_EXCEEDED',
+  };
 }
 
 function validateUpgradeTargets(
   inventory: FleetInventory,
   routerIds: readonly string[],
   checkForUpdates: boolean
-): void {
-  for (const id of routerIds) {
+): string[] {
+  const uniqueIds = [...new Set(routerIds)];
+  for (const id of uniqueIds) {
     inventory.getRouter(id);
   }
   if (checkForUpdates) {
-    assertAllRoutersAllowWrites(inventory, routerIds);
+    assertAllRoutersAllowWrites(inventory, uniqueIds);
   }
+  return uniqueIds;
+}
+
+type UpgradeProbeOutcome =
+  | { readonly ok: true; readonly probe: RouterUpgradeProbe }
+  | { readonly ok: false; readonly router_id: string; readonly error: string };
+
+async function probeUpgradeSafe(
+  client: MikrotikRestClient,
+  desiredChannel: string,
+  checkForUpdates: boolean
+): Promise<UpgradeProbeOutcome> {
+  try {
+    const probe = await probeRouterForUpgrade(client, desiredChannel, checkForUpdates);
+    return { ok: true, probe };
+  } catch (err) {
+    return { ok: false, router_id: client.router.router_id, error: redactErrorMessage(err) };
+  }
+}
+
+function buildPlanOptionalFields(
+  cycleDetected: boolean,
+  unreachable: readonly { readonly router_id: string; readonly error: string }[]
+): Record<string, unknown> {
+  return {
+    ...(cycleDetected
+      ? {
+          warnings: [
+            'POE_DEPENDENCY_CYCLE_DETECTED: Cyclic PoE neighbor topology detected; verify cabling before rebooting waves.',
+          ],
+        }
+      : {}),
+    ...(unreachable.length > 0 ? { partial_plan: true, unreachable_routers: unreachable } : {}),
+  };
 }
 
 export async function planPoeAwareUpgrade(
@@ -288,18 +444,24 @@ export async function planPoeAwareUpgrade(
   const desiredChannel = params.channel ?? 'stable';
   const checkForUpdates = params.check_for_updates === true;
   const threshold = params.safety_stop_threshold_percent ?? 1.0;
-  validateUpgradeTargets(inventory, params.router_ids, checkForUpdates);
-  const probes = await Promise.all(
-    params.router_ids.map((id) =>
-      probeRouterForUpgrade(clients.getClient(id), desiredChannel, checkForUpdates)
-    )
+  const uniqueIds = validateUpgradeTargets(inventory, params.router_ids, checkForUpdates);
+  const settled = await runBounded(uniqueIds, MAX_TOPOLOGY_CONCURRENCY, (id) =>
+    probeUpgradeSafe(clients.getClient(id), desiredChannel, checkForUpdates)
   );
+  const probes = settled.filter((s) => s.ok).map((s) => s.probe);
+  const unreachable = settled
+    .filter((s) => !s.ok)
+    .map((s) => ({ router_id: s.router_id, error: s.error }));
+  const dag = computeReverseDagWaves(probes);
   return {
     mode: checkForUpdates ? 'active_check_for_updates' : 'passive_readonly',
     reboots_executed: false,
     desired_channel: desiredChannel,
     safety_stop_threshold_percent: threshold,
-    waves: computeReverseDagWaves(probes),
+    safety_gate: buildSafetyGate(threshold, probes.length),
+    cycle_detected: dag.cycleDetected,
+    ...buildPlanOptionalFields(dag.cycleDetected, unreachable),
+    waves: dag.waves,
     routers: probes,
   };
 }

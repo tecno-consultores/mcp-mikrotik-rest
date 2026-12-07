@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
-import type { MikrotikRestClient } from '../../mikrotik/client.js';
-import { parseRouterOsBool, parseRouterOsNumber } from '../../mikrotik/normalizers.js';
+import { MikrotikRestError, type MikrotikRestClient } from '../../mikrotik/client.js';
+import {
+  parseMultiLaneNumbers,
+  parseRouterOsBool,
+  parseRouterOsNumber,
+} from '../../mikrotik/normalizers.js';
 
 export type OpticalSemaphore = 'OPTIMAL' | 'WARNING' | 'CRITICAL' | 'NO_SIGNAL';
 
@@ -15,6 +19,8 @@ export interface SfpOpticalReading {
   readonly semaphore: OpticalSemaphore;
   readonly rx_power_dbm: number | null;
   readonly tx_power_dbm: number | null;
+  readonly lanes_rx_power_dbm?: readonly number[];
+  readonly lanes_tx_power_dbm?: readonly number[];
   readonly bias_current_ma: number | null;
   readonly temperature_c: number | null;
   readonly supply_voltage_v: number | null;
@@ -24,7 +30,7 @@ const MAX_SFP_PORTS = 16;
 
 function isSfpInterfaceName(name: string): boolean {
   const lower = name.toLowerCase();
-  return lower.includes('sfp') || lower.includes('qsfp');
+  return lower.includes('sfp') || lower.includes('qsfp') || lower.includes('combo');
 }
 
 function classifyPresentSignal(rxPowerDbm: number): OpticalSemaphore {
@@ -44,11 +50,15 @@ export function classifyOpticalSemaphore(rxPowerDbm: number | null): OpticalSema
   return classifyPresentSignal(rxPowerDbm);
 }
 
-function buildUnsupportedReading(iface: string, status: string): SfpOpticalReading {
+function buildUnsupportedReading(
+  iface: string,
+  status: string,
+  reason = 'UNSUPPORTED_ON_HARDWARE'
+): SfpOpticalReading {
   return {
     interface_name: iface,
     supported: false,
-    reason: 'UNSUPPORTED_ON_HARDWARE',
+    reason,
     module_present: false,
     status,
     semaphore: 'NO_SIGNAL',
@@ -68,24 +78,60 @@ function hasDdmTelemetry(row: Record<string, unknown>): boolean {
   );
 }
 
+function minLaneOrNull(lanes: readonly number[]): number | null {
+  return lanes.length > 0 ? Math.min(...lanes) : null;
+}
+
+function buildLaneFields(
+  rxLanes: readonly number[],
+  txLanes: readonly number[]
+): Pick<SfpOpticalReading, 'lanes_rx_power_dbm' | 'lanes_tx_power_dbm'> {
+  return {
+    ...(rxLanes.length > 1 ? { lanes_rx_power_dbm: rxLanes } : {}),
+    ...(txLanes.length > 1 ? { lanes_tx_power_dbm: txLanes } : {}),
+  };
+}
+
+function buildCopperReason(
+  modulePresent: boolean,
+  rxPower: number | null,
+  txPower: number | null
+): Pick<SfpOpticalReading, 'reason'> {
+  return modulePresent && rxPower === null && txPower === null
+    ? { reason: 'COPPER_DAC_OR_NO_DDM' }
+    : {};
+}
+
 function parseMonitorRow(iface: string, row: Record<string, unknown>): SfpOpticalReading {
   const status = typeof row.status === 'string' ? row.status : 'unknown';
   if (!hasDdmTelemetry(row)) {
     return buildUnsupportedReading(iface, status);
   }
-  const rxPower = parseRouterOsNumber(row['sfp-rx-power']);
+  const modulePresent = parseRouterOsBool(row['sfp-module-present']);
+  const rxLanes = parseMultiLaneNumbers(row['sfp-rx-power']);
+  const txLanes = parseMultiLaneNumbers(row['sfp-tx-power']);
+  const rxPower = minLaneOrNull(rxLanes);
+  const txPower = minLaneOrNull(txLanes);
   return {
     interface_name: iface,
     supported: true,
-    module_present: parseRouterOsBool(row['sfp-module-present']),
+    ...buildCopperReason(modulePresent, rxPower, txPower),
+    module_present: modulePresent,
     status,
     semaphore: classifyOpticalSemaphore(rxPower),
     rx_power_dbm: rxPower,
-    tx_power_dbm: parseRouterOsNumber(row['sfp-tx-power']),
-    bias_current_ma: parseRouterOsNumber(row['sfp-tx-bias-current']),
+    tx_power_dbm: txPower,
+    ...buildLaneFields(rxLanes, txLanes),
+    bias_current_ma: minLaneOrNull(parseMultiLaneNumbers(row['sfp-tx-bias-current'])),
     temperature_c: parseRouterOsNumber(row['sfp-temperature']),
     supply_voltage_v: parseRouterOsNumber(row['sfp-supply-voltage']),
   };
+}
+
+function matchesSfpRow(row: Record<string, unknown>): boolean {
+  const name = typeof row.name === 'string' ? row.name : '';
+  const defName = typeof row['default-name'] === 'string' ? row['default-name'] : '';
+  return name.length > 0 && (isSfpInterfaceName(name) || isSfpInterfaceName(defName));
 }
 
 async function discoverSfpTargets(
@@ -96,12 +142,26 @@ async function discoverSfpTargets(
     return [requestedInterface];
   }
   const ethernets = await client.print<Record<string, unknown>>('interface/ethernet', {
-    proplist: ['name'],
+    proplist: ['name', 'default-name'],
   });
   return ethernets
-    .map((row) => (typeof row.name === 'string' ? row.name : ''))
-    .filter((name) => name.length > 0 && isSfpInterfaceName(name))
+    .filter(matchesSfpRow)
+    .map((row) => String(row.name))
     .slice(0, MAX_SFP_PORTS);
+}
+
+const MONITOR_ERROR_BY_STATUS: Readonly<Record<number, string>> = {
+  400: 'UNSUPPORTED_ON_HARDWARE',
+  401: 'INSUFFICIENT_PERMISSIONS',
+  403: 'INSUFFICIENT_PERMISSIONS',
+  404: 'UNSUPPORTED_ON_HARDWARE',
+};
+
+function classifyMonitorErrorReason(err: unknown): string {
+  if (err instanceof MikrotikRestError && err.status !== undefined) {
+    return MONITOR_ERROR_BY_STATUS[err.status] ?? 'MONITOR_TIMEOUT_OR_ERROR';
+  }
+  return 'MONITOR_TIMEOUT_OR_ERROR';
 }
 
 async function monitorSingleSfp(
@@ -115,8 +175,8 @@ async function monitorSingleSfp(
     );
     const first = Array.isArray(result) ? result[0] : undefined;
     return first ? parseMonitorRow(iface, first) : buildUnsupportedReading(iface, 'no-data');
-  } catch {
-    return buildUnsupportedReading(iface, 'error');
+  } catch (err) {
+    return buildUnsupportedReading(iface, 'error', classifyMonitorErrorReason(err));
   }
 }
 

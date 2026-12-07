@@ -7,6 +7,7 @@ import {
   type GetPromptResult,
   type Prompt,
 } from '@modelcontextprotocol/sdk/types.js';
+import { ROUTER_ID_REGEX } from '../config/env.js';
 
 interface SopPromptSpec {
   readonly prompt: Prompt;
@@ -29,6 +30,15 @@ export function sanitizePromptArg(raw: unknown): string {
   return cleaned.trim().slice(0, MAX_PROMPT_ARG_LEN);
 }
 
+function assertValidPromptRouterId(routerId: string | undefined): void {
+  if (routerId && !ROUTER_ID_REGEX.test(routerId)) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      "Invalid prompt argument 'router_id': must match ^[a-z0-9][a-z0-9_-]{0,63}$."
+    );
+  }
+}
+
 function sanitizeArgsMap(
   rawArgs: Record<string, string> | undefined,
   requiredKeys: readonly string[]
@@ -42,6 +52,7 @@ function sanitizeArgsMap(
       throw new McpError(ErrorCode.InvalidParams, `Missing required prompt argument '${reqKey}'.`);
     }
   }
+  assertValidPromptRouterId(sanitized.router_id);
   return sanitized;
 }
 
@@ -79,7 +90,7 @@ const SOP_PROMPTS: readonly SopPromptSpec[] = [
       arguments: [{ name: 'router_id', description: 'Target router_id slug', required: true }],
     },
     render: (a) =>
-      `Audit security posture for "${a.router_id}": 1) Call mikrotik_run_cis_audit(profile="all"); 2) Call mikrotik_diff_config(compare_with_golden=true) or snapshot; 3) Prioritize FAIL/FAIL_CLOSED directives with remediation steps.`,
+      `Audit security posture for "${a.router_id}": 1) Call mikrotik_run_cis_audit(profile="all"); 2) Call mikrotik_diff_config(compare_with_golden=true, source="export_file") for .rsc golden baselines or source="rest_snapshot" for read-only REST baselines; 3) Prioritize FAIL/FAIL_CLOSED directives with remediation steps.`,
   },
   {
     prompt: {

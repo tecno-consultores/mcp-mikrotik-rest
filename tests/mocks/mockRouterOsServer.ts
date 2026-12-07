@@ -155,6 +155,7 @@ export class MockRouterOsServer {
   exportTruncate4k = false;
   pingDropSizeThreshold: number | null = null;
   readonly forcedStatusByPath = new Map<string, number>();
+  readonly customPostHandlers = new Map<string, (body: Record<string, unknown>) => unknown>();
 
   private server: https.Server | null = null;
   private certDir = '';
@@ -345,6 +346,12 @@ export class MockRouterOsServer {
   }
 
   private handlePost(restPath: string, body: MockRow, res: ServerResponse): void {
+    const customHandler = this.customPostHandlers.get(restPath);
+    if (customHandler) {
+      this.sendJson(res, 200, customHandler(body));
+      return;
+    }
+
     if (restPath.endsWith('/print')) {
       const menu = restPath.slice(0, -'/print'.length);
       if (Object.hasOwn(this.state.singletons, menu)) {
@@ -361,6 +368,12 @@ export class MockRouterOsServer {
         .filter((r) => evaluateRpnQuery(r, query))
         .map((r) => projectProplist(r, body['.proplist']));
       this.sendJson(res, 200, filtered);
+      return;
+    }
+
+    if (restPath === 'interface/ethernet/poe/monitor') {
+      const poeRows = this.state.tables['interface/ethernet/poe'] ?? [];
+      this.sendJson(res, 200, poeRows);
       return;
     }
 

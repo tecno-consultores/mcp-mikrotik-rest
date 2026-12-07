@@ -2,7 +2,13 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import { parseRouterOsBool, parseRouterOsNumber } from '../../mikrotik/normalizers.js';
-import { hasNonEmptyRestriction, isNonDynamicActive, makeFinding, readStr } from './helpers.js';
+import {
+  hasNonEmptyRestriction,
+  isEnabledOrAuto,
+  isNonDynamicActive,
+  makeFinding,
+  readStr,
+} from './helpers.js';
 import type {
   CisAuditContext,
   CisDirectiveFinding,
@@ -87,9 +93,19 @@ async function evalCis104(
   return makeFinding(meta, 'PASS', 'All cleartext management services are disabled.');
 }
 
+const STRONG_TLS_VERSIONS = new Set(['only-1.2', 'only-1.3', 'only-1.2-or-later']);
+
+function hasWeakTlsVersion(svc: Record<string, unknown>): boolean {
+  if (!Object.hasOwn(svc, 'tls-version')) {
+    return false;
+  }
+  const tlsVer = readStr(svc, 'tls-version').toLowerCase();
+  return tlsVer === '' || !STRONG_TLS_VERSIONS.has(tlsVer);
+}
+
 function isTlsServiceMisconfigured(svc: Record<string, unknown>): boolean {
   const cert = readStr(svc, 'certificate');
-  return cert === '' || cert === 'none';
+  return cert === '' || cert === 'none' || hasWeakTlsVersion(svc);
 }
 
 async function evalCis105(
@@ -105,14 +121,14 @@ async function evalCis105(
     return makeFinding(
       meta,
       'FAIL',
-      'Encrypted management service missing valid TLS certificate.',
+      'Encrypted management service missing valid TLS certificate or allows weak TLS version.',
       bad
     );
   }
   return makeFinding(
     meta,
     'PASS',
-    'Active TLS management services have certificates configured.',
+    'Active TLS management services enforce certificates and modern TLS.',
     activeTls
   );
 }
@@ -231,11 +247,11 @@ async function evalCis112(
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
   const cloud = await ctx.client.get<Record<string, unknown>>('ip/cloud');
-  const ddns = parseRouterOsBool(cloud['ddns-enabled']);
+  const ddns = isEnabledOrAuto(cloud['ddns-enabled']);
   return makeFinding(
     meta,
     ddns ? 'FAIL' : 'PASS',
-    ddns ? 'IP Cloud DDNS is enabled.' : 'IP Cloud DDNS disabled.',
+    ddns ? 'IP Cloud DDNS is enabled or auto.' : 'IP Cloud DDNS disabled.',
     [cloud]
   );
 }
@@ -294,34 +310,64 @@ async function evalCis115(
   ctx: CisAuditContext,
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
-  const actions = await ctx.client.print<Record<string, unknown>>('system/logging/action');
+  const [actions, rules] = await Promise.all([
+    ctx.client.print<Record<string, unknown>>('system/logging/action'),
+    ctx.client.print<Record<string, unknown>>('system/logging'),
+  ]);
   const remotes = actions.filter(hasConfiguredRemoteSyslog);
-  const ok = remotes.length > 0;
+  const remoteNames = new Set(remotes.map((a) => readStr(a, 'name')).filter(Boolean));
+  const activeRules = rules.filter(
+    (r) => !parseRouterOsBool(r.disabled) && remoteNames.has(readStr(r, 'action'))
+  );
+  if (remotes.length === 0) {
+    return makeFinding(meta, 'FAIL', 'No remote syslog target configured.');
+  }
+  if (activeRules.length === 0) {
+    return makeFinding(
+      meta,
+      'FAIL',
+      'Remote syslog action exists but no active /system/logging rule sends logs to it.',
+      remotes
+    );
+  }
   return makeFinding(
     meta,
-    ok ? 'PASS' : 'FAIL',
-    ok ? 'Remote syslog target configured.' : 'No remote syslog target configured.',
-    remotes
+    'PASS',
+    'Remote syslog target configured and bound to logging rule(s).',
+    [...remotes, ...activeRules]
   );
 }
 
-function isUnscopedDropTarget(rule: Record<string, unknown>): boolean {
+function hasNoAddressOrPortScope(rule: Record<string, unknown>): boolean {
   return (
     readStr(rule, 'src-address') === '' &&
     readStr(rule, 'src-address-list') === '' &&
-    readStr(rule, 'protocol') === '' &&
-    readStr(rule, 'connection-state') === '' &&
-    readStr(rule, 'dst-port') === ''
+    readStr(rule, 'dst-address') === '' &&
+    readStr(rule, 'dst-address-list') === ''
   );
 }
 
-function isInputCatchAllDrop(rule: Record<string, unknown>): boolean {
+function hasNoProtoOrInterfaceScope(rule: Record<string, unknown>): boolean {
+  return (
+    readStr(rule, 'protocol') === '' &&
+    readStr(rule, 'connection-state') === '' &&
+    readStr(rule, 'dst-port') === '' &&
+    readStr(rule, 'in-interface') === ''
+  );
+}
+
+function isUnscopedInputRule(rule: Record<string, unknown>, action: string): boolean {
   return (
     isNonDynamicActive(rule) &&
     readStr(rule, 'chain') === 'input' &&
-    readStr(rule, 'action') === 'drop' &&
-    isUnscopedDropTarget(rule)
+    readStr(rule, 'action') === action &&
+    hasNoAddressOrPortScope(rule) &&
+    hasNoProtoOrInterfaceScope(rule)
   );
+}
+
+function isDropShadowedByAccept(dropIdx: number, acceptAllIdx: number): boolean {
+  return acceptAllIdx !== -1 && (dropIdx === -1 || acceptAllIdx < dropIdx);
 }
 
 async function evalCis116(
@@ -329,16 +375,22 @@ async function evalCis116(
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
   const rules = await ctx.client.print<Record<string, unknown>>('ip/firewall/filter');
-  const dropRule = rules.find(isInputCatchAllDrop);
-  if (dropRule) {
+  const dropIdx = rules.findIndex((r) => isUnscopedInputRule(r, 'drop'));
+  const acceptAllIdx = rules.findIndex(
+    (r) => isUnscopedInputRule(r, 'accept') && readStr(r, 'in-interface-list') === ''
+  );
+  const shadowed = isDropShadowedByAccept(dropIdx, acceptAllIdx);
+  if (dropIdx !== -1 && !shadowed) {
     return makeFinding(meta, 'PASS', 'Explicit non-dynamic default input drop rule present.', [
-      dropRule,
+      rules[dropIdx]!,
     ]);
   }
   return makeFinding(
     meta,
     'FAIL',
-    'Missing explicit non-dynamic default drop rule in input chain.'
+    shadowed
+      ? 'Input default drop rule is shadowed by an earlier unscoped accept rule.'
+      : 'Missing explicit non-dynamic default drop rule in input chain.'
   );
 }
 

@@ -195,6 +195,26 @@ export class MutationPlanner {
     };
   }
 
+  private buildReconnectPreview(
+    params: ReconnectPppoeParams,
+    sessions: readonly Record<string, unknown>[]
+  ): Record<string, unknown> {
+    const multiFields =
+      sessions.length > 1
+        ? { additional_sessions_present: true, matching_sessions: redactSecrets(sessions) }
+        : {};
+    return {
+      status: 'PREVIEW_ONLY',
+      router_id: params.router_id,
+      pppoe_username: params.pppoe_username,
+      reason: params.reason,
+      disconnected: false,
+      matching_sessions_count: sessions.length,
+      active_session: redactSecrets(sessions[0]!),
+      ...multiFields,
+    };
+  }
+
   async reconnectPppoeSession(params: ReconnectPppoeParams): Promise<Record<string, unknown>> {
     this.assertWriteAuthorized(params.router_id);
     const client = this.clients.getClient(params.router_id);
@@ -211,14 +231,7 @@ export class MutationPlanner {
       };
     }
     if (params.confirm !== true) {
-      return {
-        status: 'PREVIEW_ONLY',
-        router_id: params.router_id,
-        pppoe_username: params.pppoe_username,
-        reason: params.reason,
-        disconnected: false,
-        active_session: redactSecrets(session),
-      };
+      return this.buildReconnectPreview(params, sessions);
     }
     await client.delete(`ppp/active/${session['.id']}`);
     return {
@@ -228,6 +241,8 @@ export class MutationPlanner {
       session_id: session['.id'],
       reason: params.reason,
       disconnected: true,
+      matching_sessions_count: sessions.length,
+      ...(sessions.length > 1 ? { additional_sessions_present: true } : {}),
     };
   }
 }

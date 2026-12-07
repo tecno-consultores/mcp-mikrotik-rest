@@ -15,15 +15,16 @@ export const CIS_METADATA_ALLOWLIST: ReadonlySet<string> = new Set([
   'minimum_password_length',
   'password_authentication',
   'allow_empty_password',
+  'always_allow_password_login',
 ]);
 
 const ROS_7_24: ParsedRouterOsVersion = {
   major: 7,
   minor: 24,
   patch: 0,
-  prereleaseKind: 'stable',
+  prereleaseKind: 'alpha',
   prereleaseNum: 0,
-  raw: '7.24.0',
+  raw: '7.24alpha0',
 };
 
 export function isChrHardware(resource: Record<string, unknown>): boolean {
@@ -79,7 +80,18 @@ export function makeFailClosedFinding(meta: CisDirectiveMeta, err: unknown): Cis
 }
 
 export function isNonDynamicActive(row: Record<string, unknown>): boolean {
-  return !parseRouterOsBool(row.dynamic) && !parseRouterOsBool(row.disabled);
+  return (
+    !parseRouterOsBool(row.dynamic) &&
+    !parseRouterOsBool(row.disabled) &&
+    !parseRouterOsBool(row.invalid)
+  );
+}
+
+export function isEnabledOrAuto(value: unknown): boolean {
+  if (parseRouterOsBool(value)) {
+    return true;
+  }
+  return typeof value === 'string' && value.trim().toLowerCase() === 'auto';
 }
 
 export function scrubSnmpCommunityEvidence(
@@ -88,12 +100,22 @@ export function scrubSnmpCommunityEvidence(
   return rows.map((row) => redactSecrets({ ...row, name: REDACTED_VALUE }));
 }
 
+function isWildcardCidrToken(token: string): boolean {
+  return token === '0.0.0.0/0' || token === '::/0' || token.endsWith('/0');
+}
+
 export function hasNonEmptyRestriction(value: unknown): boolean {
   if (typeof value !== 'string') {
     return false;
   }
-  const trimmed = value.trim();
-  return trimmed.length > 0 && trimmed !== '0.0.0.0/0' && trimmed !== '::/0';
+  const tokens = value
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  if (tokens.length === 0) {
+    return false;
+  }
+  return !tokens.some(isWildcardCidrToken);
 }
 
 export function readStr(row: Record<string, unknown>, key: string): string {

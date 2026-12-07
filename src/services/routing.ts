@@ -3,7 +3,11 @@
 
 import type { MikrotikRestClient } from '../mikrotik/client.js';
 import { parseRouterOsBool } from '../mikrotik/normalizers.js';
-import { BGP_COMMUNITY_ALLOWLIST, redactSecrets } from '../security/redactor.js';
+import {
+  BGP_COMMUNITY_ALLOWLIST,
+  redactErrorMessage,
+  redactSecrets,
+} from '../security/redactor.js';
 
 export type RoutingProtocolScope = 'bgp' | 'ospf' | 'all';
 
@@ -36,14 +40,14 @@ export async function inspectRoutingBgpOspf(
   client: MikrotikRestClient,
   protocol: RoutingProtocolScope = 'all'
 ): Promise<Record<string, unknown>> {
-  const result: Record<string, unknown> = { router_id: client.router.router_id, protocol };
-  if (protocol !== 'ospf') {
-    result.bgp = await inspectBgp(client);
+  if (protocol === 'bgp') {
+    return { router_id: client.router.router_id, protocol, bgp: await inspectBgp(client) };
   }
-  if (protocol !== 'bgp') {
-    result.ospf = await inspectOspf(client);
+  if (protocol === 'ospf') {
+    return { router_id: client.router.router_id, protocol, ospf: await inspectOspf(client) };
   }
-  return result;
+  const [bgp, ospf] = await Promise.all([inspectBgp(client), inspectOspf(client)]);
+  return { router_id: client.router.router_id, protocol, bgp, ospf };
 }
 
 export interface BgpLookingGlassParams {
@@ -52,22 +56,61 @@ export interface BgpLookingGlassParams {
   readonly peer_session?: string;
 }
 
+function readStringField(row: Record<string, unknown>, key: string): string {
+  return typeof row[key] === 'string' ? row[key] : '';
+}
+
 function matchesPrefix(row: Record<string, unknown>, prefix: string | undefined): boolean {
   if (!prefix) {
     return true;
   }
-  const dst = typeof row['dst-address'] === 'string' ? row['dst-address'] : '';
-  const pfx = typeof row.prefix === 'string' ? row.prefix : '';
-  return dst.includes(prefix) || pfx.includes(prefix);
+  const candidates = [
+    readStringField(row, 'dst-address'),
+    readStringField(row, 'prefix'),
+    readStringField(row, 'dst'),
+  ];
+  return candidates.some((val) => val.includes(prefix));
 }
 
 function matchesPeer(row: Record<string, unknown>, peer: string | undefined): boolean {
   if (!peer) {
     return true;
   }
-  const rowPeer = typeof row.peer === 'string' ? row.peer : '';
-  const gw = typeof row.gateway === 'string' ? row.gateway : '';
-  return rowPeer === peer || gw.includes(peer);
+  const rowPeer = readStringField(row, 'peer');
+  const gw = readStringField(row, 'gateway');
+  const bgpPeer = readStringField(row, 'belongs-to');
+  return rowPeer === peer || gw.includes(peer) || bgpPeer.includes(peer);
+}
+
+async function fetchBgpRoutes(
+  client: MikrotikRestClient,
+  prefix: string | undefined
+): Promise<Record<string, unknown>[]> {
+  const exactPrefixQuery = prefix?.includes('/') ? [`=dst-address=${prefix}`] : [];
+  const query = ['=bgp=true', ...exactPrefixQuery];
+  try {
+    const unified = await client.print<Record<string, unknown>>('routing/route', { query });
+    if (unified.length > 0) {
+      return unified;
+    }
+  } catch {
+    // Fallback to /ip/route on routers or mocks without /routing/route table populated
+  }
+  return client.print<Record<string, unknown>>('ip/route', { query });
+}
+
+async function fetchBgpAdvertisements(
+  client: MikrotikRestClient,
+  params: BgpLookingGlassParams
+): Promise<Record<string, unknown>[]> {
+  const query: string[] = [];
+  if (params.peer_session) {
+    query.push(`=peer=${params.peer_session}`);
+  }
+  return client.print<Record<string, unknown>>(
+    'routing/bgp/advertisements',
+    query.length > 0 ? { query } : {}
+  );
 }
 
 export async function queryBgpLookingGlass(
@@ -77,8 +120,8 @@ export async function queryBgpLookingGlass(
   const queryType = params.query_type ?? 'route';
   const rows =
     queryType === 'advertised'
-      ? await client.print<Record<string, unknown>>('routing/bgp/advertisements')
-      : await client.print<Record<string, unknown>>('ip/route', { query: ['=bgp=true'] });
+      ? await fetchBgpAdvertisements(client, params)
+      : await fetchBgpRoutes(client, params.prefix);
   const filtered = rows
     .filter((r) => matchesPrefix(r, params.prefix) && matchesPeer(r, params.peer_session))
     .slice(0, 100);
@@ -91,25 +134,36 @@ export async function queryBgpLookingGlass(
   };
 }
 
+interface DegradedProbeError {
+  readonly menu: string;
+  readonly error: string;
+}
+
 async function safePrintOptional(
   client: MikrotikRestClient,
   menu: string,
+  degraded: DegradedProbeError[],
   query?: readonly string[]
 ): Promise<Record<string, unknown>[]> {
   try {
     return await client.print<Record<string, unknown>>(menu, query ? { query } : {});
-  } catch {
+  } catch (err) {
+    degraded.push({ menu, error: redactErrorMessage(err) });
     return [];
   }
 }
 
 async function inspectPassiveDns(
   client: MikrotikRestClient,
+  degraded: DegradedProbeError[],
   domain?: string
 ): Promise<Record<string, unknown>> {
-  const dnsConfig = await client.get<Record<string, unknown>>('ip/dns').catch(() => ({}));
+  const dnsConfig = await client.get<Record<string, unknown>>('ip/dns').catch((err: unknown) => {
+    degraded.push({ menu: 'ip/dns', error: redactErrorMessage(err) });
+    return {};
+  });
   const query = domain ? [`=name=${domain}`] : undefined;
-  const cacheEntries = await safePrintOptional(client, 'ip/dns/cache', query);
+  const cacheEntries = await safePrintOptional(client, 'ip/dns/cache', degraded, query);
   return {
     config: redactSecrets(dnsConfig),
     queried_domain: domain ?? null,
@@ -124,22 +178,24 @@ export async function inspectRoutingDeep(
   options: { readonly dns_test_domain?: string; readonly limit?: number } = {}
 ): Promise<Record<string, unknown>> {
   const limit = Math.min(Math.max(1, options.limit ?? 50), 100);
+  const degraded: DegradedProbeError[] = [];
   const [bfd, bgpConn, filters, v4Inactive, v6Inactive, ldp, vpls, radius, dns] = await Promise.all(
     [
-      safePrintOptional(client, 'routing/bfd/session'),
-      safePrintOptional(client, 'routing/bgp/connection'),
-      safePrintOptional(client, 'routing/filter/rule'),
-      safePrintOptional(client, 'ip/route', ['=active=false']),
-      safePrintOptional(client, 'ipv6/route', ['=active=false']),
-      safePrintOptional(client, 'mpls/ldp/neighbor'),
-      safePrintOptional(client, 'interface/vpls'),
-      safePrintOptional(client, 'radius'),
-      inspectPassiveDns(client, options.dns_test_domain),
+      safePrintOptional(client, 'routing/bfd/session', degraded),
+      safePrintOptional(client, 'routing/bgp/connection', degraded),
+      safePrintOptional(client, 'routing/filter/rule', degraded),
+      safePrintOptional(client, 'ip/route', degraded, ['=active=false']),
+      safePrintOptional(client, 'ipv6/route', degraded, ['=active=false']),
+      safePrintOptional(client, 'mpls/ldp/neighbor', degraded),
+      safePrintOptional(client, 'interface/vpls', degraded),
+      safePrintOptional(client, 'radius', degraded),
+      inspectPassiveDns(client, degraded, options.dns_test_domain),
     ]
   );
   return {
     router_id: client.router.router_id,
     limit,
+    degraded_probes: degraded,
     bfd_sessions: redactSecrets(bfd.slice(0, limit)),
     bgp_connections: redactSecrets(bgpConn.slice(0, limit)),
     routing_filters: redactSecrets(filters.slice(0, limit)),

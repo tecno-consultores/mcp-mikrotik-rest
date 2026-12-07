@@ -5,7 +5,7 @@ import * as net from 'node:net';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { MikrotikRestClient } from '../../mikrotik/client.js';
 import { parseRouterOsNumber } from '../../mikrotik/normalizers.js';
-import { redactSecrets } from '../../security/redactor.js';
+import { redactErrorMessage, redactSecrets } from '../../security/redactor.js';
 
 export interface LiveDiagnosticParams {
   readonly tool: 'ping' | 'traceroute';
@@ -61,8 +61,19 @@ export function parseMsValue(raw: unknown): number | null {
   return plain !== null ? plain : parseCompoundRttMs(trimmed);
 }
 
+function hasPingErrorStatus(row: Record<string, unknown>): boolean {
+  return typeof row.status === 'string' && row.status.trim().length > 0;
+}
+
+function extractValidPingRtt(row: Record<string, unknown>): number | null {
+  if (hasPingErrorStatus(row)) {
+    return null;
+  }
+  return parseMsValue(row.time);
+}
+
 function summarizePingRows(rows: readonly Record<string, unknown>[]): PingSummary {
-  const rtts = rows.map((r) => parseMsValue(r.time)).filter((v): v is number => v !== null);
+  const rtts = rows.map(extractValidPingRtt).filter((v): v is number => v !== null);
   const sent = rows.length;
   const received = rtts.length;
   const lossPct = sent > 0 ? Number((((sent - received) / sent) * 100).toFixed(1)) : 100;
@@ -193,6 +204,16 @@ async function runPingProbe(
   };
 }
 
+function countDistinctTracerouteHops(hops: readonly Record<string, unknown>[]): number {
+  const hopNumbers = new Set<string>();
+  for (const row of hops) {
+    if (typeof row.hop === 'string' && row.hop.trim().length > 0) {
+      hopNumbers.add(row.hop.trim());
+    }
+  }
+  return hopNumbers.size > 0 ? hopNumbers.size : hops.length;
+}
+
 async function runTracerouteProbe(
   client: MikrotikRestClient,
   params: LiveDiagnosticParams
@@ -208,7 +229,7 @@ async function runTracerouteProbe(
     tool: 'traceroute',
     target: params.target,
     ...optionalIpVersionProp(params.ip_version),
-    hop_count: hops.length,
+    hop_count: countDistinctTracerouteHops(hops),
     hops: redactSecrets(hops),
   };
 }
@@ -225,35 +246,44 @@ export async function runLiveDiagnostic(
 }
 
 function extractInterfaceFromGateway(gw: string): string | undefined {
-  const pctIdx = gw.indexOf('%');
-  return pctIdx > -1 && pctIdx + 1 < gw.length ? gw.slice(pctIdx + 1) : undefined;
-}
-
-function pickInterfaceFromRoutes(routes: readonly Record<string, unknown>[]): string | undefined {
-  const defaultRoute = routes.find((r) => r['dst-address'] === '0.0.0.0/0') ?? routes[0];
-  if (!defaultRoute) {
+  const trimmed = gw.trim();
+  if (trimmed.length === 0) {
     return undefined;
   }
-  const immGw =
-    typeof defaultRoute['immediate-gw'] === 'string' ? defaultRoute['immediate-gw'] : '';
-  return extractInterfaceFromGateway(immGw);
+  const pctIdx = trimmed.indexOf('%');
+  if (pctIdx > -1) {
+    const tail = trimmed.slice(pctIdx + 1).trim();
+    return tail.length > 0 ? tail : undefined;
+  }
+  return net.isIP(trimmed) === 0 ? trimmed : undefined;
 }
 
-async function resolveDynamicEgressInterface(
-  client: MikrotikRestClient,
-  explicitInterface?: string
+function readRouteGatewayIface(route: Record<string, unknown>): string | undefined {
+  const immGw = typeof route['immediate-gw'] === 'string' ? route['immediate-gw'] : '';
+  const fromImm = extractInterfaceFromGateway(immGw);
+  if (fromImm) {
+    return fromImm;
+  }
+  const gw = typeof route.gateway === 'string' ? route.gateway : '';
+  return extractInterfaceFromGateway(gw);
+}
+
+function pickInterfaceFromRoutes(
+  routes: readonly Record<string, unknown>[],
+  targetIp: string,
+  isIpv6: boolean
+): string | undefined {
+  const defaultDst = isIpv6 ? '::/0' : '0.0.0.0/0';
+  const exactRoute = routes.find(
+    (r) => typeof r['dst-address'] === 'string' && r['dst-address'].startsWith(`${targetIp}/`)
+  );
+  const chosen = exactRoute ?? routes.find((r) => r['dst-address'] === defaultDst) ?? routes[0];
+  return chosen ? readRouteGatewayIface(chosen) : undefined;
+}
+
+async function resolveFirstRunningInterface(
+  client: MikrotikRestClient
 ): Promise<string | undefined> {
-  if (explicitInterface) {
-    return explicitInterface;
-  }
-  const routes = await client.print<Record<string, unknown>>('ip/route', {
-    query: ['=active=true'],
-    proplist: ['dst-address', 'immediate-gw', 'gateway'],
-  });
-  const fromRoute = pickInterfaceFromRoutes(routes);
-  if (fromRoute) {
-    return fromRoute;
-  }
   const ifaces = await client.print<Record<string, unknown>>('interface', {
     query: ['=running=true'],
     proplist: ['name'],
@@ -261,11 +291,30 @@ async function resolveDynamicEgressInterface(
   return typeof ifaces[0]?.name === 'string' ? ifaces[0].name : undefined;
 }
 
+async function resolveDynamicEgressInterface(
+  client: MikrotikRestClient,
+  targetIp: string,
+  explicitInterface?: string
+): Promise<string | undefined> {
+  if (explicitInterface) {
+    return explicitInterface;
+  }
+  const isIpv6 = detectLiteralIpFamily(targetIp) === 6;
+  const routeMenu = isIpv6 ? 'ipv6/route' : 'ip/route';
+  const routes = await client
+    .print<Record<string, unknown>>(routeMenu, {
+      query: ['=active=true'],
+      proplist: ['dst-address', 'immediate-gw', 'gateway'],
+    })
+    .catch(() => []);
+  return pickInterfaceFromRoutes(routes, targetIp, isIpv6) ?? resolveFirstRunningInterface(client);
+}
+
 async function runMultiMtuPings(
   client: MikrotikRestClient,
   targetIp: string
 ): Promise<Record<string, PingSummary>> {
-  const sizes = [64, 512, 1472] as const;
+  const sizes = [64, 512, 1500] as const;
   const results = await Promise.all(
     sizes.map((size) =>
       client.postCommand<Record<string, unknown>[]>(
@@ -275,10 +324,12 @@ async function runMultiMtuPings(
       )
     )
   );
+  const fullMtu = summarizePingRows(Array.isArray(results[2]) ? results[2] : []);
   return {
     mtu_64: summarizePingRows(Array.isArray(results[0]) ? results[0] : []),
     mtu_512: summarizePingRows(Array.isArray(results[1]) ? results[1] : []),
-    mtu_1472_df: summarizePingRows(Array.isArray(results[2]) ? results[2] : []),
+    mtu_1500_df: fullMtu,
+    mtu_1472_df: fullMtu,
   };
 }
 
@@ -289,22 +340,54 @@ async function runBoundedTorch(
 ): Promise<{
   readonly interface: string | null;
   readonly entries: readonly Record<string, unknown>[];
+  readonly unavailable_reason?: string;
 }> {
   if (!iface) {
     return { interface: null, entries: [] };
   }
-  const raw = await client.postCommand<Record<string, unknown>[]>(
-    'tool/torch',
-    { interface: iface, 'dst-address': targetIp, duration: '2s' },
-    'diagnostic'
-  );
-  return { interface: iface, entries: redactSecrets(Array.isArray(raw) ? raw.slice(0, 50) : []) };
+  const dstKey = detectLiteralIpFamily(targetIp) === 6 ? 'dst-address6' : 'dst-address';
+  try {
+    const raw = await client.postCommand<Record<string, unknown>[]>(
+      'tool/torch',
+      { interface: iface, [dstKey]: targetIp, duration: '2s' },
+      'diagnostic'
+    );
+    return { interface: iface, entries: redactSecrets(Array.isArray(raw) ? raw.slice(0, 50) : []) };
+  } catch (err) {
+    return { interface: iface, entries: [], unavailable_reason: redactErrorMessage(err) };
+  }
 }
 
 function isMtuBlackholeDetected(mtuPings: Record<string, PingSummary>): boolean {
   const small = mtuPings.mtu_64;
-  const fullDf = mtuPings.mtu_1472_df;
+  const fullDf = mtuPings.mtu_1500_df ?? mtuPings.mtu_1472_df;
   return Boolean(small && fullDf && small.received > 0 && fullDf.packet_loss_pct === 100);
+}
+
+function matchesCorrelatedLog(row: Record<string, unknown>, needles: readonly string[]): boolean {
+  const text = `${typeof row.topics === 'string' ? row.topics : ''} ${
+    typeof row.message === 'string' ? row.message : ''
+  }`.toLowerCase();
+  return needles.some((needle) => text.includes(needle));
+}
+
+function filterCorrelatedLogs(
+  logsRaw: readonly Record<string, unknown>[],
+  targetIp: string,
+  resolvedInterface: string | undefined
+): {
+  readonly entries: readonly Record<string, unknown>[];
+  readonly mode: 'matched' | 'recent_fallback';
+} {
+  const needles = [targetIp.toLowerCase()];
+  if (resolvedInterface) {
+    needles.push(resolvedInterface.toLowerCase());
+  }
+  const matched = logsRaw.filter((row) => matchesCorrelatedLog(row, needles));
+  if (matched.length > 0) {
+    return { entries: redactSecrets(matched.slice(-20)), mode: 'matched' };
+  }
+  return { entries: redactSecrets(logsRaw.slice(-20)), mode: 'recent_fallback' };
 }
 
 export async function run360Diagnostics(
@@ -312,13 +395,17 @@ export async function run360Diagnostics(
   targetIp: string,
   explicitInterface?: string
 ): Promise<Record<string, unknown>> {
-  const resolvedInterface = await resolveDynamicEgressInterface(client, explicitInterface);
+  const resolvedInterface = await resolveDynamicEgressInterface(
+    client,
+    targetIp,
+    explicitInterface
+  );
   const [mtuPings, logsRaw, torch] = await Promise.all([
     runMultiMtuPings(client, targetIp),
     client.print<Record<string, unknown>>('log', { timeoutTier: 'diagnostic' }),
     runBoundedTorch(client, targetIp, resolvedInterface),
   ]);
-  const recentLogs = redactSecrets(logsRaw.slice(-20));
+  const correlated = filterCorrelatedLogs(logsRaw, targetIp, resolvedInterface);
   return {
     router_id: client.router.router_id,
     target_ip: targetIp,
@@ -326,6 +413,7 @@ export async function run360Diagnostics(
     mtu_blackhole_detected: isMtuBlackholeDetected(mtuPings),
     mtu_probes: mtuPings,
     torch,
-    correlated_logs: recentLogs,
+    log_correlation_mode: correlated.mode,
+    correlated_logs: correlated.entries,
   };
 }

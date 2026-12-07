@@ -3,8 +3,10 @@
 
 import type { MikrotikRestClient } from '../../mikrotik/client.js';
 import { parseRouterOsNumber } from '../../mikrotik/normalizers.js';
+import { ResponseTooLargeError } from '../../security/ssrfGuard.js';
 
 export interface TrafficAnomalyParams {
+  readonly threshold_packets?: number;
   readonly threshold_pps?: number;
   readonly threshold_conns?: number;
 }
@@ -78,7 +80,7 @@ function aggregateConnections(rows: readonly Record<string, unknown>[]): {
     }
     const pkts = readPacketPair(row);
     addAggregate(bySrc, srcIp, pkts.orig);
-    addAggregate(byDst, dstIp, pkts.repl);
+    addAggregate(byDst, dstIp, pkts.orig + pkts.repl);
   }
   return { bySrc, byDst, ignoredBroadcastEntries };
 }
@@ -110,19 +112,49 @@ function buildConntrackStats(
   fallbackCount: number
 ): {
   readonly total_entries: number;
+  readonly total_ip6_entries?: number;
   readonly max_entries: number;
   readonly utilization_pct: number;
   readonly saturation_alert: boolean;
 } {
   const totalEntries = parseRouterOsNumber(tracking['total-entries']) ?? fallbackCount;
+  const totalIp6 = parseRouterOsNumber(tracking['total-ip6-entries']);
   const maxEntries = parseRouterOsNumber(tracking['max-entries']) ?? 0;
   const utilizationPct =
     maxEntries > 0 ? Number(((totalEntries / maxEntries) * 100).toFixed(2)) : 0;
   return {
     total_entries: totalEntries,
+    ...(totalIp6 !== null ? { total_ip6_entries: totalIp6 } : {}),
     max_entries: maxEntries,
     utilization_pct: utilizationPct,
     saturation_alert: utilizationPct >= 80,
+  };
+}
+
+async function fetchConntrackSample(
+  client: MikrotikRestClient
+): Promise<{ readonly rows: readonly Record<string, unknown>[]; readonly sizeTruncated: boolean }> {
+  try {
+    const rows = await client.print<Record<string, unknown>>('ip/firewall/connection', {
+      proplist: ['src-address', 'dst-address', 'orig-packets', 'repl-packets'],
+      timeoutTier: 'diagnostic',
+    });
+    return { rows, sizeTruncated: false };
+  } catch (err) {
+    if (err instanceof ResponseTooLargeError) {
+      return { rows: [], sizeTruncated: true };
+    }
+    throw err;
+  }
+}
+
+function resolveAnomalyThresholds(params: TrafficAnomalyParams): {
+  readonly packets: number;
+  readonly conns: number;
+} {
+  return {
+    packets: params.threshold_packets ?? params.threshold_pps ?? 1000,
+    conns: params.threshold_conns ?? 500,
   };
 }
 
@@ -130,25 +162,23 @@ export async function detectTrafficAnomalies(
   client: MikrotikRestClient,
   params: TrafficAnomalyParams = {}
 ): Promise<Record<string, unknown>> {
-  const thresholdPps = params.threshold_pps ?? 1000;
-  const thresholdConns = params.threshold_conns ?? 500;
-  const [tracking, rawConns] = await Promise.all([
+  const thresholds = resolveAnomalyThresholds(params);
+  const [tracking, sampleRes] = await Promise.all([
     client.get<Record<string, unknown>>('ip/firewall/connection/tracking'),
-    client.print<Record<string, unknown>>('ip/firewall/connection', {
-      proplist: ['src-address', 'dst-address', 'protocol', 'orig-packets', 'repl-packets'],
-      timeoutTier: 'diagnostic',
-    }),
+    fetchConntrackSample(client),
   ]);
-  const conntrack = buildConntrackStats(tracking, rawConns.length);
-  const sample = rawConns.slice(0, MAX_CONNTRACK_SAMPLE_ROWS);
+  const conntrack = buildConntrackStats(tracking, sampleRes.rows.length);
+  const sample = sampleRes.rows.slice(0, MAX_CONNTRACK_SAMPLE_ROWS);
   const { bySrc, byDst, ignoredBroadcastEntries } = aggregateConnections(sample);
+  const truncatedFlag = sampleRes.sizeTruncated ? { sample_truncated_by_size_limit: true } : {};
   return {
     router_id: client.router.router_id,
     conntrack,
     sample_size: sample.length,
-    sampled: conntrack.total_entries > sample.length,
+    sampled: conntrack.total_entries > sample.length || sampleRes.sizeTruncated,
+    ...truncatedFlag,
     ignored_broadcast_entries: ignoredBroadcastEntries,
-    source_spikes: extractSpikes(bySrc, thresholdConns, thresholdPps),
-    destination_spikes: extractSpikes(byDst, thresholdConns, thresholdPps),
+    source_spikes: extractSpikes(bySrc, thresholds.conns, thresholds.packets),
+    destination_spikes: extractSpikes(byDst, thresholds.conns, thresholds.packets),
   };
 }

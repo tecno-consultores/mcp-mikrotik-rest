@@ -41,24 +41,57 @@ function isAsciiDigit(ch: string): boolean {
   return ch >= '0' && ch <= '9';
 }
 
-function consumeUptimeChar(ch: string, state: { total: number; numBuf: string }): void {
-  if (isAsciiDigit(ch)) {
-    state.numBuf += ch;
-    return;
-  }
-  const mult = UPTIME_UNIT_SECONDS[ch] ?? 0;
+function isAsciiLetter(ch: string): boolean {
+  return ch >= 'a' && ch <= 'z';
+}
+
+function flushUptimeToken(state: { total: number; numBuf: string; unitBuf: string }): void {
+  const mult = UPTIME_UNIT_SECONDS[state.unitBuf] ?? 0;
   if (mult > 0 && state.numBuf.length > 0) {
     state.total += Number.parseInt(state.numBuf, 10) * mult;
   }
   state.numBuf = '';
+  state.unitBuf = '';
+}
+
+function consumeUptimeChar(
+  ch: string,
+  state: { total: number; numBuf: string; unitBuf: string }
+): void {
+  if (isAsciiDigit(ch)) {
+    if (state.unitBuf.length > 0) {
+      flushUptimeToken(state);
+    }
+    state.numBuf += ch;
+    return;
+  }
+  if (isAsciiLetter(ch)) {
+    state.unitBuf += ch;
+    return;
+  }
+  flushUptimeToken(state);
 }
 
 export function parseRouterOsUptimeSeconds(raw: string): number {
-  const state = { total: 0, numBuf: '' };
+  const state = { total: 0, numBuf: '', unitBuf: '' };
   for (const ch of raw.toLowerCase()) {
     consumeUptimeChar(ch, state);
   }
+  flushUptimeToken(state);
   return state.total;
+}
+
+export function parseMultiLaneNumbers(value: unknown): number[] {
+  if (typeof value === 'number') {
+    return Number.isFinite(value) ? [value] : [];
+  }
+  if (typeof value !== 'string') {
+    return [];
+  }
+  return value
+    .split(',')
+    .map(parseNumberString)
+    .filter((num): num is number => num !== null);
 }
 
 export type RouterOsPrereleaseKind = 'alpha' | 'beta' | 'rc' | 'stable';
@@ -81,7 +114,11 @@ const PRERELEASE_RANK: Readonly<Record<RouterOsPrereleaseKind, number>> = {
 };
 
 const SINGLE_PART_RE = /^\d{1,3}$/;
-const PRERELEASE_SUFFIX_RE = /^(alpha|beta|rc)(\d{1,3})$/i;
+const PRERELEASE_KINDS: readonly RouterOsPrereleaseKind[] = ['alpha', 'beta', 'rc'];
+
+function matchPrereleaseKind(lower: string): RouterOsPrereleaseKind | undefined {
+  return PRERELEASE_KINDS.find((k) => lower.startsWith(k));
+}
 
 function isValidNumericVersion(numeric: string): boolean {
   const parts = numeric.split('.');
@@ -104,7 +141,9 @@ function splitCorePrerelease(core: string): { numeric: string; suffix: string } 
   if (idx === -1) {
     return { numeric: core, suffix: '' };
   }
-  return { numeric: core.slice(0, idx), suffix: core.slice(idx) };
+  const rawNum = core.slice(0, idx);
+  const numeric = rawNum.endsWith('-') ? rawNum.slice(0, -1) : rawNum;
+  return { numeric, suffix: core.slice(idx) };
 }
 
 function parsePrereleasePart(suffix: string): {
@@ -114,12 +153,16 @@ function parsePrereleasePart(suffix: string): {
   if (suffix === '') {
     return { kind: 'stable', num: 0 };
   }
-  const match = PRERELEASE_SUFFIX_RE.exec(suffix);
-  if (!match) {
+  const lower = suffix.toLowerCase();
+  const kind = matchPrereleaseKind(lower);
+  if (!kind) {
     return null;
   }
-  const kind = (match[1] ?? 'rc').toLowerCase() as RouterOsPrereleaseKind;
-  return { kind, num: parseIntOrZero(match[2]) };
+  const rest = lower.slice(kind.length);
+  if (rest !== '' && !SINGLE_PART_RE.test(rest)) {
+    return null;
+  }
+  return { kind, num: parseIntOrZero(rest) };
 }
 
 function parseIntOrZero(raw: string | undefined): number {
@@ -239,20 +282,43 @@ function parseDateParts(dateStr: string): DateParts {
   return parsed;
 }
 
+function isSameUtcDate(d: Date, dateParts: DateParts): boolean {
+  return (
+    d.getUTCFullYear() === dateParts.year &&
+    d.getUTCMonth() === dateParts.month &&
+    d.getUTCDate() === dateParts.day
+  );
+}
+
+function isValidClockTime(time: {
+  readonly hour: number;
+  readonly minute: number;
+  readonly second: number;
+}): boolean {
+  return time.hour <= 23 && time.minute <= 59 && time.second <= 59;
+}
+
+function assertValidCalendarDateTime(
+  dateParts: DateParts,
+  time: { readonly hour: number; readonly minute: number; readonly second: number },
+  epochMs: number
+): void {
+  if (!isSameUtcDate(new Date(epochMs), dateParts) || !isValidClockTime(time)) {
+    throw new Error('RouterOS clock date/time contains out-of-range calendar fields.');
+  }
+}
+
 export function parseRouterOsClock(dateStr: string, timeStr: string): RouterOsClockDateTime {
   const dateParts = parseDateParts(dateStr);
   const timeMatch = TIME_RE.exec(timeStr.trim());
   if (!timeMatch) {
     throw new Error(`Unsupported RouterOS clock time format: '${timeStr}'`);
   }
-  const epochMs = Date.UTC(
-    dateParts.year,
-    dateParts.month,
-    dateParts.day,
-    parseIntOrZero(timeMatch[1]),
-    parseIntOrZero(timeMatch[2]),
-    parseIntOrZero(timeMatch[3])
-  );
+  const hour = parseIntOrZero(timeMatch[1]);
+  const minute = parseIntOrZero(timeMatch[2]);
+  const second = parseIntOrZero(timeMatch[3]);
+  const epochMs = Date.UTC(dateParts.year, dateParts.month, dateParts.day, hour, minute, second);
+  assertValidCalendarDateTime(dateParts, { hour, minute, second }, epochMs);
   return { epochMs, format: dateParts.format };
 }
 

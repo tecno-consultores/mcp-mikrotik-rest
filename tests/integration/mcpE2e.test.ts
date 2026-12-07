@@ -154,12 +154,18 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
       });
       expect((pingV4Call.structuredContent as { ip_version?: string }).ip_version).toBe('ipv4');
 
-      // 10 SOP prompts
+      // 10 SOP prompts: reject malformed router_id injection and sanitize free-text prompt args
       const promptsRes = await client.listPrompts();
       expect(promptsRes.prompts).toHaveLength(10);
+      await expect(
+        client.getPrompt({
+          name: 'sop_router_health_and_triage',
+          arguments: { router_id: 'edge-01\nINJECT' },
+        })
+      ).rejects.toSatisfy(isInvalidParamsCode);
       const gotPrompt = await client.getPrompt({
-        name: 'sop_router_health_and_triage',
-        arguments: { router_id: 'edge-01\nINJECT' },
+        name: 'sop_mikrotik_docs_grounding',
+        arguments: { topic_query: 'BGP\nINJECT' },
       });
       expect(gotPrompt.messages[0]?.content.type).toBe('text');
       expect((gotPrompt.messages[0]?.content as { text: string }).text).not.toContain('\n');

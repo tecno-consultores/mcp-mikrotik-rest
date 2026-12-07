@@ -2,7 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import { parseRouterOsBool } from '../../mikrotik/normalizers.js';
-import { isNonDynamicActive, makeFinding, readStr } from './helpers.js';
+import { isEnabledOrAuto, isNonDynamicActive, makeFinding, readStr } from './helpers.js';
 import type {
   CisAuditContext,
   CisDirectiveFinding,
@@ -15,8 +15,10 @@ async function evalCis301(
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
   const smb = await ctx.client.get<Record<string, unknown>>('ip/smb');
-  const on = parseRouterOsBool(smb.enabled);
-  return makeFinding(meta, on ? 'FAIL' : 'PASS', on ? 'SMB is enabled.' : 'SMB disabled.', [smb]);
+  const on = isEnabledOrAuto(smb.enabled);
+  return makeFinding(meta, on ? 'FAIL' : 'PASS', on ? 'SMB is enabled or auto.' : 'SMB disabled.', [
+    smb,
+  ]);
 }
 
 async function evalCis302(
@@ -47,28 +49,138 @@ async function evalCis303(
   );
 }
 
+const STRONG_WIFI_AUTH_TYPES = new Set([
+  'wpa2-psk',
+  'wpa3-psk',
+  'wpa2-eap',
+  'wpa3-eap',
+  'wpa3-eap-192',
+]);
+
+function indexNamedRows(
+  rows: readonly Record<string, unknown>[]
+): Map<string, Record<string, unknown>> {
+  const map = new Map<string, Record<string, unknown>>();
+  for (const row of rows) {
+    const name = readStr(row, 'name');
+    if (name) {
+      map.set(name, row);
+    }
+  }
+  return map;
+}
+
+function prefixSecurityFields(sec: Record<string, unknown> | undefined): Record<string, unknown> {
+  if (!sec) {
+    return {};
+  }
+  const out: Record<string, unknown> = {};
+  for (const [k, v] of Object.entries(sec)) {
+    const key = k.startsWith('security.') ? k : `security.${k}`;
+    out[key] = v;
+  }
+  return out;
+}
+
+function resolveWifiSecurityRow(
+  iface: Record<string, unknown>,
+  configs: ReadonlyMap<string, Record<string, unknown>>,
+  secProfiles: ReadonlyMap<string, Record<string, unknown>>
+): Record<string, unknown> {
+  const cfg = configs.get(readStr(iface, 'configuration'));
+  const secName = readStr(iface, 'security') || (cfg ? readStr(cfg, 'security') : '');
+  return {
+    ...(cfg ?? {}),
+    ...prefixSecurityFields(secProfiles.get(secName)),
+    ...iface,
+  };
+}
+
+function extractOptionalArray(res: {
+  readonly supported: boolean;
+  readonly data?: unknown;
+}): readonly Record<string, unknown>[] {
+  return res.supported && Array.isArray(res.data) ? (res.data as Record<string, unknown>[]) : [];
+}
+
+async function fetchActiveWifiInterfaces(
+  ctx: CisAuditContext
+): Promise<readonly Record<string, unknown>[] | null> {
+  const [wifi, cfgRes, secRes] = await Promise.all([
+    ctx.client.getHardwareOptional<Record<string, unknown>[]>('interface/wifi'),
+    ctx.client.getHardwareOptional<Record<string, unknown>[]>('interface/wifi/configuration'),
+    ctx.client.getHardwareOptional<Record<string, unknown>[]>('interface/wifi/security'),
+  ]);
+  const wifiRows = extractOptionalArray(wifi);
+  if (wifiRows.length === 0) {
+    return fetchLegacyWirelessInterfaces(ctx);
+  }
+  const configs = indexNamedRows(extractOptionalArray(cfgRes));
+  const secs = indexNamedRows(extractOptionalArray(secRes));
+  return wifiRows
+    .filter((w) => !parseRouterOsBool(w.disabled))
+    .map((w) => resolveWifiSecurityRow(w, configs, secs));
+}
+
+async function fetchLegacyWirelessInterfaces(
+  ctx: CisAuditContext
+): Promise<readonly Record<string, unknown>[] | null> {
+  const [wl, profiles] = await Promise.all([
+    ctx.client.getHardwareOptional<Record<string, unknown>[]>('interface/wireless'),
+    ctx.client.getHardwareOptional<Record<string, unknown>[]>(
+      'interface/wireless/security-profiles'
+    ),
+  ]);
+  const wlRows = extractOptionalArray(wl);
+  if (wlRows.length === 0) {
+    return null;
+  }
+  const profMap = indexNamedRows(extractOptionalArray(profiles));
+  return wlRows
+    .filter((w) => !parseRouterOsBool(w.disabled))
+    .map((w) => mapLegacyWirelessRow(w, profMap.get(readStr(w, 'security-profile') || 'default')));
+}
+
+function mapLegacyWirelessRow(
+  iface: Record<string, unknown>,
+  profile: Record<string, unknown> | undefined
+): Record<string, unknown> {
+  const wpsMode = readStr(iface, 'wps-mode') || 'push-button';
+  return {
+    ...iface,
+    'security.authentication-types': profile ? readStr(profile, 'authentication-types') : '',
+    'security.wps': wpsMode === 'disabled' ? 'disable' : wpsMode,
+    'security.management-protection': profile ? readStr(profile, 'management-protection') : '',
+    'security.ft': 'false',
+  };
+}
+
 function isWifiStrongAuthAndNoWps(row: Record<string, unknown>): boolean {
-  const auth = readStr(row, 'security.authentication-types').toLowerCase();
+  const tokens = readStr(row, 'security.authentication-types')
+    .toLowerCase()
+    .split(',')
+    .map((t) => t.trim())
+    .filter(Boolean);
+  const strongOnly = tokens.length > 0 && tokens.every((t) => STRONG_WIFI_AUTH_TYPES.has(t));
   const wps = readStr(row, 'security.wps').toLowerCase();
-  const strongAuth = auth.includes('wpa3') || auth.includes('wpa2-psk');
-  return strongAuth && (wps === '' || wps === 'disable' || wps === 'disabled');
+  const wpsDisabled = wps === 'disable' || wps === 'disabled';
+  return strongOnly && wpsDisabled;
 }
 
 async function evalCis304(
   ctx: CisAuditContext,
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
-  const wifi = await ctx.client.getHardwareOptional<Record<string, unknown>[]>('interface/wifi');
-  if (!wifi.supported || !Array.isArray(wifi.data) || wifi.data.length === 0) {
+  const active = await fetchActiveWifiInterfaces(ctx);
+  if (active === null) {
     return makeFinding(meta, 'NOT_APPLICABLE', 'No Wi-Fi hardware/interfaces present.');
   }
-  const active = wifi.data.filter((w) => !parseRouterOsBool(w.disabled));
   const weak = active.filter((w) => !isWifiStrongAuthAndNoWps(w));
   if (weak.length > 0) {
     return makeFinding(
       meta,
       'FAIL',
-      'Active Wi-Fi interface lacks WPA3/WPA2 or leaves WPS enabled.',
+      'Active Wi-Fi interface lacks strict WPA2/WPA3-only auth or leaves WPS enabled.',
       weak
     );
   }
@@ -85,11 +197,10 @@ async function evalCis305(
   ctx: CisAuditContext,
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
-  const wifi = await ctx.client.getHardwareOptional<Record<string, unknown>[]>('interface/wifi');
-  if (!wifi.supported || !Array.isArray(wifi.data) || wifi.data.length === 0) {
+  const active = await fetchActiveWifiInterfaces(ctx);
+  if (active === null) {
     return makeFinding(meta, 'NOT_APPLICABLE', 'No Wi-Fi hardware/interfaces present.');
   }
-  const active = wifi.data.filter((w) => !parseRouterOsBool(w.disabled));
   const weak = active.filter((w) => !isWifiMgmtProtected(w));
   if (weak.length > 0) {
     return makeFinding(
@@ -179,13 +290,42 @@ async function evalCis309(
   return makeFinding(meta, 'PASS', 'All unused Ethernet ports are administratively disabled.');
 }
 
+function hasExactInvalidConnState(rule: Record<string, unknown>): boolean {
+  return readStr(rule, 'connection-state')
+    .toLowerCase()
+    .split(',')
+    .map((token) => token.trim())
+    .includes('invalid');
+}
+
 function isForwardInvalidDrop(rule: Record<string, unknown>): boolean {
   return (
     isNonDynamicActive(rule) &&
     readStr(rule, 'chain') === 'forward' &&
     readStr(rule, 'action') === 'drop' &&
-    readStr(rule, 'connection-state').toLowerCase().includes('invalid')
+    hasExactInvalidConnState(rule)
   );
+}
+
+function hasNoForwardScope(rule: Record<string, unknown>): boolean {
+  return (
+    readStr(rule, 'connection-state') === '' &&
+    readStr(rule, 'src-address') === '' &&
+    readStr(rule, 'dst-address') === ''
+  );
+}
+
+function isUnscopedForwardAccept(rule: Record<string, unknown>): boolean {
+  return (
+    isNonDynamicActive(rule) &&
+    readStr(rule, 'chain') === 'forward' &&
+    readStr(rule, 'action') === 'accept' &&
+    hasNoForwardScope(rule)
+  );
+}
+
+function isForwardDropShadowed(dropIdx: number, acceptAllIdx: number): boolean {
+  return acceptAllIdx !== -1 && (dropIdx === -1 || acceptAllIdx < dropIdx);
 }
 
 async function evalCis310(
@@ -193,19 +333,23 @@ async function evalCis310(
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
   const rules = await ctx.client.print<Record<string, unknown>>('ip/firewall/filter');
-  const found = rules.find(isForwardInvalidDrop);
-  if (found) {
+  const dropIdx = rules.findIndex(isForwardInvalidDrop);
+  const acceptAllIdx = rules.findIndex(isUnscopedForwardAccept);
+  const shadowed = isForwardDropShadowed(dropIdx, acceptAllIdx);
+  if (dropIdx !== -1 && !shadowed) {
     return makeFinding(
       meta,
       'PASS',
       'Non-dynamic forward chain invalid packet drop rule present.',
-      [found]
+      [rules[dropIdx]!]
     );
   }
   return makeFinding(
     meta,
     'FAIL',
-    'Missing non-dynamic forward chain rule dropping connection-state=invalid.'
+    shadowed
+      ? 'Forward invalid drop rule is shadowed by an earlier unscoped accept rule.'
+      : 'Missing non-dynamic forward chain rule dropping connection-state=invalid.'
   );
 }
 
