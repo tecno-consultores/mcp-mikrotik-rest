@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.tecno-consultores/mcp-mikrotik-rest",
   "title": "MikroTik RouterOS v7 REST MCP",
-  "description": "Zero-trust RouterOS v7 HTTPS REST MCP server: Safe Mode 60s, 36 CIS rules & NVD CVE intel.",
-  "version": "1.2.0",
+  "description": "Zero-trust RouterOS v7 HTTPS REST MCP: 29 tools, multi-step Safe Mode, 36 CIS & SARIF.",
+  "version": "1.3.0",
   "websiteUrl": "https://mcp-mikrotik-rest.tecnoconsultores.net/",
   "repository": {
     "url": "https://github.com/tecno-consultores/mcp-mikrotik-rest",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@sinfallas/mcp-mikrotik-rest",
-      "version": "1.2.0",
+      "version": "1.3.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -63,11 +63,132 @@
           "choices": ["false", "true"]
         },
         {
+          "name": "MIKROTIK_APPROVAL_MODE",
+          "description": "Human-in-the-loop approval policy for Safe Mode mutations (auto uses MCP elicitation when supported, falling back to confirmation_code).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "auto",
+          "choices": ["auto", "elicitation-required", "code-only"]
+        },
+        {
+          "name": "MIKROTIK_TOOLSET_PROFILE",
+          "description": "Scoped MCP toolset profile exposed to clients (default full).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "full",
+          "choices": ["full", "noc-l1", "isp-bras", "core-routing", "secops-audit"]
+        },
+        {
+          "name": "MIKROTIK_BASELINE_PUBKEY_PATH",
+          "description": "Optional Ed25519 PEM public key path for detached .sig verification in mikrotik_diff_config.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "~/.config/mcp-mikrotik-rest/baseline-ed25519.pub.pem"
+        },
+        {
           "name": "MCP_HTTP_TRUSTED_PROXY_HOPS",
           "description": "Number of trusted reverse-proxy hops when resolving rightmost X-Forwarded-For IP in HTTP mode (1..10, default 1).",
           "isRequired": false,
           "isSecret": false,
           "default": "1"
+        },
+        {
+          "name": "MCP_OTLP_ENDPOINT",
+          "description": "Optional HTTPS or loopback OpenTelemetry OTLP/HTTP JSON endpoint (zero-secret allowlisted span attributes).",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "http://127.0.0.1:4318/v1/traces"
+        }
+      ]
+    },
+    {
+      "registryType": "oci",
+      "identifier": "ghcr.io/tecno-consultores/mcp-mikrotik-rest",
+      "version": "1.3.0",
+      "runtimeHint": "docker",
+      "transport": {
+        "type": "streamable-http",
+        "url": "http://127.0.0.1:3000/mcp"
+      },
+      "environmentVariables": [
+        {
+          "name": "MIKROTIK_INVENTORY_FILE",
+          "description": "Mounted 0600 JSON or YAML multi-router fleet inventory file using password_env references.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "/config/routers.yaml"
+        },
+        {
+          "name": "MIKROTIK_ENABLE_MUTATIONS",
+          "description": "Fail-closed global mutation gate (default false).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "false",
+          "choices": ["false", "true"]
+        },
+        {
+          "name": "MIKROTIK_APPROVAL_MODE",
+          "description": "Human-in-the-loop approval policy for Safe Mode mutations (auto falls back to confirmation_code on stateless HTTP).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "auto",
+          "choices": ["auto", "elicitation-required", "code-only"]
+        },
+        {
+          "name": "MIKROTIK_TOOLSET_PROFILE",
+          "description": "Default scoped MCP toolset profile (overridable per RBAC principal).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "full",
+          "choices": ["full", "noc-l1", "isp-bras", "core-routing", "secops-audit"]
+        },
+        {
+          "name": "MCP_HTTP_BEARER_TOKEN",
+          "description": "Legacy single-tenant HTTP Bearer token (>= 32 chars) when RBAC/JWT files are not configured.",
+          "isRequired": false,
+          "isSecret": true
+        },
+        {
+          "name": "MCP_HTTP_SCOPED_TOKENS_FILE",
+          "description": "Path to 0600 YAML/JSON multi-operator RBAC file referencing token_env variables, roles, and allowed_tags.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "/config/http-rbac.yaml"
+        },
+        {
+          "name": "MCP_HTTP_JWT_PUBKEY_PATH",
+          "description": "Local PEM public key path for ES256/RS256 JWT verification (rejects alg:none and HS*).",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "/config/jwt-pub.pem"
+        },
+        {
+          "name": "MCP_HTTP_JWT_ISSUER",
+          "description": "Expected JWT issuer (iss) claim when MCP_HTTP_JWT_PUBKEY_PATH is enabled.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "https://idp.example.net"
+        },
+        {
+          "name": "MCP_HTTP_JWT_AUDIENCE",
+          "description": "Expected JWT audience (aud) claim when MCP_HTTP_JWT_PUBKEY_PATH is enabled.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "mcp-mikrotik-rest"
+        },
+        {
+          "name": "MCP_HTTP_ALLOWED_CIDRS",
+          "description": "Comma-separated IPv4/IPv6 CIDR allowlist evaluated pre-route in HTTP mode.",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "127.0.0.1/32"
+        },
+        {
+          "name": "MCP_OTLP_ENDPOINT",
+          "description": "Optional HTTPS or loopback OpenTelemetry OTLP/HTTP JSON endpoint (zero-secret span attributes).",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "http://127.0.0.1:4318/v1/traces"
         }
       ]
     }

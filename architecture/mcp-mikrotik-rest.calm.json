@@ -6,7 +6,7 @@
         "standard": "QA-11X v3.17",
         "tier": "enterprise",
         "package": "@sinfallas/mcp-mikrotik-rest",
-        "version": "1.2.0",
+        "version": "1.3.0",
         "topology": "zero-infra-standalone",
         "owner": "Tecno Consultores"
       }
@@ -17,7 +17,7 @@
       "unique-id": "mcp-ide-host",
       "node-type": "actor",
       "name": "AI IDE / Agent Host",
-      "description": "MCP client host (Claude Desktop, Claude Code, Antigravity, Cursor, Windsurf, Codex, Hermes) communicating with @sinfallas/mcp-mikrotik-rest.",
+      "description": "MCP client host (Claude Desktop, Claude Code, Antigravity, Cursor, Windsurf, Codex, Hermes) communicating with @sinfallas/mcp-mikrotik-rest over stdio (with optional UI elicitation) or Stateless Streamable HTTP.",
       "interfaces": [
         { "unique-id": "host-stdio-client" },
         { "unique-id": "host-http-client" }
@@ -27,7 +27,7 @@
       "unique-id": "mcp-mikrotik-rest-server",
       "node-type": "service",
       "name": "MCP MikroTik REST Server",
-      "description": "Standalone zero-trust Node.js/TypeScript MCP server exposing 25 tools, 10 SOP prompts, and 3 mikrotik:// resources with fail-closed mutation gates and Safe Mode 60s.",
+      "description": "Standalone zero-trust Node.js/TypeScript MCP 2026 server exposing 29 tools (24 read-only + 5 opt-in mutation/planning, all with outputSchema & annotations), 10 SOP prompts, 5 mikrotik:// resources (including anti-XSS mikrotik://ui/* widgets), and 9 CLI commands (+ export-compliance) with multi-step Safe Mode 60s, circuit breakers, /console/inspect pre-flight validation, RBAC/JWT, and opt-in zero-secret OTLP.",
       "interfaces": [
         { "unique-id": "mcp-stdio-jsonrpc" },
         { "unique-id": "mcp-http-streamable" },
@@ -39,8 +39,8 @@
     {
       "unique-id": "local-inventory-store",
       "node-type": "database",
-      "name": "Local Fleet Inventory & Baselines",
-      "description": "Local 0600 JSON/YAML fleet inventory (password_env only) and MIKROTIK_BASELINES_DIR golden snapshots with canonical realpath anti-traversal guards.",
+      "name": "Local Fleet Inventory, RBAC, Signed Baselines & Compliance Exports",
+      "description": "Local 0600 JSON/YAML fleet inventory (password_env only), 0600 HTTP RBAC scoped tokens (token_env only), local ES256/RS256/Ed25519 PEM public keys, MIKROTIK_BASELINES_DIR golden snapshots with SHA-256 + Ed25519 signature verification, and local 0600 SARIF 2.1.0 / RoSGrid Federation Bundle exports (zero external push).",
       "interfaces": [
         { "unique-id": "posix-fs-0600" }
       ]
@@ -49,7 +49,7 @@
       "unique-id": "routeros-v7-fleet",
       "node-type": "system",
       "name": "MikroTik RouterOS v7.13+ Fleet",
-      "description": "Managed MikroTik RouterOS v7.13+ routers accessed exclusively over HTTPS /rest/* with TOFU SHA-256 certificate pinning and Safe Mode /system/scheduler rollback.",
+      "description": "Managed MikroTik RouterOS v7.13–v7.25+ routers accessed exclusively over HTTPS /rest/* with TOFU SHA-256 certificate pinning, per-router circuit breakers, /rest/console/inspect schema validation, TLS /certificate lifecycle audit, and multi-step Safe Mode /system/scheduler LIFO rollback.",
       "interfaces": [
         { "unique-id": "routeros-https-rest" }
       ]
@@ -58,7 +58,7 @@
       "unique-id": "mikrotik-docs-and-nvd",
       "node-type": "system",
       "name": "Official MikroTik Docs, NIST NVD v2.0 & npmjs Registry",
-      "description": "Read-only external knowledge & version sources (manual.mikrotik.com, services.nvd.nist.gov, and registry.npmjs.org for doctor/upgrade) accessed through strict SSRF allowlists with offline fallbacks.",
+      "description": "Read-only external knowledge & version sources (manual.mikrotik.com, services.nvd.nist.gov, and registry.npmjs.org for doctor/upgrade) accessed through strict SSRF allowlists with offline fallbacks, plus strictly opt-in HTTPS/loopback OTLP telemetry (MCP_OTLP_ENDPOINT, zero secrets).",
       "interfaces": [
         { "unique-id": "https-readonly-intel" }
       ]
@@ -67,7 +67,7 @@
   "relationships": [
     {
       "unique-id": "rel-host-to-mcp-stdio",
-      "description": "Primary MCP stdio JSON-RPC 2.0 transport with strict Zod validation (-32602), secret redaction, and QA-CLI-TTY-01 anti-hang.",
+      "description": "Primary MCP stdio JSON-RPC 2.0 transport with strict Zod validation (-32602), outputSchema on all 29 tools, adaptive UI elicitation (MIKROTIK_APPROVAL_MODE), MIKROTIK_TOOLSET_PROFILE scoping, secret redaction, anti-XSS mikrotik://ui/* widgets, and QA-CLI-TTY-01 anti-hang.",
       "metadata": {
         "protocol": "stdio",
         "transport": "JSON-RPC 2.0"
@@ -87,7 +87,7 @@
     },
     {
       "unique-id": "rel-host-to-mcp-http",
-      "description": "Optional stateless Streamable HTTP POST /mcp transport bound to 127.0.0.1 with timing-safe Bearer auth, rightmost XFF hop (MCP_HTTP_TRUSTED_PROXY_HOPS), IPv4/IPv6 CIDR allowlist pre-route, Content-Type 415 enforcement, RFC headers, atomic batch rate limiting, and symlink-safe NDJSON audit.",
+      "description": "Optional stateless Streamable HTTP POST /mcp transport bound to 127.0.0.1 with timing-safe legacy Bearer, 0600 token_env RBAC (MCP_HTTP_SCOPED_TOKENS_FILE), local ES256/RS256 PEM JWT verification (anti algorithm-confusion), RFC 9728 GET /.well-known/oauth-protected-resource, rightmost XFF hop (MCP_HTTP_TRUSTED_PROXY_HOPS), IPv4/IPv6 CIDR allowlist pre-route, Content-Type 415 enforcement, RFC/OSHP headers, atomic batch rate limiting, and symlink-safe principal_id NDJSON audit.",
       "protocol": "HTTP",
       "relationship-type": {
         "connects": {
@@ -104,7 +104,7 @@
     },
     {
       "unique-id": "rel-server-to-inventory",
-      "description": "Split-credential local inventory loader enforcing chmod 0600 and rejecting literal passwords.",
+      "description": "Split-credential local inventory, 0600 RBAC token_env loader, Ed25519/SHA-256 baseline integrity verifier, and local-only 0600 SARIF 2.1.0 / RoSGrid Federation Bundle exporter with canonical realpath & symlink guards.",
       "metadata": {
         "protocol": "POSIX-FS",
         "transport": "Local"
@@ -124,7 +124,7 @@
     },
     {
       "unique-id": "rel-server-to-routeros",
-      "description": "Direct RouterOS v7.13+ HTTPS /rest/* communication via undici keep-alive Pool, TOFU SHA-256 pinning, 5 MiB anti-OOM cap, and Safe Mode 60s.",
+      "description": "Direct RouterOS v7.13+ HTTPS /rest/* communication via undici keep-alive Pool, per-router Circuit Breaker (CLOSED/OPEN/HALF_OPEN), TOFU SHA-256 pinning, 5 MiB anti-OOM cap, dual /rest/console/inspect validation, and multi-step LIFO Safe Mode 60s.",
       "protocol": "HTTPS",
       "relationship-type": {
         "connects": {
@@ -141,7 +141,7 @@
     },
     {
       "unique-id": "rel-server-to-intel",
-      "description": "SSRF-allowlisted HTTPS queries to manual.mikrotik.com (1 same-origin redirect max), services.nvd.nist.gov (paginated v2.0 + 5-min negative cache), and registry.npmjs.org (doctor/upgrade) with offline fallbacks.",
+      "description": "SSRF-allowlisted HTTPS queries to manual.mikrotik.com (1 same-origin redirect max), services.nvd.nist.gov (paginated v2.0 + 5-min negative cache), registry.npmjs.org (doctor/upgrade), and strictly opt-in zero-secret OTLP traces (MCP_OTLP_ENDPOINT, HTTPS or loopback only).",
       "protocol": "HTTPS",
       "relationship-type": {
         "connects": {
@@ -159,7 +159,7 @@
   ],
   "controls": {
     "zero-trust-readonly-guard": {
-      "description": "5-barrier universal read-only guard: 3x decodeURIComponent + NFKC, 34-path denylist, 35 mutating verbs + 12 prefixes, 9-table anti-OOM cap, 28-substring recursive redaction.",
+      "description": "5-barrier universal read-only guard: 3x decodeURIComponent + NFKC, 34-path denylist (keeping /console blocked in generic queries), 35 mutating verbs + 12 prefixes, 9-table anti-OOM cap with compact pagination, 28-substring recursive redaction.",
       "nodes": ["mcp-mikrotik-rest-server"],
       "relationships": ["rel-server-to-routeros"],
       "requirements": [
@@ -168,13 +168,13 @@
           "config": {
             "control-id": "MTK-RO-GUARD",
             "name": "Zero-Trust Read-Only Guard",
-            "description": "Enforce strict path normalization, 34-path denylist, 35-verb/12-prefix blocking, anti-OOM row limits, and 28-substring deep [REDACTED] scrubbing."
+            "description": "Enforce strict path normalization, 34-path denylist, 35-verb/12-prefix blocking, anti-OOM row limits with compact counter stripping, and 28-substring deep [REDACTED] scrubbing."
           }
         }
       ]
     },
     "double-lock-safemode-60s": {
-      "description": "Fail-closed mutations gated by MIKROTIK_ENABLE_MUTATIONS=true and per-router allow_writes=true with two-phase confirmation and router-clock Safe Mode 60s rollback.",
+      "description": "Fail-closed single/multi-step (1..10 ops), blueprint (8 typed templates), and CIS remediation mutations gated by MIKROTIK_ENABLE_MUTATIONS=true + per-router allow_writes=true, LIFO :do {} on-error={} rollback scripts, ordered-chain place-before=*NEXT_ID, active REST 4xx compensation, optional verify_ping_target, and /rest/console/inspect pre-flight validation.",
       "nodes": ["mcp-mikrotik-rest-server", "routeros-v7-fleet"],
       "relationships": ["rel-server-to-routeros"],
       "requirements": [
@@ -182,14 +182,14 @@
           "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
           "config": {
             "control-id": "MTK-SAFEMODE-60S",
-            "name": "Double-Lock Safe Mode 60s",
-            "description": "Require plan->apply single-use proposals and arm least-privilege /system/scheduler rollback before applying any RouterOS mutation."
+            "name": "Double-Lock Multi-Step Safe Mode 60s",
+            "description": "Require plan->apply single-use proposals and arm least-privilege /system/scheduler LIFO :do {} on-error={} rollback before applying any RouterOS mutation."
           }
         }
       ]
     },
     "tofu-tls-and-split-credentials": {
-      "description": "HTTPS-only RouterOS REST transport with SHA-256 TOFU pinning, 0600 inventory permissions, and password_env split-credential isolation.",
+      "description": "HTTPS-only RouterOS REST transport with SHA-256 TOFU pinning, per-router circuit breaker isolation, TLS /certificate lifecycle expiry monitoring (zero private keys), 0600 inventory permissions, and password_env split-credential isolation.",
       "nodes": ["mcp-mikrotik-rest-server", "local-inventory-store"],
       "relationships": ["rel-server-to-inventory", "rel-server-to-routeros"],
       "requirements": [
@@ -197,14 +197,14 @@
           "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
           "config": {
             "control-id": "MTK-TLS-TOFU",
-            "name": "TOFU TLS Pinning and Split Credentials",
-            "description": "Enforce constant-time SHA-256 certificate pinning and never expose router passwords or Authorization headers to the LLM or logs."
+            "name": "TOFU TLS Pinning, Circuit Breaker & Split Credentials",
+            "description": "Enforce constant-time SHA-256 certificate pinning, fail-fast per-router circuit breakers, and never expose router passwords, private keys, or Authorization headers to the LLM or logs."
           }
         }
       ]
     },
     "ssrf-and-http-auth-guard": {
-      "description": "Strict allowlist anti-SSRF guard for external docs/NVD lookups plus Bearer/CIDR/rate-limit controls in Streamable HTTP mode.",
+      "description": "Strict allowlist anti-SSRF guard for external docs/NVD lookups plus pre-route CIDR, Content-Type 415, OSHP headers, atomic batch rate-limit, and symlink-safe NDJSON audit controls in Streamable HTTP mode.",
       "nodes": ["mcp-mikrotik-rest-server"],
       "relationships": ["rel-host-to-mcp-http", "rel-server-to-intel"],
       "requirements": [
@@ -213,13 +213,13 @@
           "config": {
             "control-id": "MTK-SSRF-HTTP-AUTH",
             "name": "SSRF Allowlist and HTTP Transport Hardening",
-            "description": "Restrict outbound HTTP to manual.mikrotik.com and services.nvd.nist.gov without redirects and enforce Bearer+CIDR+rate-limits on HTTP mode."
+            "description": "Restrict outbound HTTP to allowlisted HTTPS origins and enforce CIDR, Bearer/RBAC/JWT, 415 media-type, and rate-limit controls on HTTP mode."
           }
         }
       ]
     },
     "cli-tty-anti-hang-guard": {
-      "description": "QA-CLI-TTY-01 anti-hang guard printing usage help and exiting 0 when invoked interactively on a TTY without --stdio.",
+      "description": "QA-CLI-TTY-01 anti-hang guard printing usage help and exiting 0 when invoked interactively on a TTY without --stdio across all 9 CLI commands.",
       "nodes": ["mcp-mikrotik-rest-server"],
       "relationships": ["rel-host-to-mcp-stdio"],
       "requirements": [
@@ -229,6 +229,36 @@
             "control-id": "QA-CLI-TTY-01",
             "name": "CLI TTY Anti-Hang Guard",
             "description": "Exit 0 with CLI help on interactive TTY unless --stdio or explicit subcommand is passed; emit exclusively JSON-RPC on stdout in stdio mode."
+          }
+        }
+      ]
+    },
+    "http-rbac-jwt-and-elicitation": {
+      "description": "Multi-operator HTTP RBAC via 0600 token_env file (viewer|operator|secops|admin, allowed_tags/allowed_roles), local ES256/RS256 PEM JWT verification rejecting alg:none and HS* algorithm confusion, RFC 9728 /.well-known/oauth-protected-resource metadata, MIKROTIK_TOOLSET_PROFILE scoping, and adaptive MIKROTIK_APPROVAL_MODE human-in-the-loop elicitation.",
+      "nodes": ["mcp-mikrotik-rest-server", "local-inventory-store"],
+      "relationships": ["rel-host-to-mcp-http", "rel-host-to-mcp-stdio", "rel-server-to-inventory"],
+      "requirements": [
+        {
+          "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
+          "config": {
+            "control-id": "MTK-RBAC-JWT-ELICIT",
+            "name": "Multi-Operator HTTP RBAC, Local JWT & Adaptive Elicitation",
+            "description": "Enforce least-privilege operator roles, algorithm-pinned local ES256/RS256 JWT validation, RFC 9728 metadata, toolset profiles, and non-blocking adaptive UI elicitation."
+          }
+        }
+      ]
+    },
+    "signed-baselines-compliance-and-otlp": {
+      "description": "Cryptographic SHA-256 and detached Ed25519 baseline verification (MIKROTIK_BASELINE_PUBKEY_PATH), strictly local 0600 SARIF 2.1.0 / RoSGrid Federation Bundle export with zero external push, strict HTML/SVG XSS escaping on mikrotik://ui/* widgets, and opt-in zero-secret OTLP span export (MCP_OTLP_ENDPOINT).",
+      "nodes": ["mcp-mikrotik-rest-server", "local-inventory-store"],
+      "relationships": ["rel-server-to-inventory", "rel-server-to-intel", "rel-host-to-mcp-stdio"],
+      "requirements": [
+        {
+          "requirement-url": "https://calm.finos.org/release/1.2/meta/control-requirement.json",
+          "config": {
+            "control-id": "MTK-BASELINES-SARIF-OTLP",
+            "name": "Signed Baselines, Local SARIF/RoSGrid Export, Anti-XSS UI & Zero-Secret OTLP",
+            "description": "Fail closed on tampered baseline digests/Ed25519 signatures, write SARIF/RoSGrid strictly locally at 0600 with zero outbound push, escape all router strings in UI widgets, and allowlist OTLP attributes with secret redaction."
           }
         }
       ]

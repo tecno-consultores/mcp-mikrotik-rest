@@ -1,0 +1,58 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tecno Consultores
+
+name: QA-11X Enterprise PR Gate
+
+on:
+  push:
+    branches:
+      - main
+  pull_request:
+    branches:
+      - main
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  qa-11x-enterprise:
+    name: Rule Zero Non-Root Docker QA Gate
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
+        with:
+          persist-credentials: false
+
+      - name: Install dependencies in ephemeral Docker
+        run: make qa-install
+
+      - name: Typecheck & ESLint (CC <= 5, zero warnings)
+        run: make qa-lint
+
+      - name: Prettier format check
+        run: make qa-format
+
+      - name: Unit, security & integration tests (>= 95% coverage)
+        run: make qa-unit
+
+      - name: ShellCheck & BATS script verification
+        run: make qa-bats
+
+      - name: Karate 2.1.4 BDD HTTP contract suite
+        run: make qa-bdd
+
+      - name: Cross-manifest, OCI registry & CALM governance parity
+        run: make sync-governance
+
+      - name: Production Dockerfile UID 10001 read-only smoke test
+        run: make qa-docker
+
+      - name: Dependency audit & Trivy IaC/secret/CVE security scan
+        run: make qa-security

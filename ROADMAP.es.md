@@ -37,16 +37,22 @@ Hoja de ruta estratégica de `@sinfallas/mcp-mikrotik-rest` bajo gobernanza QA-1
 
 ---
 
-## v1.3.0 — Mejoras Operativas Planificadas
+## v1.3.0 — MCP 2026 Enterprise, Safe Mode Multi-Paso, RBAC/JWT y Exportación de Cumplimiento Completada
 
-- [ ] Integración opcional de repositorios de líneas base firmadas (verificación SHA-256) para `mikrotik_diff_config`.
-- [ ] Directivas extendidas para RouterOS v7.24+ BGP EVPN, validación RPKI/ROA y auditoría de contenedores (`/container`).
-- [ ] Exportación masiva de cumplimiento de flota en JSON/SARIF 2.1.0 para ingestión en SIEM.
-- [ ] Exportación opcional de trazas OpenTelemetry (OTLP) en modo HTTP gateway (estrictamente opt-in, cero secretos).
+- [x] Safe Mode 60s multi-paso (`1..10` ops) con rollback LIFO `:do {} on-error={}`, restauración exacta `place-before=*NEXT_ID` en tablas ordenadas, compensación activa REST `4xx` y verificación opcional `verify_ping_target`.
+- [x] 8 plantillas tipadas (`firewall_address_list_entry`, `wireguard_peer_onboard`, `vlan_interface_provision`, `nat_port_forward`, `bgp_peer_admin_state`, `dhcp_static_lease`, `dns_static_record`, `ntp_client_hardening`) y planificador de auto-remediación CIS adaptado a versión (`mikrotik_plan_cis_remediation`).
+- [x] Uso dual de `/rest/console/inspect` (pre-vuelo dentro de `mikrotik_plan_network_change` + `mikrotik_inspect_menu_schema` con caché LRU y fallback estático offline `7.13..7.25+`).
+- [x] Mejoras MCP `2026`: `outputSchema` estricto en las 29 herramientas, `elicitation` adaptable con `MIKROTIK_APPROVAL_MODE` y widgets interactivos anti-XSS (`mikrotik://ui/topology-l2`, `mikrotik://ui/cis-scorecard`).
+- [x] Perfiles `MIKROTIK_TOOLSET_PROFILE`, RBAC HTTP multi-operador `0600` (`token_env`), verificación local JWT `ES256`/`RS256` (anti-confusión de algoritmos) y RFC 9728 `/.well-known/oauth-protected-resource`.
+- [x] Circuit breaker por router (`CLOSED -> OPEN -> HALF_OPEN`) y paginación compacta (`offset`, `compact: true`, `proplist_hint`) en `mikrotik_query_readonly`.
+- [x] Auditoría de ciclo de vida TLS `/certificate` (`mikrotik_get_router_health` y `doctor`) e inspección de dominios RouterOS modernos `v7.13–v7.25+` (`mikrotik_inspect_modern_v7`: `certificates`, `wireguard_vpn`, `ipsec_ikev2`, `containers`, `netwatch_v7`, `bgp_evpn_rpki`).
+- [x] Líneas base firmadas criptográficamente (`SHA-256` + **Ed25519** detached `<baseline>.sig`) y captura local `0600` en `mikrotik_diff_config`.
+- [x] Exportación masiva de cumplimiento de flota (`mikrotik_export_compliance_sarif` + CLI `export-compliance` local `0600` en **SARIF 2.1.0** o **RoSGrid Federation Bundle v1**, cero push externo) y telemetría OTLP opt-in cero-secretos (`MCP_OTLP_ENDPOINT`).
+- [x] Empaquetado multi-transporte `server.json` (`npm` `stdio` + GHCR `oci` `streamable-http`), CI GitHub Actions fijado por SHA-40 (`qa-11x-pr.yml` + `publish.yml`), Stryker ampliado a 22 módulos, FINOS CALM `1.3.0` con 7 controles y Escenarios CHR 31–35.
 
 ---
 
 ## v2.0.0 — Exploración Futura
 
-- [ ] Planes transaccionales multi-paso atómicos dentro de Safe Mode 60s con ordenamiento de dependencias.
 - [ ] Autenticación mutua TLS (mTLS) nativa con certificados de cliente contra endpoints REST RouterOS v7.
+- [ ] Orquestación programada de ventanas de mantenimiento multi-router con oleadas de dependencia y compuertas de telemetría post-cambio.

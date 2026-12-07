@@ -6,6 +6,45 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.3.0] - 2026-12-07
+
+### Added
+
+- **Multi-Step Safe Mode 60s (`1..10` Ops), `place-before` & `verify_ping_target` (`src/mikrotik/safeMode.ts`, `src/services/mutationPlanner.ts`):**
+  - Added multi-step atomic planning (`steps: 1..10`) with every inverse CLI rollback command wrapped in `:do { <undo_cmd> } on-error={}` in strict **LIFO** order (`step N .. step 1`) followed unconditionally by `/system/scheduler remove [find name="..."]`.
+  - Added ordered-table position preservation (`ip/firewall/{filter,nat,mangle,raw}`, `ipv6/firewall/*`, `routing/filter/rule`, `queue/simple`): `DELETE` rollbacks capture the next sibling `.id` and emit `place-before=*NEXT_ID` (omitted cleanly when removing the tail rule).
+  - Added active **LIFO REST compensation** when step `K` fails with a definitive HTTP `4xx` error while the router remains reachable, disarming the scheduler only when all compensating rollbacks succeed.
+  - Added optional `verify_ping_target` (validated literal IPv4/IPv6) executing a bounded `/rest/ping` reachability assertion alongside `GET /rest/system/identity` before disarming the rollback scheduler.
+- **8 Typed Change Blueprints & CIS Auto-Remediation Planner (`src/services/changeBlueprints.ts`, `src/services/cis/remediation.ts`):**
+  - Added 8 strictly validated, injection-safe blueprints inside `mikrotik_plan_network_change(blueprint=...)`: `firewall_address_list_entry`, `wireguard_peer_onboard`, `vlan_interface_provision`, `nat_port_forward`, `bgp_peer_admin_state`, `dhcp_static_lease`, `dns_static_record`, and `ntp_client_hardening`.
+  - Added opt-in tool **`mikrotik_plan_cis_remediation`** (29th tool; 5th mutation/planning tool) translating failed 36-directive CIS findings into RouterOS version-aware (`7.13–7.23` `address=` vs `>= 7.24` `available-from=`) multi-step Safe Mode proposals while separating protected/high-risk controls (`user`, `certificate`, `routerboard`, `ip/ssh`) into `manual_only_directives`.
+- **Dual `/rest/console/inspect` Schema Validation (`src/mikrotik/consoleInspect.ts`):**
+  - Added automatic pre-flight mutation payload attribute validation inside `mikrotik_plan_network_change` plus read-only tool **`mikrotik_inspect_menu_schema`** backed by an in-memory LRU cache keyed by `(routeros_version, menu_path)` and an offline RouterOS `7.13..7.25+` compatibility dictionary fallback when `/rest/console/inspect` returns HTTP `403` (keeping `/console` blocked in `mikrotik_query_readonly`).
+- **MCP `2026` Protocol Upgrades (`src/mcp/outputSchemas.ts`, `src/mcp/uiWidgets.ts`, `src/mcp/resources.ts`, `src/server.ts`):**
+  - Added strict JSON Schema **`outputSchema`** alongside `annotations` and `structuredContent` across all **29 MCP tools** (24 read-only + 5 opt-in mutation/planning).
+  - Added adaptive human-in-the-loop **`MIKROTIK_APPROVAL_MODE`** (`auto` | `elicitation-required` | `code-only`, default `auto`): enforces interactive MCP `elicitation/create` (`form` mode displaying diff and `rollbackScript`) whenever `capabilities.elicitation` is negotiated on bidirectional `stdio`, falling back cleanly to `confirmation_code` on stateless HTTP (`POST /mcp`) without hanging (while `elicitation-required` rejects immediately with `ELICITATION_UNAVAILABLE_ON_TRANSPORT`).
+  - Added 2 interactive HTML/SVG UI widget resources — **`mikrotik://ui/topology-l2`** and **`mikrotik://ui/cis-scorecard`** (expanding surface to **5 `mikrotik://` resources**) with strict HTML entity escaping (`& < > " '`) against XSS from untrusted router strings.
+- **Scoped Toolset Profiles, Multi-Operator HTTP RBAC, Local ES256/RS256 JWT & RFC 9728 (`src/security/rbac.ts`, `src/mcp/toolProfiles.ts`, `src/security/httpAuth.ts`, `src/config/env.ts`, `src/config/inventory.ts`):**
+  - Added **`MIKROTIK_TOOLSET_PROFILE`** (`full`, `noc-l1`, `isp-bras`, `core-routing`, `secops-audit`, default `full`) filtering `tools/list` and enforcing authorization in `tools/call`.
+  - Added zero-dependency multi-operator HTTP RBAC via `0600` YAML/JSON **`MCP_HTTP_SCOPED_TOKENS_FILE`** (`token_env` references only — hard-rejecting plaintext `token` fields with exit code `2`), mapping `principal_id`, `role` (`viewer` | `operator` | `secops` | `admin`), `scopes` (`mikrotik:read`, `mikrotik:audit`, `mikrotik:mutate`), `toolset_profile`, `allowed_roles`, and `allowed_tags` (enforced across fleet visibility and recorded as `principal_id` in NDJSON audit logs).
+  - Added local asymmetric **`ES256` / `RS256` JWT** verification (`MCP_HTTP_JWT_PUBKEY_PATH`, `MCP_HTTP_JWT_ISSUER`, `MCP_HTTP_JWT_AUDIENCE`) using native `node:crypto` with strict key-type algorithm pinning (rejecting `alg: "none"` and `HS*` algorithm confusion, validating `exp`/`nbf`/`iss`/`aud` with 30s clock skew) + `GET /.well-known/oauth-protected-resource` (**RFC 9728**) while maintaining 100% backward compatibility with `MCP_HTTP_BEARER_TOKEN`.
+- **Per-Router Circuit Breakers & Compact Query Pagination (`src/mikrotik/circuitBreaker.ts`, `src/mikrotik/client.ts`, `src/mikrotik/readonlyGuard.ts`, `src/services/diagnostics/logs.ts`, `src/services/diagnostics/inventory.ts`):**
+  - Added `RouterCircuitBreaker` (`CLOSED -> OPEN (30s) -> HALF_OPEN`, tripping after 3 consecutive transport/5xx errors without tripping on client 4xx/guard errors) exposed per router in `mikrotik_list_routers`.
+  - Added `offset`, `total_available`, `has_more`, `compact: true` (stripping volatile live counters), and `proplist_hint` to `mikrotik_query_readonly`.
+- **TLS `/certificate` Lifecycle Audit & Modern RouterOS `v7.13–v7.25+` Inspector (`src/services/certLifecycle.ts`, `src/services/modernV7.ts`, `src/services/diagnostics/health.ts`, `src/cli/doctor.ts`):**
+  - Added zero-private-key `.proplist` TLS certificate lifecycle auditing (`WARN < 30d`, `CRITICAL < 7d`/expired across `www-ssl`, `api-ssl`, `ipsec`, `acme`), surfaced inside `mikrotik_get_router_health` and `mcp-mikrotik-rest doctor`.
+  - Added read-only tool **`mikrotik_inspect_modern_v7`** covering 6 domains (`certificates`, `wireguard_vpn` stale handshakes & overlapping `allowed-address`, `ipsec_ikev2` weak cipher audit, `containers` without ever reading `/container/envs`, `netwatch_v7`, and `bgp_evpn_rpki`) with clean `UNSUPPORTED_ON_HARDWARE` degradation.
+- **Cryptographically Signed Baselines (`SHA-256` + `Ed25519`) (`src/services/configDiff.ts`):**
+  - Added `.sha256` / `expected_baseline_sha256` digest verification (`BASELINE_DIGEST_MISMATCH`), optional detached **Ed25519** `<baseline>.sig` verification via `MIKROTIK_BASELINE_PUBKEY_PATH` (`node:crypto`, failing closed with `BASELINE_SIGNATURE_INVALID`), and local `0600` golden capture (`save_golden_snapshot`).
+- **Local-Only SARIF 2.1.0 / RoSGrid Export & Zero-Secret OTLP Telemetry (`src/services/complianceExport.ts`, `src/cli/exportCompliance.ts`, `src/utils/otlpExporter.ts`):**
+  - Added read-only tool **`mikrotik_export_compliance_sarif`** and 9th CLI subcommand **`export-compliance`** (`--format sarif|rosgrid-bundle --output <file>`) generating **SARIF 2.1.0** or **RoSGrid Federation Bundle v1** consolidating CIS + NVD CVE + TLS `/certificate` findings locally with `0600` permissions, SHA-256 digest, and zero outbound push.
+  - Added strictly opt-in OpenTelemetry OTLP/HTTP JSON span recorder (**`MCP_OTLP_ENDPOINT`**, HTTPS or loopback only) with a 20-key allowlist, bounded 256-span queue, and `redactSecrets()` scrubbing.
+- **Multi-Transport OCI Distribution, SHA-40 CI, Expanded Stryker & 7-Control CALM (`server.json`, `Makefile`, `stryker.config.json`, `architecture/mcp-mikrotik-rest.calm.json`, `.github/workflows/*.yml`, `docs/`):**
+  - Added GHCR `oci` package entry (`ghcr.io/tecno-consultores/mcp-mikrotik-rest`, `streamable-http`) alongside `npm` (`stdio`) in `server.json`, and updated `Makefile` `sync-governance` to validate all 6 manifests and every `srv.packages[]` entry.
+  - Added 6 new critical Wave 1/2 modules to `stryker.config.json` (`circuitBreaker.ts`, `consoleInspect.ts`, `changeBlueprints.ts`, `cis/remediation.ts`, `complianceExport.ts`, `certLifecycle.ts` — 22 core modules at `MSI >= 80%`).
+  - Added SHA-40 commit-pinned GitHub Actions workflows (`.github/workflows/qa-11x-pr.yml` for Rule Zero Docker PR gating and `.github/workflows/publish.yml` for npmjs OIDC + GHCR OCI container publishing).
+  - Updated FINOS CALM architecture to `1.3.0` with 7 security/governance controls, updated `assets/SKILL.md` (`< 20 KB`), and documented live-CHR manual **Scenarios 31–35** across bilingual EN/ES guides.
+
 ## [1.2.0] - 2026-12-07
 
 ### Added

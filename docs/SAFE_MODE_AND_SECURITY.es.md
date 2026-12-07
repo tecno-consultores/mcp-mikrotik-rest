@@ -1,10 +1,10 @@
 <!-- SPDX-License-Identifier: MIT -->
 
-# Arquitectura de Seguridad, Benchmark CIS y Safe Mode 60s
+# Arquitectura de Seguridad, Benchmark CIS y Safe Mode 60s Multi-Paso
 
 [Read in English](./SAFE_MODE_AND_SECURITY.md) · [README](../README.es.md) · [Referencia de Herramientas](./TOOLS_REFERENCE.es.md) · [Configuración RouterOS](./ROUTEROS_SETUP.es.md)
 
-`@sinfallas/mcp-mikrotik-rest` está diseñado bajo un modelo de **Operaciones de Red Zero-Trust y Fail-Closed**. El modo de solo lectura es el comportamiento por defecto inmutable, toda ruta destructiva está bloqueada permanentemente y las escrituras opt-in se envuelven en un planificador determinista **Safe Mode 60s** basado en el reloj del propio router.
+`@sinfallas/mcp-mikrotik-rest` está diseñado bajo un modelo de **Operaciones de Red Zero-Trust y Fail-Closed**. El modo de solo lectura es el comportamiento por defecto inmutable, toda ruta destructiva está bloqueada permanentemente y las escrituras opt-in (simples o multi-paso) se envuelven en un planificador determinista **Safe Mode 60s** LIFO basado en el reloj del propio router.
 
 ---
 
@@ -19,22 +19,24 @@ Cada consulta REST genérica atraviesa cinco barreras independientes en `src/mik
    - `ip/ssh`, `ip/cloud`, `ip/service`
    - `tool/fetch`, `tool/sniffer`, `tool/e-mail`, `tool/user-manager`, `tool/sms`, `tool/bandwidth-test`, `tool/flood-ping`, `tool/traffic-generator`, `tool/mac-scan`, `tool/ping-speed`
    - `import`, `export`, `console`, `system/console`
+   > **Nota:** `/console` permanece bloqueado permanentemente en `mikrotik_query_readonly`. La inspección de esquemas (`mikrotik_inspect_menu_schema` y pre-vuelo) consulta únicamente `/rest/console/inspect` (`request: "syntax" | "child"`), y la auditoría TLS (`certLifecycle.ts`) consulta `/certificate` usando un `.proplist` estricto sin claves privadas.
 3. **Barrera de Verbos y Prefijos Mutantes:** Rechaza los **35 verbos mutantes exactos** (`add`, `set`, `remove`, `enable`, `disable`, `reset`, `run`, `install`, `load`, `save`, `export`, `import`, `upgrade`, `downgrade`, `reboot`, `shutdown`, `flush`, `clear`, `start`, `stop`, `kill`, `disconnect`, `reconnect`, `send`, `sign`, `release`, `renew`, `cancel`, `make-static`, `reset-counters`, `force-update`, `check-for-updates`, `format-drive`, `wg-import`, `show-client-config`) y **12 prefijos mutantes** (`add-`, `set-`, `remove-`, `delete-`, `reset-`, `clear-`, `flush-`, `enable-`, `disable-`, `format-`, `import-`, `export-`).
-4. **Compuerta Anti-OOM de 9 Tablas de Alta Cardinalidad:** Exige `.proplist` o `filters` e impone un tope estricto (`limit <= 100`, protegido contra `NaN`) en `ip/route`, `ipv6/route`, `ip/firewall/connection`, `ppp/active`, `ip/arp`, `ipv6/neighbor`, `ip/dhcp-server/lease`, `interface/bridge/host` e `ip/firewall/address-list`.
+4. **Compuerta Anti-OOM de 9 Tablas y Paginación Compacta:** Exige `.proplist` o `filters` e impone un tope estricto (`limit <= 100`, protegido contra `NaN`) en `ip/route`, `ipv6/route`, `ip/firewall/connection`, `ppp/active`, `ip/arp`, `ipv6/neighbor`, `ip/dhcp-server/lease`, `interface/bridge/host` e `ip/firewall/address-list`, soportando además `offset`, `total_available`, `has_more`, `compact: true` (limpieza de contadores volátiles) y `proplist_hint`.
 5. **Redacción Recursiva de Secretos:** Toda respuesta REST y carga `structuredContent` (incluyendo `err.cause` y grafos DAG) pasa por `redactSecrets()` antes de devolverse al LLM, censurando **28** subcadenas secretas normalizadas (`password`, `passphrase`, `secret`, `private_key`, `preshared_key`, `enc_key`, `static_key`, `cak`, `token`, `community`, `jwt`, credenciales URL incluso con `@`, etc.), preservando metadatos CIS no secretos (`minimum-password-length`, `password-authentication`).
 
 ---
 
-## 2. Aislamiento de Credenciales y Pinning TLS TOFU SHA-256
+## 2. Aislamiento de Credenciales, Circuit Breakers, Baselines Firmados y TLS TOFU
 
-- **Cero Secretos en Texto Plano en YAML:** El inventario de flota (`routers.yaml`) debe tener permisos `0600` (archivos legibles por grupo/otros como `0644` se rechazan). Cada router define `username` y la referencia de variable de entorno `password_env`; los campos literales `password:` se rechazan de inmediato al arrancar.
-- **Sin Deshabilitación Global de TLS:** Nunca se utiliza `NODE_TLS_REJECT_UNAUTHORIZED=0`. Cada router emplea la CA del sistema, un bundle CA propio (`ca_cert_path`) o **pinning TLS TOFU SHA-256** explícito (`tls_fingerprint_sha256` verificado dentro de `checkServerIdentity` del socket TLS de `undici`).
-- **Protección SNI IPv4/IPv6:** Las direcciones IP literales nunca se envían como TLS `servername`, evitando rechazos RFC 6066 en Node.js 22+/26 mientras se mantiene el pinning estricto.
-- **Lista Blanca Saliente Anti-SSRF:** Las consultas de documentación y CVE están restringidas estrictamente a HTTPS puerto 443 sobre `manual.mikrotik.com` y `services.nvd.nist.gov` (sin IPs literales, sin userinfo, sin path traversal, tope de `1 MiB` y timeout de `10s`).
+- **Cero Secretos en Texto Plano en YAML/JSON:** El inventario de flota (`routers.yaml`) y el archivo RBAC HTTP (`MCP_HTTP_SCOPED_TOKENS_FILE`) deben tener permisos `0600`. Los campos literales `password:` / `token:` se rechazan al arrancar (código `2`); solo se admiten referencias `password_env` / `token_env`.
+- **Sin Deshabilitación Global de TLS:** Nunca se utiliza `NODE_TLS_REJECT_UNAUTHORIZED=0`. Cada router usa **pinning TLS TOFU SHA-256** (`tls_fingerprint_sha256` en `checkServerIdentity` de `undici`), bundle CA privado (`ca_cert_path`) o la CA del sistema con timeouts explícitos de handshake (`ETIMEDOUT`).
+- **Circuit Breaker por Router (`src/mikrotik/circuitBreaker.ts`):** Transiciona `CLOSED -> OPEN (30s) -> HALF_OPEN` tras 3 fallos consecutivos de transporte/5xx, fallando rápido con `CIRCUIT_OPEN` para evitar que un router caído bloquee la flota (errores 4xx o guardias de seguridad nunca disparan el breaker).
+- **Líneas Base Golden Firmadas (`mikrotik_diff_config`):** Valida sidecars `.sha256` o `expected_baseline_sha256` (`BASELINE_DIGEST_MISMATCH`) **y** firmas detached **Ed25519** (`<baseline>.sig`) verificadas localmente con `MIKROTIK_BASELINE_PUBKEY_PATH` vía `node:crypto` (fallo cerrado `BASELINE_SIGNATURE_INVALID` si falta o no coincide). La captura local (`save_golden_snapshot: true`) escribe exclusivamente dentro de `MIKROTIK_BASELINES_DIR` con modo `0600` y guardia anti-symlink.
+- **Lista Blanca Saliente Anti-SSRF y OTLP Cero-Secretos:** Las consultas de documentación, CVE y versión están bloqueadas a HTTPS puerto 443 sobre `manual.mikrotik.com`, `services.nvd.nist.gov` y `registry.npmjs.org`. El exportador OTLP opcional (`MCP_OTLP_ENDPOINT`) solo admite `https://` o loopback (`127.0.0.1`, `localhost`, `[::1]`) con lista blanca estricta de 20 atributos no secretos pasados por `redactSecrets()`.
 
 ---
 
-## 3. Doble Candado de Escritura y Ciclo de Vida Safe Mode 60s
+## 3. Doble Candado de Escritura y Ciclo de Vida Safe Mode 60s Multi-Paso
 
 Las operaciones de escritura están **deshabilitadas por defecto**. Para habilitarlas en un router específico deben activarse **ambos candados**:
 
@@ -47,35 +49,44 @@ Incluso con el Doble Candado activo, estos menús se rechazan siempre (`DESTRUCT
 
 `system/reset-configuration`, `system/license`, `disk/format-drive`, `user`, `certificate`, `system/reboot`, `system/shutdown`, `system/backup`, `system/package`, `file`, `console`, `import`, `system/script`, `system/scheduler`.
 
-### Ejecución Bifásica Safe Mode 60s
+### Ejecución Bifásica Safe Mode 60s Multi-Paso (`1..10` Ops, Blueprints y Remediación CIS)
 
 ```text
-1. mikrotik_plan_network_change (Fase 1 — cero mutaciones en el router)
-   ├── Valida método (PUT / PATCH / DELETE / POST canónico .../set)
-   ├── Rechaza filas dinámicas [D] y caracteres de inyección CLI
+1. mikrotik_plan_network_change (o mikrotik_plan_cis_remediation) — Fase 1 (cero mutaciones en el router)
+   ├── Modos: clásico (1 paso) | multi-paso (steps: 1..10) | 8 blueprints tipados | auto-remediación CIS
+   ├── Validación pre-vuelo de atributos vía /rest/console/inspect (caché LRU + fallback 7.13..7.25+)
+   ├── Rechaza filas dinámicas [D], menús destructivos y caracteres de inyección CLI
+   ├── Tablas ordenadas (firewall filter/nat/mangle/raw, routing/filter/rule, queue/simple): captura .id siguiente para place-before=*NEXT_ID
    ├── Captura estado previo y genera proposal_id + confirmation_code de un solo uso (TTL 5 min)
-   └── Construye script CLI de rollback (limpia 44 attrs solo lectura, claves con punto + unset, bools a yes/no)
+   └── Genera script LIFO: cada undo envuelto en `:do { <undo_cmd> } on-error={}` + `/system/scheduler remove`
 
-2. mikrotik_apply_planned_change (Fase 2 — safemode_seconds: 30..300, defecto 60)
+2. mikrotik_apply_planned_change — Fase 2 (safemode_seconds: 30..300, defecto 60)
    ├── dry_run=true verifica el plan SIN consumir el confirmation_code
-   ├── Lee /system/clock del router (nunca el reloj del host) y agenda rollback a reloj + safemode_seconds
-   ├── Ejecuta la mutación REST (PUT / PATCH / DELETE / POST .../set)
-   ├── Verifica conectividad REST post-cambio (HTTP 200 en /system/identity)
+   ├── Aprobación adaptable vía MIKROTIK_APPROVAL_MODE (auto | elicitation-required | code-only):
+   │   ├── stdio + capabilities.elicitation -> formulario humano en UI (diff + rollbackScript) + confirmation_code
+   │   ├── HTTP stateless POST /mcp (auto) -> fallback limpio a confirmation_code sin bloquearse
+   │   └── elicitation-required sin soporte UI -> error inmediato ELICITATION_UNAVAILABLE_ON_TRANSPORT
+   ├── Lee /system/clock del router (nunca el reloj del host) y agenda rollback LIFO a reloj + safemode_seconds
+   ├── Ejecuta pasos REST 1..N; ante HTTP 4xx definitivo en paso K, ejecuta compensación activa REST LIFO de 1..K-1
+   ├── Verifica conectividad post-cambio: GET /rest/system/identity + sonda opcional verify_ping_target (/rest/ping)
    ├── ÉXITO -> elimina el scheduler de rollback (cero tareas residuales)
-   └── FALLO / PÉRDIDA DE ACCESO -> el router ejecuta el rollback automático en <= safemode_seconds
+   └── FALLO / PÉRDIDA DE ACCESO / PING FALLIDO -> preserva el scheduler para rollback LIFO automático en <= safemode_seconds
 ```
 
 ### Garantías de Rollback Verificadas en Vivo (RouterOS v7.21.5 / v7.25.2)
 
-- **Mapeo Booleano y Flags sin Valor (`yes` / `no`, `blackhole`):** La API REST devuelve `"true"`/`"false"`, pero el CLI de RouterOS rechaza `disabled="false"`. `formatCliAttrPair()` convierte booleanos a `yes`/`no` sin comillas (preservando texto literal en `comment`, `name` y `list`), y emite flags de ruta sin valor (como `"blackhole": ""`) como `blackhole` desnudo.
-- **Depuración de Atributos Solo Lectura y por Menú:** 44 atributos dinámicos/solo-lectura (`.id`, `dynamic`, `running`, `invalid`, `creation-time`, `immediate-gw`, `local-address`, `static`, `ecmp`, `hw-offloaded`, `last-handshake`, `rx`, `tx`, etc.) más reglas por menú (`public-key` se omite en `interface/wireguard` y se conserva en `interface/wireguard/peers`) se depuran al reconstruir comandos `add` de rollback `DELETE`.
-- **Defensa contra Inyección CLI:** Rechaza caracteres de control ASCII (CR/LF/NUL) y escapa `\`, `"`, `$`, `?` dentro de cadenas con comillas dobles de RouterOS (manteniendo `[` y `]` como texto válido y neutralizando sustitución `$[...]` mediante `\$`).
+- **Aislamiento LIFO (`:do {} on-error={}`):** Cada sentencia CLI inversa corre dentro de `:do { ... } on-error={}` en orden inverso (`paso N .. paso 1`), seguida siempre por `/system/scheduler remove [find name="..."]` para evitar que un fallo parcial detenga undos anteriores o deje tareas huérfanas.
+- **Restauración de Posición (`place-before=*NEXT_ID`):** Borrar una regla en una tabla ordenada captura el `.id` siguiente al planificar e inyecta `place-before=*NEXT_ID` en el `add` de rollback (omitiéndolo al borrar la última regla).
+- **Mapeo Booleano, Claves con Punto y Flags sin Valor:** Convierte booleanos a `yes`/`no`, soporta claves v7 con punto (`output.filter-chain`, `security.wps`), emite `unset` para claves recién agregadas y emite flags sin valor (`blackhole`) limpiamente.
+- **Depuración de Atributos Solo Lectura y Defensa contra Inyección CLI:** Limpia 44 atributos volátiles/solo-lectura antes de reconstruir comandos `DELETE`, rechaza CR/LF/NUL y escapa `\`, `"`, `$`, `?` neutralizando `$[...]`.
 
 ---
 
-## 4. Benchmark de Seguridad CIS RouterOS v7 (36 Directivas)
+## 4. Benchmark de Seguridad CIS RouterOS v7 (36 Directivas) y Auto-Remediación
 
-`mikrotik_run_cis_audit` evalúa hasta **36 directivas** en tres perfiles combinables (`base`, `isp`, `corp` o `all`). Cada directiva resuelve permisos faltantes o plataformas virtuales de forma determinista (`PASS`, `FAIL`, `EXEMPT_CHR`, `NOT_APPLICABLE` o `FAIL_CLOSED`).
+`mikrotik_run_cis_audit` evalúa hasta **36 directivas** en tres perfiles combinables (`base`, `isp`, `corp` o `all`) de forma determinista (`PASS`, `FAIL`, `EXEMPT_CHR`, `NOT_APPLICABLE` o `FAIL_CLOSED`).
+
+`mikrotik_plan_cis_remediation` traduce hallazgos fallidos a propuestas Safe Mode multi-paso adaptadas a la versión de RouterOS (`7.13–7.23` `address=` vs `>= 7.24` `available-from=`), separando siempre menús protegidos/críticos (`user`, `certificate`, `routerboard`, `ip/ssh`) en `manual_only_directives`.
 
 ### Perfil Base (16 Directivas — `CIS-1.01` .. `CIS-1.16`)
 
@@ -100,18 +111,18 @@ Incluso con el Doble Candado activo, estos menús se rechazan siempre (`DESTRUCT
 
 ### Perfil ISP (10 Directivas — `CIS-2.01` .. `CIS-2.10`)
 
-| ID       | Control                                                              |
-| -------- | -------------------------------------------------------------------- |
-| CIS-2.01 | Reverse Path Filtering (`rp-filter=strict` o `loose`)                |
-| CIS-2.02 | Redirecciones ICMP deshabilitadas (`send-redirects=no`, `accept=no`) |
-| CIS-2.03 | TCP SYN cookies habilitadas (`tcp-syncookies=yes`)                   |
-| CIS-2.04 | Filtrado de ingreso de prefijos bogon/martian configurado            |
-| CIS-2.05 | Sesiones BGP endurecidas (BFD / max-prefix / TCP-MD5 o GTSM)         |
+| ID       | Control                                                                                                |
+| -------- | ------------------------------------------------------------------------------------------------------ |
+| CIS-2.01 | Reverse Path Filtering (`rp-filter=strict` o `loose`)                                                  |
+| CIS-2.02 | Redirecciones ICMP deshabilitadas (`send-redirects=no`, `accept=no`)                                   |
+| CIS-2.03 | TCP SYN cookies habilitadas (`tcp-syncookies=yes`)                                                     |
+| CIS-2.04 | Filtrado de ingreso de prefijos bogon/martian configurado                                              |
+| CIS-2.05 | Sesiones BGP endurecidas (BFD / max-prefix / TCP-MD5 o GTSM)                                           |
 | CIS-2.06 | Filtros explícitos `input.filter` y `output.filter-chain` (incl. `/routing/bgp/template`) en peers BGP |
-| CIS-2.07 | Autenticación de interfaz OSPF habilitada (SHA/MD5)                  |
-| CIS-2.08 | SNMP deshabilitado o endurecido a SNMPv3 `authPriv`                  |
-| CIS-2.09 | Rate-limiting del plano de control en `input` o VRF de gestión       |
-| CIS-2.10 | Proxy, SOCKS, UPnP y RoMON deshabilitados en borde ISP               |
+| CIS-2.07 | Autenticación de interfaz OSPF habilitada (SHA/MD5)                                                    |
+| CIS-2.08 | SNMP deshabilitado o endurecido a SNMPv3 `authPriv`                                                    |
+| CIS-2.09 | Rate-limiting del plano de control en `input` o VRF de gestión                                         |
+| CIS-2.10 | Proxy, SOCKS, UPnP y RoMON deshabilitados en borde ISP                                                 |
 
 ### Perfil Corporativo / Enterprise (10 Directivas — `CIS-3.01` .. `CIS-3.10`)
 
@@ -130,13 +141,14 @@ Incluso con el Doble Candado activo, estos menús se rechazan siempre (`DESTRUCT
 
 ---
 
-## 5. Endurecimiento del Transporte Stateless Streamable HTTP
+## 5. Transporte Streamable HTTP Endurecido, RBAC Multi-Operador, JWT Local y RFC 9728
 
 Al ejecutar `mcp-mikrotik-rest serve --transport http --port 3000`:
 
 - **Loopback por Defecto:** Escucha únicamente en `127.0.0.1:3000` (`MCP_HTTP_HOST` / `MCP_HTTP_PORT`) salvo sobrescritura explícita.
 - **CIDR IPv4/IPv6 Pre-Ruta y Hops Confiables:** Evalúa `MCP_HTTP_ALLOWED_CIDRS` (normalizando `::ffff:` e IPv6 con IPv4 embebido como `64:ff9b::192.0.2.1`) **antes** de revelar rutas o métodos, tomando el hop derecho confiable de `X-Forwarded-For` mediante `MCP_HTTP_TRUSTED_PROXY_HOPS` (`1..10`, defecto `1`, solo con `MCP_HTTP_TRUST_PROXY=true`).
-- **Bearer en Tiempo Constante y Validación `Content-Type` Pre-Parseo:** Requiere `MCP_HTTP_BEARER_TOKEN` (`crypto.timingSafeEqual`, RFC 9110 `Bearer` insensible a mayúsculas, emite `WWW-Authenticate: Bearer` en `401`) y rechaza `Content-Type` no JSON con `415 Unsupported Media Type`.
-- **Rate Limiting Atómico por Lote y Tope de Carga:** Rate limiting atómico por IP (`60` lecturas/min, `15` mutaciones/min, `Retry-After` en `429`, máximo `10,000` clientes) y tope de `1 MiB` (`413` + `Connection: close` + `req.destroy()`).
-- **Cabeceras de Seguridad OWASP/RFC (OSHP):** Toda respuesta emite `Strict-Transport-Security`, `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer` y `Cache-Control: no-store` (más `Allow: POST` en `405`).
-- **Registro de Auditoría NDJSON Anti-Symlink:** Traza `0600` opcional (`MCP_HTTP_AUDIT_LOG_PATH`, verificada vía `symlinkGuard`) con rotación `.1` (`10 MiB` por defecto) y redacción garantizada sin secretos.
+- **RBAC Multi-Operador `0600` (`MCP_HTTP_SCOPED_TOKENS_FILE`):** Archivo YAML/JSON que referencia exclusivamente variables de entorno vía `token_env` (rechazando `token` literal), asignando `principal_id`, `role` (`viewer` | `operator` | `secops` | `admin`), `scopes` (`mikrotik:read`, `mikrotik:audit`, `mikrotik:mutate`), `toolset_profile`, `allowed_roles` y `allowed_tags`. Aplicado en `tools/list`, `tools/call`, visibilidad de flota y registrado como `principal_id` en los logs NDJSON.
+- **JWT Asimétrico Local (`MCP_HTTP_JWT_PUBKEY_PATH`):** Verifica tokens `ES256` (P-256) o `RS256` (`>= 2048` bits) localmente vía `node:crypto` fijado al tipo de clave pública cargada (rechazando `alg: "none"` y ataques de confusión `HS*`, validando `exp`/`nbf`/`iss`/`aud` con tolerancia de `30s`) y expone metadatos **RFC 9728** en `GET /.well-known/oauth-protected-resource`.
+- **Bearer Heredado (`MCP_HTTP_BEARER_TOKEN`):** Compatible al 100% (`>= 32` chars, `crypto.timingSafeEqual`, `Bearer` insensible a mayúsculas, `WWW-Authenticate: Bearer` en `401`).
+- **Validación `415`, Rate Limiting Atómico y Cabeceras OSHP:** Rechaza `Content-Type` no JSON con `415`, aplica rate limiting atómico por lote (`60` lecturas/min, `15` mutaciones/min, `Retry-After` en `429`), tope de `1 MiB` (`413` + `Connection: close`), cabeceras OWASP/RFC completas y auditoría NDJSON `0600` anti-symlink (`MCP_HTTP_AUDIT_LOG_PATH`) con rotación `.1`.
+- **Widgets Anti-XSS y Exportación Local:** `mikrotik://ui/topology-l2` y `mikrotik://ui/cis-scorecard` escapan todas las cadenas del router (`& < > " '`), y `mikrotik_export_compliance_sarif` / `export-compliance` escriben **SARIF 2.1.0** o **RoSGrid Federation Bundle v1** estrictamente en local (`0600`, cero push externo).

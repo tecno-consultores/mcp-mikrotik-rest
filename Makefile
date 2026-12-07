@@ -150,13 +150,31 @@ sync-governance:
 		const gemini = JSON.parse(fs.readFileSync("gemini-extension.json", "utf8")); \
 		const calm = JSON.parse(fs.readFileSync("architecture/mcp-mikrotik-rest.calm.json", "utf8")); \
 		if (pkg.mcpName !== srv.name) { console.error("mcpName mismatch"); process.exit(1); } \
-		for (const [label, v] of [["server.json", srv.version], ["server.json#packages[0]", srv.packages?.[0]?.version], ["plugin.json", plugin.version], ["marketplace.json", market.plugins?.[0]?.version], ["gemini-extension.json", gemini.version]]) { \
+		const calmVer = calm.metadata?.[0]?.["qa-11x"]?.version; \
+		if (!Array.isArray(srv.packages) || srv.packages.length < 2) { \
+			console.error("server.json must declare both npm and oci packages"); process.exit(1); \
+		} \
+		const regTypes = new Set(srv.packages.map((p) => p?.registryType)); \
+		if (!regTypes.has("npm") || !regTypes.has("oci")) { \
+			console.error("server.json packages must include npm and oci"); process.exit(1); \
+		} \
+		const versionChecks = [ \
+			["server.json", srv.version], \
+			["plugin.json", plugin.version], \
+			["marketplace.json", market.plugins?.[0]?.version], \
+			["gemini-extension.json", gemini.version], \
+			["calm.json", calmVer] \
+		]; \
+		srv.packages.forEach((p, idx) => { \
+			versionChecks.push(["server.json#packages[" + idx + "](" + (p?.registryType ?? "unknown") + ")", p?.version]); \
+		}); \
+		for (const [label, v] of versionChecks) { \
 			if (v !== pkg.version) { console.error("Version mismatch in", label, v, "!=", pkg.version); process.exit(1); } \
 		} \
 		if (!Array.isArray(calm.nodes) || calm.nodes.length < 4 || !Array.isArray(calm.relationships) || calm.relationships.length < 3) { \
 			console.error("Invalid CALM architecture graph"); process.exit(1); \
 		} \
-		console.log("Governance & CALM parity verified OK for", pkg.name, pkg.version); \
+		console.log("Governance & CALM parity verified OK for", pkg.name, pkg.version, "(" + srv.packages.length + " registry packages)"); \
 	'
 
 lint: qa-lint
