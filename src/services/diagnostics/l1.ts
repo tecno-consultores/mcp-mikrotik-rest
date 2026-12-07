@@ -179,6 +179,7 @@ export async function inspectInterfacesAndL1(
 ): Promise<{
   readonly router_id: string;
   readonly total: number;
+  readonly total_inspected: number;
   readonly anomaly_count: number;
   readonly interfaces: readonly InterfaceL1Summary[];
 }> {
@@ -201,6 +202,7 @@ export async function inspectInterfacesAndL1(
   return {
     router_id: client.router.router_id,
     total: finalList.length,
+    total_inspected: enriched.length,
     anomaly_count: enriched.filter((i) => i.anomalies.length > 0).length,
     interfaces: finalList,
   };

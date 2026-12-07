@@ -153,6 +153,7 @@ export class MockRouterOsServer {
   simulateBlackoutOnPath: string | null = null;
   oversizedResponsePath: string | null = null;
   exportTruncate4k = false;
+  pingDropSizeThreshold: number | null = null;
   readonly forcedStatusByPath = new Map<string, number>();
 
   private server: https.Server | null = null;
@@ -366,19 +367,33 @@ export class MockRouterOsServer {
     if (restPath === 'ping') {
       const count = Number(body.count ?? 4);
       const target = asStr(body.address, '1.1.1.1');
-      const results = Array.from({ length: count }, (_, idx) => ({
-        seq: String(idx),
-        host: target,
-        size: asStr(body.size, '56'),
-        ttl: '57',
-        time: `${12 + idx}ms`,
-        sent: String(idx + 1),
-        received: String(idx + 1),
-        'packet-loss': '0',
-        'min-rtt': '12ms',
-        'avg-rtt': '13ms',
-        'max-rtt': '15ms',
-      }));
+      const sizeNum = Number(body.size ?? 56);
+      const dropped = this.pingDropSizeThreshold !== null && sizeNum >= this.pingDropSizeThreshold;
+      const results = Array.from({ length: count }, (_, idx) =>
+        dropped
+          ? {
+              seq: String(idx),
+              host: target,
+              size: asStr(body.size, '56'),
+              status: 'timeout',
+              sent: String(idx + 1),
+              received: '0',
+              'packet-loss': '100',
+            }
+          : {
+              seq: String(idx),
+              host: target,
+              size: asStr(body.size, '56'),
+              ttl: '57',
+              time: `${12 + idx}ms`,
+              sent: String(idx + 1),
+              received: String(idx + 1),
+              'packet-loss': '0',
+              'min-rtt': '12ms',
+              'avg-rtt': '13ms',
+              'max-rtt': '15ms',
+            }
+      );
       this.sendJson(res, 200, results);
       return;
     }

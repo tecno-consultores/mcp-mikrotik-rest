@@ -66,6 +66,16 @@ function buildEdge(
   };
 }
 
+function isSelfLoopNeighbor(
+  neighbor: Record<string, unknown>,
+  selfIdentity: string,
+  selfHost: string
+): boolean {
+  const nId = readStr(neighbor, 'identity');
+  const nAddr = readStr(neighbor, 'address');
+  return nId !== '' && nAddr !== '' && nId === selfIdentity && nAddr === selfHost;
+}
+
 async function fetchSingleRouterTopology(
   client: MikrotikRestClient,
   includePoe: boolean
@@ -77,13 +87,17 @@ async function fetchSingleRouterTopology(
       ? client.getHardwareOptional<Record<string, unknown>[]>('interface/ethernet/poe')
       : Promise.resolve({ supported: false as const, reason: 'UNSUPPORTED_ON_HARDWARE' as const }),
   ]);
+  const selfIdentity = readStr(identityObj, 'name') || client.router.name;
   const poeRows = poeRes.supported && Array.isArray(poeRes.data) ? poeRes.data : [];
   const poeMap = indexPoePorts(poeRows);
+  const peerNeighbors = neighbors.filter(
+    (n) => !isSelfLoopNeighbor(n, selfIdentity, client.router.host)
+  );
   return {
     router_id: client.router.router_id,
-    identity: readStr(identityObj, 'name') || client.router.name,
+    identity: selfIdentity,
     poe_supported: poeRes.supported,
-    edges: redactSecrets(neighbors.map((n) => buildEdge(client.router.router_id, n, poeMap))),
+    edges: redactSecrets(peerNeighbors.map((n) => buildEdge(client.router.router_id, n, poeMap))),
   };
 }
 

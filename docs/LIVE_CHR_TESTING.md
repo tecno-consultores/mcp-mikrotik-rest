@@ -6,7 +6,7 @@
 
 This guide covers two operational workflows:
 
-1. Running the **28-scenario live verification suite** (`scripts/live-chr-suite.mjs`) against dedicated MikroTik Cloud Hosted Router (CHR) lab devices (including WireGuard, static routes, firewall ACL/drift, static DNS, and live published `npmjs.org` `npx` stdio).
+1. Running the **29-scenario live verification suite** (`scripts/live-chr-suite.mjs`) against dedicated MikroTik Cloud Hosted Router (CHR) lab devices (including WireGuard, static routes, firewall ACL/drift, static DNS, corporate diagnostic workflow regressions, and live published `npmjs.org` `npx` stdio).
 2. Running the **clean-room `npmjs.org` install smoke test** (`scripts/smoke-npmjs-install.sh`) with zero local files mounted.
 3. Publishing a verified release to **npmjs** and the **Official MCP Registry**.
 
@@ -34,7 +34,7 @@ r6,ACCESS,10.250.3.46,443,rosgrid_agent,<lab-password>
 
 ---
 
-## 2. Running the Live 28-Scenario CHR Suite (Rule Zero Docker)
+## 2. Running the Live 29-Scenario CHR Suite (Rule Zero Docker)
 
 Run the compiled MCP server inside a non-root ephemeral Docker container with host networking (so it can reach your lab subnet) and zero host writes:
 
@@ -50,7 +50,7 @@ docker run --rm --restart=no \
 
 Add `--offline-external` if the lab container has no Internet egress (skips live NIST NVD and `manual.mikrotik.com` queries while keeping all local RouterOS tests active).
 
-### What the 28 Scenarios Validate
+### What the 29 Scenarios Validate
 
 | Category                     | Verified Scenarios                                                                                                                                                                                                                                                                             |
 | ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -66,6 +66,7 @@ Add `--offline-external` if the lab container has no Internet egress (skips live
 | **Static Routes Live**       | `/ip/route` anti-OOM cap, RFC 5737 blackhole route `PUT`/`PATCH`/`DELETE` + live scheduler rollback emitting bare `blackhole` flag and stripping `immediate-gw`/`static`/`ecmp`                                                                                                                |
 | **Firewall ACL & Drift**     | Multi-entry `ip/firewall/address-list` + passthrough `ip/firewall/filter` rule triggering real positive drift in `mikrotik_diff_config` and cleanly returning to zero drift                                                                                                                    |
 | **DNS Static & Lists**       | `interface/list` + `interface/list/member` inspection and `ip/dns/static` `PUT`/`PATCH`/`DELETE` + live scheduler rollback on `r6`                                                                                                                                                             |
+| **Corporate Workflow**       | Live validation on `r1`, `r5`, & `caps1` of triage `total_inspected >= 4` + `alerts[]`, `dhcp_servers`/`dhcp_networks`, `bridge_vlans`, zero L2 MNDP self-loops, zero `0.0.0.0`/broadcast conntrack spikes, `wireguard_peers`, CAPsMAN `wifi_rf`, and `mtu_blackhole_detected`                 |
 | **Transports, npmjs & Leak** | Spawned local `stdio`, Stateless HTTP (`401`/`200` + OSHP), live `npx --yes @sinfallas/mcp-mikrotik-rest@latest serve --stdio` against `caps1`, global zero-secret-leak scan (including generated WireGuard `private-key`)                                                                     |
 
 ### Clean-Room `npmjs.org` Install Smoke Test (Zero Repo Files Mounted)

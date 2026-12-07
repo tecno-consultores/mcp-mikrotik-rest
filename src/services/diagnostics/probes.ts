@@ -301,6 +301,12 @@ async function runBoundedTorch(
   return { interface: iface, entries: redactSecrets(Array.isArray(raw) ? raw.slice(0, 50) : []) };
 }
 
+function isMtuBlackholeDetected(mtuPings: Record<string, PingSummary>): boolean {
+  const small = mtuPings.mtu_64;
+  const fullDf = mtuPings.mtu_1472_df;
+  return Boolean(small && fullDf && small.received > 0 && fullDf.packet_loss_pct === 100);
+}
+
 export async function run360Diagnostics(
   client: MikrotikRestClient,
   targetIp: string,
@@ -317,6 +323,7 @@ export async function run360Diagnostics(
     router_id: client.router.router_id,
     target_ip: targetIp,
     resolved_egress_interface: resolvedInterface ?? null,
+    mtu_blackhole_detected: isMtuBlackholeDetected(mtuPings),
     mtu_probes: mtuPings,
     torch,
     correlated_logs: recentLogs,

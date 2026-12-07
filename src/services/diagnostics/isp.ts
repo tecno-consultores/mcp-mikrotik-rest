@@ -27,12 +27,16 @@ async function inspectIpamPools(
   client: MikrotikRestClient,
   limit: number
 ): Promise<Record<string, unknown>> {
-  const [pools, leases] = await Promise.all([
+  const [pools, leases, dhcpServers, dhcpNetworks] = await Promise.all([
     client.print<Record<string, unknown>>('ip/pool'),
     client.print<Record<string, unknown>>('ip/dhcp-server/lease'),
+    safePrintOptional(client, 'ip/dhcp-server'),
+    safePrintOptional(client, 'ip/dhcp-server/network'),
   ]);
   return {
     pools: redactSecrets(pools.slice(0, limit)),
+    dhcp_servers: redactSecrets(dhcpServers.slice(0, limit)),
+    dhcp_networks: redactSecrets(dhcpNetworks.slice(0, limit)),
     leases_count: leases.length,
     leases: redactSecrets(leases.slice(0, limit)),
   };
@@ -56,42 +60,91 @@ async function inspectSwitchingRogueDhcp(
   client: MikrotikRestClient,
   limit: number
 ): Promise<Record<string, unknown>> {
-  const [bridges, ports, alerts] = await Promise.all([
+  const [bridges, ports, bridgeVlans, alerts] = await Promise.all([
     client.print<Record<string, unknown>>('interface/bridge'),
     client.print<Record<string, unknown>>('interface/bridge/port'),
+    safePrintOptional(client, 'interface/bridge/vlan'),
     client.print<Record<string, unknown>>('ip/dhcp-server/alert'),
   ]);
   return {
     bridges: redactSecrets(bridges.slice(0, limit)),
     bridge_ports: redactSecrets(ports.slice(0, limit)),
+    bridge_vlans: redactSecrets(bridgeVlans.slice(0, limit)),
     dhcp_alerts: redactSecrets(alerts.slice(0, limit)),
   };
+}
+
+async function safePrintOptional(
+  client: MikrotikRestClient,
+  menu: string
+): Promise<Record<string, unknown>[]> {
+  try {
+    return await client.print<Record<string, unknown>>(menu);
+  } catch {
+    return [];
+  }
 }
 
 async function inspectSdwanTunnels(
   client: MikrotikRestClient,
   limit: number
 ): Promise<Record<string, unknown>> {
-  const [wireguard, ipsecPeers] = await Promise.all([
+  const [wireguard, wgPeers, ipsecPeers] = await Promise.all([
     client.print<Record<string, unknown>>('interface/wireguard'),
+    safePrintOptional(client, 'interface/wireguard/peers'),
     client.print<Record<string, unknown>>('ip/ipsec/active-peers'),
   ]);
   return {
     wireguard_interfaces: redactSecrets(wireguard.slice(0, limit)),
+    wireguard_peers: redactSecrets(wgPeers.slice(0, limit)),
     ipsec_active_peers: redactSecrets(ipsecPeers.slice(0, limit)),
   };
+}
+
+function optionalListSlice(
+  res: { readonly supported: boolean; readonly data?: unknown },
+  limit: number
+): Record<string, unknown>[] {
+  if (!res.supported || !Array.isArray(res.data)) {
+    return [];
+  }
+  return redactSecrets(res.data.slice(0, limit) as Record<string, unknown>[]);
+}
+
+function optionalObject(res: {
+  readonly supported: boolean;
+  readonly data?: Record<string, unknown>;
+}): Record<string, unknown> | null {
+  return res.supported && res.data ? redactSecrets(res.data) : null;
 }
 
 async function inspectWifiRf(
   client: MikrotikRestClient,
   limit: number
 ): Promise<Record<string, unknown>> {
-  const wifi = await client.getHardwareOptional<Record<string, unknown>[]>('interface/wifi');
-  if (!wifi.supported) {
-    return { supported: false, reason: wifi.reason, interfaces: [] };
+  const [wifi, capsman, remoteCaps, registrations] = await Promise.all([
+    client.getHardwareOptional<Record<string, unknown>[]>('interface/wifi'),
+    client.getHardwareOptional<Record<string, unknown>>('interface/wifi/capsman'),
+    client.getHardwareOptional<Record<string, unknown>[]>('interface/wifi/capsman/remote-cap'),
+    client.getHardwareOptional<Record<string, unknown>[]>('interface/wifi/registration-table'),
+  ]);
+  if (!wifi.supported && !capsman.supported) {
+    return {
+      supported: false,
+      reason: wifi.reason,
+      interfaces: [],
+      capsman: null,
+      remote_caps: [],
+      registration_table: [],
+    };
   }
-  const list = Array.isArray(wifi.data) ? wifi.data.slice(0, limit) : [];
-  return { supported: true, interfaces: redactSecrets(list) };
+  return {
+    supported: true,
+    interfaces: optionalListSlice(wifi, limit),
+    capsman: optionalObject(capsman),
+    remote_caps: optionalListSlice(remoteCaps, limit),
+    registration_table: optionalListSlice(registrations, limit),
+  };
 }
 
 const SCOPE_HANDLERS: Readonly<

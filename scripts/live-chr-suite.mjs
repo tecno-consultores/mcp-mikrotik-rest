@@ -1567,6 +1567,100 @@ async function main() {
       });
     }
 
+    // === CATEGORY E: CORPORATE DIAGNOSTIC WORKFLOW REGRESSION CHECKS ON LIVE CHRs ===
+    await suite.test('Corporate Workflow Live', 'Verifies triage total_inspected, L2 no self-loop, conntrack broadcast filter, WG peers & CAPsMAN on r1/caps1', async () => {
+      const corpInv = loadFleetInventory(parseRuntimeEnv(labEnv, { readOnly: true }), labEnv);
+      const { bundle: corpBundle, client: corpClient } = await connectInMemory(corpInv);
+      try {
+        const r1Triage = await callTool(corpClient, 'mikrotik_router_triage_snapshot', { router_id: 'r1' });
+        suite.assert(
+          r1Triage.ok &&
+            Number(r1Triage.data?.l1_anomalies?.total_inspected) >= 4 &&
+            Array.isArray(r1Triage.data?.alerts),
+          `r1 triage missing total_inspected >= 4 or alerts[]: ${JSON.stringify(r1Triage.data?.l1_anomalies)}`
+        );
+
+        const r1Ipam = await callTool(corpClient, 'mikrotik_inspect_isp_services', {
+          router_id: 'r1',
+          scope: 'ipam_pools',
+        });
+        suite.assert(
+          r1Ipam.ok && Array.isArray(r1Ipam.data.dhcp_servers) && Array.isArray(r1Ipam.data.dhcp_networks),
+          `r1 ipam_pools missing dhcp_servers/dhcp_networks: ${JSON.stringify(r1Ipam.data)}`
+        );
+
+        const r1Switch = await callTool(corpClient, 'mikrotik_inspect_isp_services', {
+          router_id: 'r1',
+          scope: 'switching_rogue_dhcp',
+        });
+        suite.assert(
+          r1Switch.ok && Array.isArray(r1Switch.data.bridge_vlans),
+          `r1 switching_rogue_dhcp missing bridge_vlans: ${JSON.stringify(r1Switch.data)}`
+        );
+
+        const r1Topo = await callTool(corpClient, 'mikrotik_get_l2_topology', { router_id: 'r1', include_poe: true });
+        suite.assert(r1Topo.ok, 'r1 L2 topology failed');
+        const r1Node = r1Topo.data.nodes[0];
+        const r1Host = corpInv.getRouter('r1').host;
+        const selfLoops = r1Node.edges.filter(
+          (e) => e.neighbor_identity === r1Node.identity && e.neighbor_address === r1Host
+        );
+        suite.assert(selfLoops.length === 0, `Self-loop MNDP edge not filtered on r1: ${JSON.stringify(selfLoops)}`);
+
+        const r1Anom = await callTool(corpClient, 'mikrotik_detect_traffic_anomalies', { router_id: 'r1' });
+        suite.assert(r1Anom.ok, 'r1 conntrack anomalies failed');
+        const hasZeroSpike = [...r1Anom.data.source_spikes, ...r1Anom.data.destination_spikes].some(
+          (s) => s.ip === '0.0.0.0' || s.ip === '255.255.255.255'
+        );
+        suite.assert(!hasZeroSpike, `False-positive broadcast/0.0.0.0 spike reported: ${JSON.stringify(r1Anom.data)}`);
+
+        const r1Vpn = await callTool(corpClient, 'mikrotik_inspect_isp_services', {
+          router_id: 'r1',
+          scope: 'sdwan_tunnels',
+        });
+        suite.assert(
+          r1Vpn.ok && Array.isArray(r1Vpn.data.wireguard_interfaces) && Array.isArray(r1Vpn.data.wireguard_peers),
+          `sdwan_tunnels missing wireguard_peers on r1: ${JSON.stringify(r1Vpn.data)}`
+        );
+
+        const capsWifi = await callTool(corpClient, 'mikrotik_inspect_isp_services', {
+          router_id: 'caps1',
+          scope: 'wifi_rf',
+        });
+        suite.assert(
+          capsWifi.ok &&
+            capsWifi.data.supported === true &&
+            capsWifi.data.capsman?.enabled === 'yes' &&
+            Array.isArray(capsWifi.data.remote_caps) &&
+            Array.isArray(capsWifi.data.registration_table),
+          `caps1 wifi_rf missing CAPsMAN telemetry: ${JSON.stringify(capsWifi.data)}`
+        );
+
+        const r5Ip = corpInv.getRouter('r5').host;
+        const d360 = await callTool(corpClient, 'mikrotik_run_360_diagnostics', {
+          router_id: 'r1',
+          target_ip: r5Ip,
+        });
+        suite.assert(
+          d360.ok && d360.data.mtu_blackhole_detected === false,
+          `Unexpected MTU blackhole on r1->r5: ${JSON.stringify(d360.data?.mtu_probes)}`
+        );
+
+        return {
+          r1_inspected_ifaces: r1Triage.data.l1_anomalies.total_inspected,
+          r1_dhcp_servers: r1Ipam.data.dhcp_servers.length,
+          r1_bridge_vlans: r1Switch.data.bridge_vlans.length,
+          r1_self_loops: 0,
+          r1_ignored_broadcasts: r1Anom.data.ignored_broadcast_entries,
+          caps1_capsman_enabled: capsWifi.data.capsman.enabled,
+          mtu_blackhole_detected: d360.data.mtu_blackhole_detected,
+        };
+      } finally {
+        await corpClient.close();
+        await corpBundle.close();
+      }
+    });
+
     // === FINAL ZERO-SECRET-LEAK INVARIANT ===
     await suite.test('Zero-Leak', 'Zero plaintext router passwords appeared in any output, error, or stderr', async () => {
       const leakCount = suite.scanSecretLeaks();

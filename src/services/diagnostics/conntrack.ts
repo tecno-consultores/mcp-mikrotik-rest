@@ -10,6 +10,12 @@ export interface TrafficAnomalyParams {
 }
 
 const MAX_CONNTRACK_SAMPLE_ROWS = 2000;
+const NON_UNICAST_NOISE_IPS: ReadonlySet<string> = new Set([
+  '0.0.0.0',
+  '255.255.255.255',
+  '::',
+  'unknown',
+]);
 
 interface IpAggregate {
   conns: number;
@@ -41,21 +47,47 @@ function addAggregate(map: Map<string, IpAggregate>, ip: string, packets: number
   map.set(ip, existing);
 }
 
+function isNoiseEndpoint(srcIp: string, dstIp: string): boolean {
+  return NON_UNICAST_NOISE_IPS.has(srcIp) || NON_UNICAST_NOISE_IPS.has(dstIp);
+}
+
+function readPacketPair(row: Record<string, unknown>): {
+  readonly orig: number;
+  readonly repl: number;
+} {
+  return {
+    orig: parseRouterOsNumber(row['orig-packets']) ?? 0,
+    repl: parseRouterOsNumber(row['repl-packets']) ?? 0,
+  };
+}
+
 function aggregateConnections(rows: readonly Record<string, unknown>[]): {
   readonly bySrc: Map<string, IpAggregate>;
   readonly byDst: Map<string, IpAggregate>;
+  readonly ignoredBroadcastEntries: number;
 } {
   const bySrc = new Map<string, IpAggregate>();
   const byDst = new Map<string, IpAggregate>();
+  let ignoredBroadcastEntries = 0;
   for (const row of rows) {
     const srcIp = stripPortFromEndpoint(row['src-address']);
     const dstIp = stripPortFromEndpoint(row['dst-address']);
-    const origPkts = parseRouterOsNumber(row['orig-packets']) ?? 0;
-    const replPkts = parseRouterOsNumber(row['repl-packets']) ?? 0;
-    addAggregate(bySrc, srcIp, origPkts);
-    addAggregate(byDst, dstIp, replPkts);
+    if (isNoiseEndpoint(srcIp, dstIp)) {
+      ignoredBroadcastEntries += 1;
+      continue;
+    }
+    const pkts = readPacketPair(row);
+    addAggregate(bySrc, srcIp, pkts.orig);
+    addAggregate(byDst, dstIp, pkts.repl);
   }
-  return { bySrc, byDst };
+  return { bySrc, byDst, ignoredBroadcastEntries };
+}
+
+function compareSpikes(
+  a: { readonly connections: number; readonly packets: number },
+  b: { readonly connections: number; readonly packets: number }
+): number {
+  return b.connections - a.connections || b.packets - a.packets;
 }
 
 function extractSpikes(
@@ -70,7 +102,7 @@ function extractSpikes(
       spikes.push({ ip, connections: agg.conns, packets: agg.packets });
     }
   }
-  return spikes.toSorted((a, b) => b.connections - a.connections).slice(0, 20);
+  return spikes.toSorted(compareSpikes).slice(0, 20);
 }
 
 function buildConntrackStats(
@@ -109,12 +141,13 @@ export async function detectTrafficAnomalies(
   ]);
   const conntrack = buildConntrackStats(tracking, rawConns.length);
   const sample = rawConns.slice(0, MAX_CONNTRACK_SAMPLE_ROWS);
-  const { bySrc, byDst } = aggregateConnections(sample);
+  const { bySrc, byDst, ignoredBroadcastEntries } = aggregateConnections(sample);
   return {
     router_id: client.router.router_id,
     conntrack,
     sample_size: sample.length,
     sampled: conntrack.total_entries > sample.length,
+    ignored_broadcast_entries: ignoredBroadcastEntries,
     source_spikes: extractSpikes(bySrc, thresholdConns, thresholdPps),
     destination_spikes: extractSpikes(byDst, thresholdConns, thresholdPps),
   };
