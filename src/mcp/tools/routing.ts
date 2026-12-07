@@ -8,6 +8,7 @@ import {
   inspectRoutingDeep,
   queryBgpLookingGlass,
 } from '../../services/routing.js';
+import { TOOL_OUTPUT_SCHEMAS } from '../outputSchemas.js';
 import {
   ROUTER_ID_SCHEMA,
   parseStrictToolArgs,
@@ -16,6 +17,7 @@ import {
   stripUndefinedKeys,
   toDualToolResult,
 } from '../schemas.js';
+import { getAuthorizedRouterClient } from '../toolProfiles.js';
 import { TOOL_ANNOTATIONS } from './annotations.js';
 import type { RegisteredToolSpec } from './types.js';
 
@@ -61,11 +63,12 @@ export const ROUTING_TOOLS: readonly RegisteredToolSpec[] = [
           protocol: { type: 'string', enum: ['bgp', 'ospf', 'all'] },
         },
       },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_inspect_routing_bgp_ospf!,
     },
     handler: async (ctx, rawArgs) => {
       const args = parseStrictToolArgs(BGP_OSPF_SCHEMA, rawArgs);
       const data = await inspectRoutingBgpOspf(
-        ctx.clients.getClient(args.router_id),
+        getAuthorizedRouterClient(ctx, args.router_id),
         args.protocol
       );
       return toDualToolResult(data);
@@ -90,11 +93,12 @@ export const ROUTING_TOOLS: readonly RegisteredToolSpec[] = [
           peer_session: { type: 'string' },
         },
       },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_query_bgp_looking_glass!,
     },
     handler: async (ctx, rawArgs) => {
       const { router_id, ...rest } = parseStrictToolArgs(LOOKING_GLASS_SCHEMA, rawArgs);
       const data = await queryBgpLookingGlass(
-        ctx.clients.getClient(router_id),
+        getAuthorizedRouterClient(ctx, router_id),
         stripUndefinedKeys(rest)
       );
       return toDualToolResult(data, { allowlistKeys: BGP_COMMUNITY_ALLOWLIST });
@@ -118,11 +122,12 @@ export const ROUTING_TOOLS: readonly RegisteredToolSpec[] = [
           limit: { type: 'integer', minimum: 1, maximum: 100 },
         },
       },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_inspect_routing_deep!,
     },
     handler: async (ctx, rawArgs) => {
       const { router_id, ...rest } = parseStrictToolArgs(ROUTING_DEEP_SCHEMA, rawArgs);
       const data = await inspectRoutingDeep(
-        ctx.clients.getClient(router_id),
+        getAuthorizedRouterClient(ctx, router_id),
         stripUndefinedKeys(rest)
       );
       return toDualToolResult(data);

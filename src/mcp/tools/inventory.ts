@@ -7,8 +7,10 @@ import {
   getRouterHealth,
   inspectInterfacesAndL1,
   listFleetRouters,
+  type ListRoutersFilter,
 } from '../../services/diagnostics.js';
 import { getL2Topology } from '../../services/topology.js';
+import { TOOL_OUTPUT_SCHEMAS } from '../outputSchemas.js';
 import {
   ROUTER_ID_SCHEMA,
   ROUTER_ROLE_SCHEMA,
@@ -18,6 +20,7 @@ import {
   stripUndefinedKeys,
   toDualToolResult,
 } from '../schemas.js';
+import { createScopedInventoryView, getAuthorizedRouterClient } from '../toolProfiles.js';
 import { TOOL_ANNOTATIONS } from './annotations.js';
 import type { RegisteredToolSpec } from './types.js';
 
@@ -61,7 +64,7 @@ export const INVENTORY_TOOLS: readonly RegisteredToolSpec[] = [
     definition: {
       name: 'mikrotik_list_routers',
       description:
-        'List configured MikroTik routers with live bounded HTTPS reachability, model/version, and TLS/TOFU mode (zero secrets).',
+        'List configured MikroTik routers with live bounded HTTPS reachability, circuit breaker state, model/version, and TLS/TOFU mode (zero secrets).',
       annotations: TOOL_ANNOTATIONS.mikrotik_list_routers!,
       inputSchema: {
         type: 'object',
@@ -75,15 +78,16 @@ export const INVENTORY_TOOLS: readonly RegisteredToolSpec[] = [
           tag: { type: 'string' },
         },
       },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_list_routers!,
     },
     handler: async (ctx, rawArgs) => {
       const args = parseStrictToolArgs(LIST_ROUTERS_SCHEMA, rawArgs);
-      const data = await listFleetRouters(
-        ctx.inventory,
-        ctx.clients,
-        ctx.statusCache,
-        stripUndefinedKeys(args)
-      );
+      const filter: ListRoutersFilter = {
+        ...(stripUndefinedKeys(args) as ListRoutersFilter),
+        ...(ctx.principal ? { principal: ctx.principal } : {}),
+        circuit_breaker_lookup: ctx.clients,
+      };
+      const data = await listFleetRouters(ctx.inventory, ctx.clients, ctx.statusCache, filter);
       return toDualToolResult(data);
     },
   },
@@ -93,7 +97,7 @@ export const INVENTORY_TOOLS: readonly RegisteredToolSpec[] = [
     definition: {
       name: 'mikrotik_get_router_health',
       description:
-        'Inspect RouterOS v7 CPU, RAM, uptime, HDD, hardware sensors, and RouterBOARD metadata with CHR graceful degradation.',
+        'Inspect RouterOS v7 CPU, RAM, uptime, HDD, hardware sensors, RouterBOARD metadata, and TLS certificate summary with CHR graceful degradation.',
       annotations: TOOL_ANNOTATIONS.mikrotik_get_router_health!,
       inputSchema: {
         type: 'object',
@@ -101,10 +105,11 @@ export const INVENTORY_TOOLS: readonly RegisteredToolSpec[] = [
         required: ['router_id'],
         properties: { router_id: { type: 'string' } },
       },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_get_router_health!,
     },
     handler: async (ctx, rawArgs) => {
       const args = parseStrictToolArgs(ROUTER_ONLY_SCHEMA, rawArgs);
-      const report = await getRouterHealth(ctx.clients.getClient(args.router_id));
+      const report = await getRouterHealth(getAuthorizedRouterClient(ctx, args.router_id));
       return toDualToolResult(report as unknown as Record<string, unknown>);
     },
   },
@@ -125,11 +130,12 @@ export const INVENTORY_TOOLS: readonly RegisteredToolSpec[] = [
           interface_name: { type: 'string' },
         },
       },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_check_sfp_optical_ddm!,
     },
     handler: async (ctx, rawArgs) => {
       const args = parseStrictToolArgs(SFP_SCHEMA, rawArgs);
       const data = await checkSfpOpticalDdm(
-        ctx.clients.getClient(args.router_id),
+        getAuthorizedRouterClient(ctx, args.router_id),
         args.interface_name
       );
       return toDualToolResult(data);
@@ -154,11 +160,12 @@ export const INVENTORY_TOOLS: readonly RegisteredToolSpec[] = [
           only_anomalies: { type: 'boolean' },
         },
       },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_inspect_interfaces_and_l1!,
     },
     handler: async (ctx, rawArgs) => {
       const { router_id, ...rest } = parseStrictToolArgs(L1_SCHEMA, rawArgs);
       const data = await inspectInterfacesAndL1(
-        ctx.clients.getClient(router_id),
+        getAuthorizedRouterClient(ctx, router_id),
         stripUndefinedKeys(rest)
       );
       return toDualToolResult(data);
@@ -180,10 +187,15 @@ export const INVENTORY_TOOLS: readonly RegisteredToolSpec[] = [
           include_poe: { type: 'boolean' },
         },
       },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_get_l2_topology!,
     },
     handler: async (ctx, rawArgs) => {
       const args = parseStrictToolArgs(L2_TOPO_SCHEMA, rawArgs);
-      const data = await getL2Topology(ctx.inventory, ctx.clients, stripUndefinedKeys(args));
+      if (args.router_id !== undefined) {
+        ctx.inventory.assertRouterVisible(args.router_id, ctx.principal);
+      }
+      const scopedInv = createScopedInventoryView(ctx.inventory, ctx.principal);
+      const data = await getL2Topology(scopedInv, ctx.clients, stripUndefinedKeys(args));
       return toDualToolResult(data);
     },
   },

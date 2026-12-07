@@ -14,6 +14,10 @@ import {
   assertAllowedLlmsUrl,
   safeExternalFetch,
 } from '../security/ssrfGuard.js';
+import {
+  getBestEffortCertificatesSummary,
+  type CertificatesHealthSummary,
+} from '../services/certLifecycle.js';
 import { getDoctorIdeMcpTargets } from '../utils/ideConfigPaths.js';
 import { PACKAGE_NAME, PACKAGE_VERSION } from '../utils/version.js';
 import {
@@ -41,12 +45,23 @@ const MIN_ROUTEROS_VERSION = {
   raw: '7.13.0',
 };
 
+export interface DoctorCertificateSummary {
+  readonly status: CertificatesHealthSummary['status'];
+  readonly total: number;
+  readonly warn: number;
+  readonly critical: number;
+  readonly expired: number;
+  readonly expiring_soon: number;
+  readonly soonest_expiry_days: number | null;
+}
+
 export interface DoctorCheckResult {
   readonly router_id: string;
   readonly reachable: boolean;
   readonly routeros_version?: string;
   readonly meets_min_713: boolean;
   readonly cis_policy_ready: boolean;
+  readonly certificates?: DoctorCertificateSummary;
   readonly error?: string;
 }
 
@@ -191,6 +206,18 @@ function inspectSkillStamps(homeDir: string): DoctorReport['skill_stamps'] {
   return stamps;
 }
 
+function toDoctorCertSummary(cert: CertificatesHealthSummary): DoctorCertificateSummary {
+  return {
+    status: cert.status,
+    total: cert.total,
+    warn: cert.warn,
+    critical: cert.critical,
+    expired: cert.expired,
+    expiring_soon: cert.expiring_soon,
+    soonest_expiry_days: cert.soonest_expiry_days,
+  };
+}
+
 async function checkSingleRouterDoctor(
   routerId: string,
   clients: MikrotikClientRegistry
@@ -201,13 +228,17 @@ async function checkSingleRouterDoctor(
     const verStr = typeof res.version === 'string' ? res.version : 'unknown';
     const parsed = parseRouterOsVersion(verStr);
     const meetsMin = parsed !== null && compareRouterOsVersions(parsed, MIN_ROUTEROS_VERSION) >= 0;
-    const cisReady = await checkCisPolicyReady(client);
+    const [cisReady, certSummary] = await Promise.all([
+      checkCisPolicyReady(client),
+      getBestEffortCertificatesSummary(client, routerId),
+    ]);
     return {
       router_id: routerId,
       reachable: true,
       routeros_version: verStr,
       meets_min_713: meetsMin,
       cis_policy_ready: cisReady,
+      certificates: toDoctorCertSummary(certSummary),
     };
   } catch (err) {
     return {
@@ -312,6 +343,28 @@ async function probeDoctorRouters(
   }
 }
 
+function formatCertAlertDetail(certs: DoctorCertificateSummary): string {
+  const soonest =
+    certs.soonest_expiry_days !== null ? `,soonest=${certs.soonest_expiry_days}d` : '';
+  return ` tls_certs=${certs.status}(critical=${certs.critical},warn=${certs.warn}${soonest})`;
+}
+
+function formatDoctorCertSuffix(certs: DoctorCertificateSummary | undefined): string {
+  if (!certs) {
+    return '';
+  }
+  if (certs.status === 'WARN' || certs.status === 'CRITICAL') {
+    return formatCertAlertDetail(certs);
+  }
+  return ` tls_certs=${certs.status}`;
+}
+
+function formatDoctorRouterLine(r: DoctorCheckResult): string {
+  const routerErr = r.error ? ` error="${r.error}"` : '';
+  const certSuffix = formatDoctorCertSuffix(r.certificates);
+  return `  - router ${r.router_id}: reachable=${r.reachable} version=${r.routeros_version ?? 'n/a'} >=7.13=${r.meets_min_713} cis_policy=${r.cis_policy_ready}${certSuffix}${routerErr}`;
+}
+
 function formatDoctorText(report: DoctorReport): string {
   const errSuffix = report.inventory_error ? ` (${report.inventory_error})` : '';
   const lines = [
@@ -324,13 +377,8 @@ function formatDoctorText(report: DoctorReport): string {
     `  IDE Configs:     ${report.ide_configs.length}`,
     `  Skill Stamps:    ${report.skill_stamps.length}`,
     `  npmjs Latest:    ${report.npmjs_latest}`,
+    ...report.routers.map(formatDoctorRouterLine),
   ];
-  for (const r of report.routers) {
-    const routerErr = r.error ? ` error="${r.error}"` : '';
-    lines.push(
-      `  - router ${r.router_id}: reachable=${r.reachable} version=${r.routeros_version ?? 'n/a'} >=7.13=${r.meets_min_713} cis_policy=${r.cis_policy_ready}${routerErr}`
-    );
-  }
   return `${lines.join('\n')}\n`;
 }
 

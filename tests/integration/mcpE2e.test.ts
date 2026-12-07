@@ -56,7 +56,7 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
     };
   }
 
-  it('passes SDK InMemoryTransport contract in read-only mode (21 tools, 10 prompts, 3 resources, mutations blocked)', async () => {
+  it('passes SDK InMemoryTransport contract in read-only mode (24 tools, 10 prompts, 5 resources, mutations blocked)', async () => {
     const env = makeEnv(false);
     const inv = loadFleetInventory(parseRuntimeEnv(env), env);
     const bundle = createMikrotikRuntimeBundle(inv, {
@@ -69,7 +69,7 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
     try {
       const toolsRes = await client.listTools();
-      expect(toolsRes.tools).toHaveLength(21);
+      expect(toolsRes.tools).toHaveLength(24);
       for (const t of toolsRes.tools) {
         expect(t.annotations?.readOnlyHint).toBe(true);
         expect(t.annotations?.destructiveHint).toBe(false);
@@ -170,9 +170,9 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
       expect(gotPrompt.messages[0]?.content.type).toBe('text');
       expect((gotPrompt.messages[0]?.content as { text: string }).text).not.toContain('\n');
 
-      // 3 mikrotik:// resources
+      // 5 mikrotik:// resources (3 core + 2 anti-XSS UI widgets)
       const resourcesRes = await client.listResources();
-      expect(resourcesRes.resources).toHaveLength(3);
+      expect(resourcesRes.resources).toHaveLength(5);
       const skillRes = await client.readResource({ uri: RESOURCE_URI_SKILL });
       expect(skillRes.contents[0]?.mimeType).toBe('text/markdown');
       expect((skillRes.contents[0] as { text: string }).text.length).toBeLessThan(20 * 1024);
@@ -189,7 +189,7 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
     }
   });
 
-  it('exposes all 25 tools when mutations are enabled and executes full tool surface', async () => {
+  it('exposes all 29 tools when mutations are enabled and executes full tool surface', async () => {
     const env = makeEnv(true);
     const inv = loadFleetInventory(parseRuntimeEnv(env), env);
     const bundle = createMikrotikRuntimeBundle(inv, {
@@ -202,7 +202,7 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
     try {
       const toolsRes = await client.listTools();
-      expect(toolsRes.tools).toHaveLength(25);
+      expect(toolsRes.tools).toHaveLength(29);
 
       const planRes = await client.callTool({
         name: 'mikrotik_plan_network_change',
@@ -389,7 +389,7 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
       expect(rpcRes.headers.get('x-content-type-options')).toBe('nosniff');
       expect(rpcRes.headers.get('x-frame-options')).toBe('DENY');
       const rpcJson = (await rpcRes.json()) as { result?: { tools?: unknown[] } };
-      expect(rpcJson.result?.tools).toHaveLength(21);
+      expect(rpcJson.result?.tools).toHaveLength(24);
 
       // Verify audit log written and contains no Bearer token
       const auditContent = fs.readFileSync(auditFile, 'utf8');
