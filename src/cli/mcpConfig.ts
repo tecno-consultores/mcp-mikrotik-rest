@@ -243,6 +243,7 @@ function buildGooseYamlSnippet(npxArgs: readonly string[]): string {
     '      MIKROTIK_HOST: "https://192.168.88.1"',
     '      MIKROTIK_USERNAME: "mcp-ro"',
     '      MIKROTIK_PASSWORD: "${MIKROTIK_PASSWORD}"',
+    '      MIKROTIK_ENABLE_MUTATIONS: "false"',
     '    enabled: true',
     '',
   ].join('\n');
@@ -338,10 +339,26 @@ function mergeJsonConfigContent(
   return `${JSON.stringify({ ...existing, [rootKey]: group }, null, 2)}\n`;
 }
 
-function isOurCodexSectionHeader(trimmedLine: string): boolean {
+function extractTomlSectionHeaderBody(trimmedLine: string): string | null {
+  if (!trimmedLine.startsWith('[')) {
+    return null;
+  }
+  const closeIdx = trimmedLine.indexOf(']');
+  if (closeIdx <= 1) {
+    return null;
+  }
+  const trailing = trimmedLine.slice(closeIdx + 1).trim();
+  if (trailing.length > 0 && !trailing.startsWith('#')) {
+    return null;
+  }
+  return trimmedLine.slice(1, closeIdx);
+}
+
+function isOurCodexSectionHeader(headerBody: string): boolean {
+  const normalized = headerBody.replaceAll(/['"\s]/g, '');
   return (
-    trimmedLine === `[mcp_servers.${MCP_SERVER_KEY}]` ||
-    trimmedLine.startsWith(`[mcp_servers.${MCP_SERVER_KEY}.`)
+    normalized === `mcp_servers.${MCP_SERVER_KEY}` ||
+    normalized.startsWith(`mcp_servers.${MCP_SERVER_KEY}.`)
   );
 }
 
@@ -349,9 +366,9 @@ function consumeCodexTomlLine(
   line: string,
   state: { skipping: boolean; changed: boolean; kept: string[] }
 ): void {
-  const trimmed = line.trim();
-  if (trimmed.startsWith('[')) {
-    state.skipping = isOurCodexSectionHeader(trimmed);
+  const headerBody = extractTomlSectionHeaderBody(line.trim());
+  if (headerBody !== null) {
+    state.skipping = isOurCodexSectionHeader(headerBody);
     state.changed = state.changed || state.skipping;
   }
   if (!state.skipping) {
@@ -391,6 +408,7 @@ function mergeGooseYamlContent(targetPath: string, npxArgs: readonly string[]): 
       MIKROTIK_HOST: 'https://192.168.88.1',
       MIKROTIK_USERNAME: 'mcp-ro',
       MIKROTIK_PASSWORD: PASS_ENV_PLACEHOLDER,
+      MIKROTIK_ENABLE_MUTATIONS: 'false',
     },
     enabled: true,
   };
@@ -432,6 +450,7 @@ function writeSecureWithBackup(
   let backupPath: string | undefined;
   if (fs.existsSync(targetPath)) {
     backupPath = `${targetPath}.bak`;
+    assertNoSymlinkSegments(homeDir, backupPath);
     fs.copyFileSync(targetPath, backupPath);
     fs.chmodSync(backupPath, 0o600);
   }
@@ -446,6 +465,7 @@ function installSingleClientFile(
   snippet: string,
   opts: { dryRun: boolean; npxArgs: readonly string[]; homeDir: string }
 ): McpConfigOutcome {
+  assertNoSymlinkSegments(opts.homeDir, targetPath);
   if (opts.dryRun) {
     return { client, status: 'dry-run', target_path: targetPath, snippet };
   }

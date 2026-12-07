@@ -5,10 +5,14 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as path from 'node:path';
+import { assertNoSymlinkSegments } from '../utils/pathGuard.js';
 import { redactSecrets } from './redactor.js';
 
 const DEFAULT_AUDIT_MAX_BYTES = 10 * 1024 * 1024;
 const MAX_TRACKED_RATE_CLIENTS = 10_000;
+const DIGITS_ONLY_RE = /^\d+$/;
+const IPV4_MAPPED_PREFIX_MASK = 0xffffn << 32n;
+const IPV4_MAPPED_HIGH_MASK = ~0xffffffffn;
 
 export interface CidrRule {
   readonly family: 4 | 6;
@@ -26,8 +30,32 @@ function parseIpv4ToBigInt(ip: string): bigint {
   return result;
 }
 
+function ipv4BigIntToString(val: bigint): string {
+  const a = (val >> 24n) & 0xffn;
+  const b = (val >> 16n) & 0xffn;
+  const c = (val >> 8n) & 0xffn;
+  const d = val & 0xffn;
+  return `${a}.${b}.${c}.${d}`;
+}
+
+function replaceEmbeddedIpv4Tail(ip: string): string {
+  const lastColon = ip.lastIndexOf(':');
+  if (lastColon === -1 || !ip.includes('.')) {
+    return ip;
+  }
+  const tail = ip.slice(lastColon + 1);
+  if (!net.isIPv4(tail)) {
+    return ip;
+  }
+  const v4 = parseIpv4ToBigInt(tail);
+  const hi = ((v4 >> 16n) & 0xffffn).toString(16);
+  const lo = (v4 & 0xffffn).toString(16);
+  return `${ip.slice(0, lastColon + 1)}${hi}:${lo}`;
+}
+
 function expandIpv6Groups(ip: string): string[] {
-  const halves = ip.split('::');
+  const pureHex = replaceEmbeddedIpv4Tail(ip.toLowerCase());
+  const halves = pureHex.split('::');
   const left = halves[0] ? halves[0].split(':') : [];
   const right = halves[1] ? halves[1].split(':') : [];
   if (halves.length === 1) {
@@ -35,15 +63,6 @@ function expandIpv6Groups(ip: string): string[] {
   }
   const missing = 8 - (left.length + right.length);
   return [...left, ...Array<string>(missing).fill('0'), ...right];
-}
-
-function normalizeIpv4MappedIpv6(ip: string): string {
-  const lower = ip.toLowerCase();
-  if (!lower.startsWith('::ffff:')) {
-    return lower;
-  }
-  const tail = lower.slice('::ffff:'.length);
-  return net.isIPv4(tail) ? tail : lower;
 }
 
 function parseIpv6ToBigInt(ip: string): bigint {
@@ -55,6 +74,41 @@ function parseIpv6ToBigInt(ip: string): bigint {
   return result;
 }
 
+function isIpv4MappedBigInt(v6: bigint): boolean {
+  return (v6 & IPV4_MAPPED_HIGH_MASK) === IPV4_MAPPED_PREFIX_MASK;
+}
+
+function parseNormalizedAddress(rawIp: string): {
+  readonly family: 4 | 6;
+  readonly value: bigint;
+  readonly wasMappedV6: boolean;
+} | null {
+  const trimmed = rawIp.trim();
+  const fam = net.isIP(trimmed);
+  if (fam === 4) {
+    return { family: 4, value: parseIpv4ToBigInt(trimmed), wasMappedV6: false };
+  }
+  if (fam !== 6) {
+    return null;
+  }
+  const v6 = parseIpv6ToBigInt(trimmed);
+  if (isIpv4MappedBigInt(v6)) {
+    return { family: 4, value: v6 & 0xffffffffn, wasMappedV6: true };
+  }
+  return { family: 6, value: v6, wasMappedV6: false };
+}
+
+export function canonicalizeClientIp(rawIp: string): string {
+  const parsed = parseNormalizedAddress(rawIp);
+  if (!parsed) {
+    return rawIp.trim().toLowerCase();
+  }
+  if (parsed.family === 4) {
+    return ipv4BigIntToString(parsed.value);
+  }
+  return parsed.value.toString(16).padStart(32, '0');
+}
+
 function buildMask(bits: number, prefix: number): bigint {
   if (prefix === 0) {
     return 0n;
@@ -63,8 +117,6 @@ function buildMask(bits: number, prefix: number): bigint {
   const allOnes = (1n << BigInt(bits)) - 1n;
   return (allOnes >> shift) << shift;
 }
-
-const DIGITS_ONLY_RE = /^\d+$/;
 
 function parseCidrPrefix(rawPrefix: string | undefined, bits: number, raw: string): number {
   if (rawPrefix === undefined) {
@@ -80,14 +132,6 @@ function parseCidrPrefix(rawPrefix: string | undefined, bits: number, raw: strin
   return prefix;
 }
 
-function parseIpFamily(normalizedIp: string, raw: string): 4 | 6 {
-  const family = net.isIP(normalizedIp);
-  if (family !== 4 && family !== 6) {
-    throw new Error(`Invalid CIDR IP address: '${raw}'`);
-  }
-  return family;
-}
-
 function splitCidrToken(trimmed: string): { readonly rawIp: string; readonly rawPrefix?: string } {
   const parts = trimmed.split('/');
   if (parts.length > 2) {
@@ -98,16 +142,35 @@ function splitCidrToken(trimmed: string): { readonly rawIp: string; readonly raw
     : { rawIp: parts[0] ?? '' };
 }
 
+function resolveMappedPrefix(
+  rawPrefix: string | undefined,
+  wasMappedV6: boolean,
+  trimmed: string
+): number {
+  if (!wasMappedV6 || rawPrefix === undefined) {
+    return parseCidrPrefix(rawPrefix, 32, trimmed);
+  }
+  const v6Prefix = parseCidrPrefix(rawPrefix, 128, trimmed);
+  if (v6Prefix < 96) {
+    throw new Error(`Invalid CIDR prefix length in '${trimmed}'`);
+  }
+  return v6Prefix - 96;
+}
+
 function parseSingleCidr(token: string): CidrRule {
   const trimmed = token.trim();
   const { rawIp, rawPrefix } = splitCidrToken(trimmed);
-  const normalizedIp = normalizeIpv4MappedIpv6(rawIp);
-  const family = parseIpFamily(normalizedIp, trimmed);
-  const bits = family === 4 ? 32 : 128;
-  const prefix = parseCidrPrefix(rawPrefix, bits, trimmed);
-  const ipInt = family === 4 ? parseIpv4ToBigInt(normalizedIp) : parseIpv6ToBigInt(normalizedIp);
+  const parsed = parseNormalizedAddress(rawIp);
+  if (!parsed) {
+    throw new Error(`Invalid CIDR IP address: '${trimmed}'`);
+  }
+  const bits = parsed.family === 4 ? 32 : 128;
+  const prefix =
+    parsed.family === 4
+      ? resolveMappedPrefix(rawPrefix, parsed.wasMappedV6, trimmed)
+      : parseCidrPrefix(rawPrefix, 128, trimmed);
   const mask = buildMask(bits, prefix);
-  return { family, network: ipInt & mask, mask, raw: trimmed };
+  return { family: parsed.family, network: parsed.value & mask, mask, raw: trimmed };
 }
 
 export function parseCidrList(raw: string): CidrRule[] {
@@ -122,31 +185,53 @@ export function parseCidrList(raw: string): CidrRule[] {
 }
 
 export function isIpAllowed(clientIp: string, rules: readonly CidrRule[]): boolean {
-  const normalized = normalizeIpv4MappedIpv6(clientIp.trim());
-  const family = net.isIP(normalized);
-  if (family !== 4 && family !== 6) {
+  const parsed = parseNormalizedAddress(clientIp);
+  if (!parsed) {
     return false;
   }
-  const ipInt = family === 4 ? parseIpv4ToBigInt(normalized) : parseIpv6ToBigInt(normalized);
-  return rules.some((rule) => rule.family === family && (ipInt & rule.mask) === rule.network);
+  return rules.some(
+    (rule) => rule.family === parsed.family && (parsed.value & rule.mask) === rule.network
+  );
 }
 
-function extractFirstForwardedHop(xForwardedFor: string | undefined): string | undefined {
+function extractTrustedForwardedHop(
+  xForwardedFor: string | undefined,
+  trustedProxyHops: number
+): string | undefined {
   if (typeof xForwardedFor !== 'string') {
     return undefined;
   }
-  const firstHop = xForwardedFor.split(',')[0]?.trim();
-  return firstHop && firstHop.length > 0 ? firstHop : undefined;
+  const hops = xForwardedFor
+    .split(',')
+    .map((hop) => hop.trim())
+    .filter((hop) => hop.length > 0);
+  if (hops.length === 0) {
+    return undefined;
+  }
+  const clampedHops = Math.max(1, Math.trunc(trustedProxyHops));
+  const idx = Math.max(0, hops.length - clampedHops);
+  return hops[idx];
+}
+
+function cleanRemoteAddress(remoteAddress: string | undefined): string {
+  return remoteAddress ? remoteAddress.trim() : '';
 }
 
 export function resolveClientIp(
   remoteAddress: string | undefined,
   xForwardedFor: string | undefined,
-  trustProxy: boolean
+  trustProxy: boolean,
+  trustedProxyHops = 1
 ): string {
-  const forwarded = trustProxy ? extractFirstForwardedHop(xForwardedFor) : undefined;
-  return forwarded ?? remoteAddress?.trim() ?? '';
+  if (!trustProxy) {
+    return cleanRemoteAddress(remoteAddress);
+  }
+  return (
+    extractTrustedForwardedHop(xForwardedFor, trustedProxyHops) ?? cleanRemoteAddress(remoteAddress)
+  );
 }
+
+const BEARER_SCHEME_RE = /^bearer\s+/i;
 
 export function validateBearerToken(
   authorizationHeader: string | undefined,
@@ -155,10 +240,11 @@ export function validateBearerToken(
   if (!authorizationHeader || expectedToken.length < 32) {
     return false;
   }
-  if (!authorizationHeader.startsWith('Bearer ')) {
+  const match = BEARER_SCHEME_RE.exec(authorizationHeader);
+  if (!match) {
     return false;
   }
-  const supplied = authorizationHeader.slice('Bearer '.length);
+  const supplied = authorizationHeader.slice(match[0].length);
   const a = crypto.createHash('sha256').update(supplied, 'utf8').digest();
   const b = crypto.createHash('sha256').update(expectedToken, 'utf8').digest();
   return crypto.timingSafeEqual(a, b);
@@ -168,6 +254,10 @@ export interface RateLimitDecision {
   readonly allowed: boolean;
   readonly remaining: number;
   readonly resetAtMs: number;
+}
+
+export interface BatchRateLimitDecision extends RateLimitDecision {
+  readonly deniedIndex?: number;
 }
 
 interface BucketWindow {
@@ -200,27 +290,92 @@ export class SlidingWindowRateLimiter {
     const cutoff = nowMs - this.windowMs;
     const existing = this.buckets.get(key) ?? { timestamps: [] };
     existing.timestamps = existing.timestamps.filter((ts) => ts > cutoff);
+    this.buckets.delete(key);
     this.buckets.set(key, existing);
     return existing;
   }
 
-  check(clientId: string, isMutation: boolean, nowMs: number = Date.now()): RateLimitDecision {
-    const limit = isMutation ? this.mutationLimit : this.readLimit;
-    const key = `${clientId}:${isMutation ? 'mut' : 'read'}`;
-    this.evictIfFull(key);
-    const bucket = this.pruneBucket(key, nowMs);
-    return this.evaluateBucket(bucket, limit, nowMs);
+  private limitFor(isMutation: boolean): number {
+    return isMutation ? this.mutationLimit : this.readLimit;
   }
 
-  private evaluateBucket(bucket: BucketWindow, limit: number, nowMs: number): RateLimitDecision {
-    if (bucket.timestamps.length >= limit) {
-      const oldest = bucket.timestamps[0] ?? nowMs;
+  private keyFor(clientId: string, isMutation: boolean): string {
+    return `${canonicalizeClientIp(clientId)}:${isMutation ? 'mut' : 'read'}`;
+  }
+
+  check(clientId: string, isMutation: boolean, nowMs: number = Date.now()): RateLimitDecision {
+    const res = this.checkBatch(clientId, [isMutation], nowMs);
+    return { allowed: res.allowed, remaining: res.remaining, resetAtMs: res.resetAtMs };
+  }
+
+  checkBatch(
+    clientId: string,
+    mutations: readonly boolean[],
+    nowMs: number = Date.now()
+  ): BatchRateLimitDecision {
+    const readCount = mutations.filter((m) => !m).length;
+    const mutCount = mutations.length - readCount;
+    const readDenied = this.checkCapacity(clientId, false, readCount, nowMs);
+    if (readDenied) {
+      return { ...readDenied, deniedIndex: mutations.indexOf(false) };
+    }
+    const mutDenied = this.checkCapacity(clientId, true, mutCount, nowMs);
+    if (mutDenied) {
+      return { ...mutDenied, deniedIndex: mutations.indexOf(true) };
+    }
+    const lastRead = this.commitCount(clientId, false, readCount, nowMs);
+    const lastMut = this.commitCount(clientId, true, mutCount, nowMs);
+    const active = mutCount > 0 ? lastMut : lastRead;
+    return { allowed: true, remaining: active.remaining, resetAtMs: active.resetAtMs };
+  }
+
+  private readActiveTimestamps(key: string, nowMs: number): number[] {
+    const existing = this.buckets.get(key);
+    if (!existing) {
+      return [];
+    }
+    const cutoff = nowMs - this.windowMs;
+    return existing.timestamps.filter((ts) => ts > cutoff);
+  }
+
+  private checkCapacity(
+    clientId: string,
+    isMutation: boolean,
+    needed: number,
+    nowMs: number
+  ): RateLimitDecision | null {
+    if (needed <= 0) {
+      return null;
+    }
+    const key = this.keyFor(clientId, isMutation);
+    const limit = this.limitFor(isMutation);
+    const active = this.readActiveTimestamps(key, nowMs);
+    if (active.length + needed > limit) {
+      const oldest = active[0] ?? nowMs;
       return { allowed: false, remaining: 0, resetAtMs: oldest + this.windowMs };
     }
-    bucket.timestamps.push(nowMs);
+    return null;
+  }
+
+  private commitCount(
+    clientId: string,
+    isMutation: boolean,
+    count: number,
+    nowMs: number
+  ): RateLimitDecision {
+    const limit = this.limitFor(isMutation);
+    if (count <= 0) {
+      return { allowed: true, remaining: limit, resetAtMs: nowMs + this.windowMs };
+    }
+    const key = this.keyFor(clientId, isMutation);
+    this.evictIfFull(key);
+    const bucket = this.pruneBucket(key, nowMs);
+    for (let i = 0; i < count; i += 1) {
+      bucket.timestamps.push(nowMs);
+    }
     return {
       allowed: true,
-      remaining: limit - bucket.timestamps.length,
+      remaining: Math.max(0, limit - bucket.timestamps.length),
       resetAtMs: nowMs + this.windowMs,
     };
   }
@@ -248,12 +403,19 @@ export class HttpAuditLogger {
   }
 
   private rotateIfNeeded(targetPath: string, incomingBytes: number): void {
+    const backupPath = `${targetPath}.1`;
+    const parentDir = path.dirname(targetPath);
+    assertNoSymlinkSegments(parentDir, targetPath);
+    assertNoSymlinkSegments(parentDir, backupPath);
     if (!fs.existsSync(targetPath)) {
       return;
     }
-    const stat = fs.statSync(targetPath);
+    const stat = fs.lstatSync(targetPath);
     if (stat.size + incomingBytes >= this.maxBytes) {
-      fs.renameSync(targetPath, `${targetPath}.1`);
+      fs.renameSync(targetPath, backupPath);
+      if (process.platform !== 'win32') {
+        fs.chmodSync(backupPath, 0o600);
+      }
     }
   }
 
@@ -263,8 +425,12 @@ export class HttpAuditLogger {
       process.stderr.write(line);
       return;
     }
-    fs.mkdirSync(path.dirname(this.filePath), { recursive: true, mode: 0o700 });
+    const parentDir = path.dirname(this.filePath);
+    fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
     this.rotateIfNeeded(this.filePath, Buffer.byteLength(line, 'utf8'));
     fs.appendFileSync(this.filePath, line, { encoding: 'utf8', mode: 0o600 });
+    if (process.platform !== 'win32') {
+      fs.chmodSync(this.filePath, 0o600);
+    }
   }
 }

@@ -55,6 +55,13 @@ function assertValidPortRange(num: number, name: string): number {
   return num;
 }
 
+const DIGITS_ONLY_RE = /^\d+$/;
+
+function parseStrictDigitString(raw: string): number {
+  const trimmed = raw.trim();
+  return DIGITS_ONLY_RE.test(trimmed) ? Number(trimmed) : Number.NaN;
+}
+
 export function parsePortNumber(
   raw: string | number | undefined,
   name: string
@@ -62,7 +69,7 @@ export function parsePortNumber(
   if (raw === undefined || raw === '') {
     return undefined;
   }
-  const num = typeof raw === 'number' ? raw : Number(raw);
+  const num = typeof raw === 'number' ? raw : parseStrictDigitString(raw);
   return assertValidPortRange(num, name);
 }
 
@@ -78,10 +85,11 @@ export function normalizeSha256Fingerprint(raw: string, label: string): string {
 function parseHttpsUrl(raw: string): URL {
   assertNoControlChars(raw, 'MIKROTIK_HOST');
   const trimmed = raw.trim();
-  if (trimmed.includes('://') && !trimmed.startsWith('https://')) {
+  const lower = trimmed.toLowerCase();
+  if (lower.includes('://') && !lower.startsWith('https://')) {
     throw new ConfigValidationError('Only HTTPS scheme is allowed for MikroTik RouterOS hosts.');
   }
-  const candidate = trimmed.startsWith('https://') ? trimmed : `https://${trimmed}`;
+  const candidate = lower.startsWith('https://') ? trimmed : `https://${trimmed}`;
   try {
     return new URL(candidate);
   } catch {
@@ -150,6 +158,7 @@ export interface HttpRuntimeConfig {
   readonly bearerToken?: string;
   readonly allowedCidrs?: string;
   readonly trustProxy: boolean;
+  readonly trustedProxyHops: number;
   readonly auditLogPath?: string;
   readonly auditMaxBytes: number;
 }
@@ -176,11 +185,32 @@ function parseLogLevel(raw: string | undefined): LogLevel {
   return parsed.data;
 }
 
+function isInRange(val: number, min: number, max: number): boolean {
+  return Number.isInteger(val) && val >= min && val <= max;
+}
+
+function parseBoundedInt(
+  raw: string | undefined,
+  bounds: { readonly defaultValue: number; readonly min: number; readonly max: number },
+  name: string
+): number {
+  if (raw === undefined || raw === '') {
+    return bounds.defaultValue;
+  }
+  const parsed = parseStrictDigitString(raw);
+  if (!isInRange(parsed, bounds.min, bounds.max)) {
+    throw new ConfigValidationError(
+      `${name} must be an integer between ${bounds.min} and ${bounds.max}.`
+    );
+  }
+  return parsed;
+}
+
 function parsePositiveInt(raw: string | undefined, defaultValue: number, name: string): number {
   if (raw === undefined || raw === '') {
     return defaultValue;
   }
-  const parsed = Number(raw);
+  const parsed = parseStrictDigitString(raw);
   if (!Number.isInteger(parsed) || parsed < 1024) {
     throw new ConfigValidationError(`${name} must be an integer >= 1024.`);
   }
@@ -195,7 +225,7 @@ function parseOptionalClean(raw: string | undefined, name: string): string | und
 }
 
 export function expandLeadingTilde(rawPath: string, homeDir: string = os.homedir()): string {
-  if (rawPath === '~' || rawPath.startsWith('~/')) {
+  if (rawPath === '~' || rawPath.startsWith('~/') || rawPath.startsWith('~\\')) {
     return path.join(homeDir, rawPath.slice(2));
   }
   return rawPath;
@@ -222,6 +252,11 @@ function parseHttpConfig(env: NodeJS.ProcessEnv, cliPort?: number): HttpRuntimeC
     ...optionalProp('bearerToken', bearerToken),
     ...optionalProp('allowedCidrs', allowedCidrs),
     trustProxy: parseStrictEnvBoolean(env.MCP_HTTP_TRUST_PROXY, false, 'MCP_HTTP_TRUST_PROXY'),
+    trustedProxyHops: parseBoundedInt(
+      env.MCP_HTTP_TRUSTED_PROXY_HOPS,
+      { defaultValue: 1, min: 1, max: 10 },
+      'MCP_HTTP_TRUSTED_PROXY_HOPS'
+    ),
     ...optionalProp('auditLogPath', auditLogPath),
     auditMaxBytes: parsePositiveInt(
       env.MCP_HTTP_AUDIT_MAX_BYTES,

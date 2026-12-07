@@ -114,57 +114,105 @@ export function parseServeArgs(args: readonly string[]): ParsedServeArgs {
   return state;
 }
 
+function installShutdownHooks(cleanup: () => Promise<void>): void {
+  let shuttingDown = false;
+  const onSignal = (): void => {
+    if (shuttingDown) {
+      return;
+    }
+    shuttingDown = true;
+    void cleanup().finally(() => process.exit(0));
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
+}
+
+function assertConsistentServeFlags(parsed: ParsedServeArgs): void {
+  if (parsed.explicitStdio && parsed.transport === 'http') {
+    throw new Error('Cannot combine --stdio with --transport http.');
+  }
+}
+
+async function launchServeTransport(
+  parsed: ParsedServeArgs,
+  bundle: ReturnType<typeof createMikrotikRuntimeBundle>
+): Promise<void> {
+  if (parsed.transport === 'http') {
+    const httpSrv = await startStatelessHttpMcpServer(bundle, parsed.port);
+    installShutdownHooks(async () => {
+      await httpSrv.close();
+      await bundle.close();
+    });
+    return;
+  }
+  const mcpSrv = await startStdioMcpServer(bundle);
+  installShutdownHooks(async () => {
+    await mcpSrv.close();
+    await bundle.close();
+  });
+  process.stdin.once('end', () => {
+    void bundle.close();
+  });
+}
+
+function shouldShowTtyHelp(parsed: ParsedServeArgs, isTTY: boolean): boolean {
+  return parsed.transport === 'stdio' && !parsed.explicitStdio && isTTY;
+}
+
 async function runServeCommand(
   args: readonly string[],
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  isTTY = false
 ): Promise<CliCommandOutput | null> {
   if (hasHelpFlag(args)) {
     return { exitCode: 0, output: renderSubcommandHelpText('serve') };
   }
   const parsed = parseServeArgs(args);
+  assertConsistentServeFlags(parsed);
+  if (shouldShowTtyHelp(parsed, isTTY)) {
+    return { exitCode: 0, output: renderMainHelpText() };
+  }
   const cfg = parseRuntimeEnv(env, {
     readOnly: parsed.readOnly,
     ...(parsed.port !== undefined ? { httpPort: parsed.port } : {}),
   });
   const logger = createStderrLogger(cfg.logLevel);
-  const inventory = loadFleetInventory(cfg, env, logger);
-  const bundle = createMikrotikRuntimeBundle(inventory, { logger });
-  if (parsed.transport === 'http') {
-    await startStatelessHttpMcpServer(bundle, parsed.port);
-  } else {
-    await startStdioMcpServer(bundle);
-  }
+  const bundle = createMikrotikRuntimeBundle(loadFleetInventory(cfg, env, logger), { logger });
+  await launchServeTransport(parsed, bundle);
   return null;
+}
+
+function buildUnknownCommandOutput(subName: string): CliCommandOutput {
+  const allNames = CLI_COMMAND_CATALOG.flatMap((c) => [c.name, ...c.aliases]);
+  const suggestion = suggestClosestToken(subName, allNames);
+  const hint = suggestion ? ` Did you mean '${suggestion}'?` : '';
+  return { exitCode: 1, output: `Unknown command '${subName}'.${hint}\n`, isError: true };
 }
 
 async function dispatchSubcommand(
   subName: string,
   rest: readonly string[],
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  isTTY = false
 ): Promise<CliCommandOutput | null> {
   const spec = findSubcommandSpec(subName);
   if (!spec) {
-    const allNames = CLI_COMMAND_CATALOG.flatMap((c) => [c.name, ...c.aliases]);
-    const suggestion = suggestClosestToken(subName, allNames);
-    const hint = suggestion ? ` Did you mean '${suggestion}'?` : '';
-    return { exitCode: 1, output: `Unknown command '${subName}'.${hint}\n`, isError: true };
+    return buildUnknownCommandOutput(subName);
   }
-  const syncHandlers: Readonly<Record<string, () => CliCommandOutput>> = {
+  const handlers: Readonly<
+    Record<string, () => CliCommandOutput | Promise<CliCommandOutput | null>>
+  > = {
     'init-inventory': () => runInitInventoryCli(rest),
     'install-skill': () => runInstallSkillCli(rest),
     'mcp-config': () => runMcpConfigCli(rest),
     upgrade: () => runUpgradeCli(rest),
     uninstall: () => runUninstallCli(rest),
     completion: () => runCompletionCli(rest),
+    doctor: () => runDoctorCli(rest, { env }),
+    serve: () => runServeCommand(rest, env, isTTY),
   };
-  const syncHandler = syncHandlers[spec.name];
-  if (syncHandler) {
-    return syncHandler();
-  }
-  if (spec.name === 'doctor') {
-    return runDoctorCli(rest, { env });
-  }
-  return runServeCommand(rest, env);
+  const handler = handlers[spec.name] ?? (() => runServeCommand(rest, env, isTTY));
+  return handler();
 }
 
 function isMetaHelpTrigger(args: readonly string[], isTTY: boolean): boolean {
@@ -198,13 +246,14 @@ function checkForbiddenSecretFlags(argv: readonly string[]): CliCommandOutput | 
 
 async function routeCliArgs(
   argv: readonly string[],
-  env: NodeJS.ProcessEnv
+  env: NodeJS.ProcessEnv,
+  isTTY: boolean
 ): Promise<CliCommandOutput | null> {
   const first = argv[0];
   if (!first || first.startsWith('-')) {
-    return runServeCommand(argv, env);
+    return runServeCommand(argv, env, isTTY);
   }
-  return dispatchSubcommand(first, argv.slice(1), env);
+  return dispatchSubcommand(first, argv.slice(1), env, isTTY);
 }
 
 function evaluateEarlyExit(argv: readonly string[], isTTY: boolean): CliCommandOutput | null {
@@ -220,7 +269,7 @@ export async function runCli(
   if (early) {
     return early;
   }
-  return routeCliArgs(argv, options.env ?? process.env);
+  return routeCliArgs(argv, options.env ?? process.env, isTTY);
 }
 
 function safeRealPath(target: string): string {

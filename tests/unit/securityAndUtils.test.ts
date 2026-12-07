@@ -80,8 +80,8 @@ afterEach(() => {
 });
 
 describe('security/redactor', () => {
-  it('redacts all 25 secret key substrings with NFKC and hyphen normalization', () => {
-    expect(SECRET_KEY_SUBSTRINGS).toHaveLength(25);
+  it('redacts all 28 secret key substrings with NFKC and hyphen normalization', () => {
+    expect(SECRET_KEY_SUBSTRINGS).toHaveLength(28);
     expect(normalizeSecretKey('tcp-md5-key')).toBe('tcp_md5_key');
     expect(normalizeSecretKey('ＰＡＳＳＷＯＲＤ')).toBe('password');
     for (const sub of SECRET_KEY_SUBSTRINGS) {
@@ -280,7 +280,8 @@ describe('security/httpAuth', () => {
 
   it('validates client IP proxy trust and constant-time Bearer token', () => {
     expect(resolveClientIp('127.0.0.1', '203.0.113.5, 10.0.0.1', false)).toBe('127.0.0.1');
-    expect(resolveClientIp('127.0.0.1', '203.0.113.5, 10.0.0.1', true)).toBe('203.0.113.5');
+    expect(resolveClientIp('127.0.0.1', '203.0.113.5, 10.0.0.1', true)).toBe('10.0.0.1');
+    expect(resolveClientIp('127.0.0.1', '203.0.113.5, 10.0.0.1', true, 2)).toBe('203.0.113.5');
     expect(resolveClientIp('127.0.0.1', '   ', true)).toBe('127.0.0.1');
     expect(resolveClientIp(undefined, undefined, false)).toBe('');
 

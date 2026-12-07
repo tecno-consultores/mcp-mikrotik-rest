@@ -45,18 +45,7 @@ function assertSegmentNotSymlink(segmentPath: string): boolean {
   return true;
 }
 
-export function assertNoSymlinkSegments(rootDir: string, targetPath: string): void {
-  assertNoNullByte(rootDir);
-  assertNoNullByte(targetPath);
-  const resolvedRoot = path.resolve(rootDir);
-  const resolvedTarget = path.resolve(targetPath);
-  if (!isPathInsideRoot(resolvedRoot, resolvedTarget)) {
-    throw new PathGuardError(`Path '${targetPath}' escapes root '${rootDir}'.`);
-  }
-  const rel = path.relative(resolvedRoot, resolvedTarget);
-  if (rel === '') {
-    return;
-  }
+function walkNonSymlinkSegments(resolvedRoot: string, rel: string): void {
   let current = resolvedRoot;
   for (const segment of rel.split(path.sep)) {
     current = path.join(current, segment);
@@ -66,16 +55,55 @@ export function assertNoSymlinkSegments(rootDir: string, targetPath: string): vo
   }
 }
 
+export function assertNoSymlinkSegments(rootDir: string, targetPath: string): void {
+  assertNoNullByte(rootDir);
+  assertNoNullByte(targetPath);
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedTarget = path.resolve(targetPath);
+  if (!isPathInsideRoot(resolvedRoot, resolvedTarget)) {
+    throw new PathGuardError(`Path '${targetPath}' escapes root '${rootDir}'.`);
+  }
+  if (!assertSegmentNotSymlink(resolvedRoot)) {
+    return;
+  }
+  const rel = path.relative(resolvedRoot, resolvedTarget);
+  if (rel !== '') {
+    walkNonSymlinkSegments(resolvedRoot, rel);
+  }
+}
+
+export function assertParentSegmentsNoSymlink(rootDir: string, targetPath: string): void {
+  assertNoNullByte(rootDir);
+  assertNoNullByte(targetPath);
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedTarget = path.resolve(targetPath);
+  if (!isPathInsideRoot(resolvedRoot, resolvedTarget)) {
+    throw new PathGuardError(`Path '${targetPath}' escapes root '${rootDir}'.`);
+  }
+  const parentDir = path.dirname(resolvedTarget);
+  if (isPathInsideRoot(resolvedRoot, parentDir)) {
+    assertNoSymlinkSegments(resolvedRoot, parentDir);
+  }
+}
+
+function safeRealpath(target: string, label: string): string {
+  try {
+    return fs.realpathSync(target);
+  } catch {
+    throw new PathGuardError(`Cannot resolve ${label} inside baselines directory.`);
+  }
+}
+
 export function resolveContainedRealPath(rootDir: string, candidatePath: string): string {
   assertNoNullByte(rootDir);
   assertNoNullByte(candidatePath);
-  const realRoot = fs.realpathSync(path.resolve(rootDir));
+  const realRoot = safeRealpath(path.resolve(rootDir), 'baselines root');
   const resolvedCandidate = path.resolve(realRoot, candidatePath);
-  if (!isPathInsideRoot(realRoot, resolvedCandidate)) {
+  if (!isPathInsideRoot(realRoot, resolvedCandidate) || resolvedCandidate === realRoot) {
     throw new PathGuardError(`Path '${candidatePath}' escapes baselines directory.`);
   }
-  const realTarget = fs.realpathSync(resolvedCandidate);
-  if (!isPathInsideRoot(realRoot, realTarget)) {
+  const realTarget = safeRealpath(resolvedCandidate, `'${candidatePath}'`);
+  if (!isPathInsideRoot(realRoot, realTarget) || realTarget === realRoot) {
     throw new PathGuardError(`Resolved symlink '${candidatePath}' escapes baselines directory.`);
   }
   return realTarget;

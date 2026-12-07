@@ -12,7 +12,10 @@ export const SECRET_KEY_SUBSTRINGS: readonly string[] = Object.freeze([
   'pre_shared_key',
   'tcp_md5_key',
   'auth_key',
+  'enc_key',
   'encryption_key',
+  'static_key',
+  'cak',
   'wpa_pre_shared_key',
   'wpa2_pre_shared_key',
   'wpa_key',
@@ -42,7 +45,7 @@ export interface RedactOptions {
   readonly allowlistKeys?: ReadonlySet<string>;
 }
 
-const URL_CREDS_RE = /(https?:\/\/[^/\s:@]+:)[^/\s@]+@/gi;
+const URL_CREDS_RE = /(https?:\/\/[^/\s:@]+:)[^/\s]+@/gi;
 const BEARER_RE = /\b(Bearer)\s+[a-z0-9._~+/-]+=*/gi;
 const BASIC_RE = /\b(Basic)\s+[a-z0-9+/]+=*/gi;
 const AUTH_SCHEME_KV_RE = /\b(authorization\s*[:=]\s*)(?:Bearer|Basic|Token|ApiKey|Digest)\s+\S+/gi;
@@ -115,6 +118,10 @@ function redactPlainObject(
   return output;
 }
 
+function isPreservedNonPlainObject(value: object): boolean {
+  return value instanceof Date || value instanceof RegExp || Buffer.isBuffer(value);
+}
+
 function redactErrorObject(err: Error): Record<string, unknown> {
   const record: Record<string, unknown> = {
     name: err.name,
@@ -124,7 +131,28 @@ function redactErrorObject(err: Error): Record<string, unknown> {
   if (typeof code === 'string') {
     record.code = code;
   }
+  const cause = (err as { cause?: unknown }).cause;
+  if (cause !== undefined) {
+    record.cause = redactErrorMessage(cause);
+  }
   return record;
+}
+
+function dispatchRedactObject(
+  value: object,
+  seen: WeakSet<object>,
+  options?: RedactOptions
+): unknown {
+  if (Array.isArray(value)) {
+    return value.map((item) => redactInner(item, seen, options));
+  }
+  if (value instanceof Error) {
+    return redactErrorObject(value);
+  }
+  if (isPreservedNonPlainObject(value)) {
+    return value;
+  }
+  return redactPlainObject(value as Record<string, unknown>, seen, options);
 }
 
 function redactObject(value: object, seen: WeakSet<object>, options?: RedactOptions): unknown {
@@ -132,13 +160,11 @@ function redactObject(value: object, seen: WeakSet<object>, options?: RedactOpti
     return '[Circular]';
   }
   seen.add(value);
-  if (Array.isArray(value)) {
-    return value.map((item) => redactInner(item, seen, options));
+  try {
+    return dispatchRedactObject(value, seen, options);
+  } finally {
+    seen.delete(value);
   }
-  if (value instanceof Error) {
-    return redactErrorObject(value);
-  }
-  return redactPlainObject(value as Record<string, unknown>, seen, options);
 }
 
 function redactInner(value: unknown, seen: WeakSet<object>, options?: RedactOptions): unknown {
@@ -155,9 +181,24 @@ export function redactSecrets<T>(value: T, options?: RedactOptions): T {
   return redactInner(value, new WeakSet<object>(), options) as T;
 }
 
+function extractCauseText(cause: unknown): string {
+  if (cause instanceof Error) {
+    return cause.message;
+  }
+  return typeof cause === 'string' ? cause : '';
+}
+
+function formatErrorCauseSuffix(cause: unknown): string {
+  const raw = extractCauseText(cause);
+  const cleaned = raw.length > 0 ? scrubSecretStrings(raw).trim() : '';
+  return cleaned.length > 0 ? ` (${cleaned})` : '';
+}
+
 export function redactErrorMessage(err: unknown): string {
   if (err instanceof Error) {
-    return scrubSecretStrings(err.message);
+    const base = scrubSecretStrings(err.message);
+    const suffix = formatErrorCauseSuffix((err as { cause?: unknown }).cause);
+    return `${base}${suffix}`;
   }
   return scrubSecretStrings(String(err));
 }

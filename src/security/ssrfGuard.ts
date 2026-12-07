@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import * as net from 'node:net';
+import { CLI_BIN_NAME, PACKAGE_VERSION } from '../utils/version.js';
 import { hasControlCharacters } from './redactor.js';
 
 export const MIKROTIK_DOCS_ORIGIN = 'https://manual.mikrotik.com';
@@ -105,8 +106,21 @@ function parseUrlOrThrow(candidate: string, label: string): URL {
   }
 }
 
+function extractRawPathBeforeNormalization(candidate: string): string {
+  const schemeIdx = candidate.indexOf('://');
+  if (schemeIdx === -1) {
+    return candidate.split(/[?#]/, 1)[0] ?? candidate;
+  }
+  const pathStart = candidate.indexOf('/', schemeIdx + 3);
+  if (pathStart === -1) {
+    return '/';
+  }
+  return candidate.slice(pathStart).split(/[?#]/, 1)[0] ?? '/';
+}
+
 export function assertAllowedDocsUrl(docPathOrUrl: string): URL {
   const candidate = buildDocsCandidateUrl(docPathOrUrl);
+  assertNoTraversal(extractRawPathBeforeNormalization(candidate));
   const parsed = parseUrlOrThrow(candidate, 'MikroTik documentation URL');
   assertSafeHttpsHost(parsed, 'manual.mikrotik.com');
   assertNoTraversal(parsed.pathname);
@@ -120,7 +134,7 @@ export function assertAllowedLlmsUrl(rawUrl: string = MIKROTIK_LLMS_TXT_URL): UR
   assertCleanInput(rawUrl);
   const parsed = parseUrlOrThrow(rawUrl, 'llms.txt URL');
   assertSafeHttpsHost(parsed, 'manual.mikrotik.com');
-  if (parsed.pathname !== '/llms.txt') {
+  if (parsed.pathname !== '/llms.txt' || parsed.search !== '' || parsed.hash !== '') {
     throw new SsrfGuardError('Only /llms.txt is permitted on manual.mikrotik.com index fetch.');
   }
   return parsed;
@@ -142,9 +156,15 @@ export interface SafeExternalFetchOptions {
   readonly maxBytes?: number;
   readonly headers?: Readonly<Record<string, string>>;
   readonly fetchFn?: typeof fetch;
+  readonly allowedRedirectValidator?: (nextUrl: string) => URL;
+  readonly maxRedirects?: number;
 }
 
-async function readBoundedText(response: Response, maxBytes: number): Promise<string> {
+async function readBoundedText(
+  response: Response,
+  maxBytes: number,
+  controller: AbortController
+): Promise<string> {
   if (!response.body) {
     return '';
   }
@@ -155,6 +175,8 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
     const buf = Buffer.from(chunk);
     total += buf.byteLength;
     if (total > maxBytes) {
+      controller.abort();
+      await response.body.cancel().catch(() => undefined);
       throw new ResponseTooLargeError(maxBytes);
     }
     chunks.push(buf);
@@ -162,27 +184,63 @@ async function readBoundedText(response: Response, maxBytes: number): Promise<st
   return Buffer.concat(chunks).toString('utf8');
 }
 
+function isRedirectStatus(status: number): boolean {
+  return status === 301 || status === 302 || status === 303 || status === 307 || status === 308;
+}
+
+function getRedirectLocation(response: Response): string | null {
+  return isRedirectStatus(response.status) ? (response.headers?.get('location') ?? null) : null;
+}
+
+function resolveNextRedirectUrl(
+  response: Response,
+  currentUrl: URL,
+  options: SafeExternalFetchOptions,
+  redirectsLeft: number
+): URL | null {
+  const location = getRedirectLocation(response);
+  if (!location || !options.allowedRedirectValidator) {
+    return null;
+  }
+  if (redirectsLeft <= 0) {
+    throw new SsrfGuardError('Maximum redirect depth exceeded for external URL.');
+  }
+  return options.allowedRedirectValidator(new URL(location, currentUrl).toString());
+}
+
+async function executeExternalRequest(
+  url: URL,
+  options: SafeExternalFetchOptions,
+  controller: AbortController,
+  redirectsLeft: number
+): Promise<{ readonly status: number; readonly body: string }> {
+  const fetchImpl = options.fetchFn ?? fetch;
+  const maxBytes = options.maxBytes ?? DEFAULT_EXTERNAL_MAX_BYTES;
+  const redirectMode: 'manual' | 'error' = options.allowedRedirectValidator ? 'manual' : 'error';
+  const response = await fetchImpl(url.toString(), {
+    method: 'GET',
+    redirect: redirectMode,
+    signal: controller.signal,
+    headers: { 'user-agent': `${CLI_BIN_NAME}/${PACKAGE_VERSION}`, ...options.headers },
+  });
+  const nextUrl = resolveNextRedirectUrl(response, url, options, redirectsLeft);
+  if (nextUrl) {
+    return executeExternalRequest(nextUrl, options, controller, redirectsLeft - 1);
+  }
+  const body = await readBoundedText(response, maxBytes, controller);
+  return { status: response.status, body };
+}
+
 export async function safeExternalFetch(
   url: URL,
   options: SafeExternalFetchOptions = {}
 ): Promise<{ readonly status: number; readonly body: string }> {
   const timeoutMs = options.timeoutMs ?? DEFAULT_EXTERNAL_TIMEOUT_MS;
-  const maxBytes = options.maxBytes ?? DEFAULT_EXTERNAL_MAX_BYTES;
-  const fetchImpl = options.fetchFn ?? fetch;
+  const maxRedirects = options.maxRedirects ?? (options.allowedRedirectValidator ? 1 : 0);
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), timeoutMs);
   try {
-    const response = await fetchImpl(url.toString(), {
-      method: 'GET',
-      redirect: 'error',
-      signal: controller.signal,
-      headers: {
-        'user-agent': 'mcp-mikrotik-rest/1.1.1',
-        ...options.headers,
-      },
-    });
-    const body = await readBoundedText(response, maxBytes);
-    return { status: response.status, body };
+    return await executeExternalRequest(url, options, controller, maxRedirects);
   } finally {
     clearTimeout(timer);
   }

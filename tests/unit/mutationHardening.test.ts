@@ -409,8 +409,9 @@ describe('Mutation Hardening: httpAuth.ts', () => {
     expect(() => parseCidrList('not-an-ip/24')).toThrow("Invalid CIDR IP address: 'not-an-ip/24'");
 
     expect(resolveClientIp(' 127.0.0.1 ', undefined, true)).toBe('127.0.0.1');
-    expect(resolveClientIp(' 127.0.0.1 ', '  , 10.0.0.2', true)).toBe('127.0.0.1');
-    expect(resolveClientIp(' 127.0.0.1 ', ' 10.9.9.9 , 10.0.0.2 ', true)).toBe('10.9.9.9');
+    expect(resolveClientIp(' 127.0.0.1 ', '  , 10.0.0.2', true)).toBe('10.0.0.2');
+    expect(resolveClientIp(' 127.0.0.1 ', ' 10.9.9.9 , 10.0.0.2 ', true)).toBe('10.0.0.2');
+    expect(resolveClientIp(' 127.0.0.1 ', ' 10.9.9.9 , 10.0.0.2 ', true, 2)).toBe('10.9.9.9');
 
     const exact32 = 'a'.repeat(32);
     const short31 = 'a'.repeat(31);
@@ -850,7 +851,7 @@ describe('Mutation Hardening: cis/evaluator.ts & cveMatcher.ts', () => {
         unanalyzed_cves: unknown[];
       }[];
       expect(routers[0]?.routeros_version).toBe('unknown');
-      expect(routers[0]?.unanalyzed_cves.length).toBe(4);
+      expect(routers[0]?.unanalyzed_cves.length).toBe(5);
     } finally {
       await clients.closeAll();
       await mock.close();
@@ -866,35 +867,47 @@ describe('Mutation Hardening: cis/evaluator.ts & cveMatcher.ts', () => {
         cvss_version: '3.1',
         cvss_score: 9.1,
         severity: 'CRITICAL',
-        affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.10' }],
+        affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.7' }],
         source: 'offline_seed',
       },
       {
         cve_id: 'CVE-2023-32154',
-        summary: 'MikroTik RouterOS IPv6 Router Advertisement memory corruption vulnerability.',
+        summary:
+          'MikroTik RouterOS IPv6 Router Advertisement (RADVD) memory corruption vulnerability.',
         cvss_version: '3.1',
         cvss_score: 7.5,
         severity: 'HIGH',
-        affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.9' }],
+        affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.9.1' }],
         source: 'offline_seed',
       },
       {
         cve_id: 'CVE-2024-54772',
-        summary: 'MikroTik RouterOS memory exhaustion DoS via crafted REST/HTTP requests.',
+        summary:
+          'MikroTik RouterOS WinBox unauthenticated account enumeration via timing/response discrepancy.',
         cvss_version: '3.1',
-        cvss_score: 7.5,
-        severity: 'HIGH',
-        affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.16.2' }],
+        cvss_score: 5.3,
+        severity: 'MEDIUM',
+        affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.18' }],
         source: 'offline_seed',
       },
       {
-        cve_id: 'CVE-2025-24810',
+        cve_id: 'CVE-2025-10948',
         summary:
-          'MikroTik RouterOS BGP/routing daemon crash triggered by malformed path attributes.',
+          'MikroTik RouterOS REST API (libjson.so parse_json_element) remote buffer overflow vulnerability.',
         cvss_version: '4.0',
-        cvss_score: 8.7,
+        cvss_score: 7.4,
         severity: 'HIGH',
-        affected_ranges: [{ minInclusive: '7.13', maxExclusive: '7.18.2' }],
+        affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.20.1' }],
+        source: 'offline_seed',
+      },
+      {
+        cve_id: 'CVE-2026-39042',
+        summary:
+          'MikroTik RouterOS IPC (libumsg.so unflatten) integer overflow remote denial of service.',
+        cvss_version: '3.1',
+        cvss_score: 7.5,
+        severity: 'HIGH',
+        affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.21.4' }],
         source: 'offline_seed',
       },
     ]);
@@ -973,13 +986,13 @@ describe('Mutation Hardening: cis/evaluator.ts & cveMatcher.ts', () => {
       ['CVE-2026-0001']
     );
     expect(
-      matchRouterVersionAgainstCves('7.18.2', OFFLINE_ROUTEROS_V7_CVE_SEED).matched_cves
+      matchRouterVersionAgainstCves('7.21.4', OFFLINE_ROUTEROS_V7_CVE_SEED).matched_cves
     ).toEqual([]);
     expect(
-      matchRouterVersionAgainstCves('7.13', OFFLINE_ROUTEROS_V7_CVE_SEED).matched_cves.map(
+      matchRouterVersionAgainstCves('7.18.2', OFFLINE_ROUTEROS_V7_CVE_SEED).matched_cves.map(
         (c) => c.cve_id
       )
-    ).toContain('CVE-2025-24810');
+    ).toEqual(['CVE-2025-10948', 'CVE-2026-39042']);
     expect(
       matchRouterVersionAgainstCves('not-a-version', OFFLINE_ROUTEROS_V7_CVE_SEED)
     ).toMatchObject({
@@ -989,7 +1002,8 @@ describe('Mutation Hardening: cis/evaluator.ts & cveMatcher.ts', () => {
         { cve_id: 'CVE-2023-30799', reason: 'UNPARSEABLE_ROUTER_VERSION' },
         { cve_id: 'CVE-2023-32154', reason: 'UNPARSEABLE_ROUTER_VERSION' },
         { cve_id: 'CVE-2024-54772', reason: 'UNPARSEABLE_ROUTER_VERSION' },
-        { cve_id: 'CVE-2025-24810', reason: 'UNPARSEABLE_ROUTER_VERSION' },
+        { cve_id: 'CVE-2025-10948', reason: 'UNPARSEABLE_ROUTER_VERSION' },
+        { cve_id: 'CVE-2026-39042', reason: 'UNPARSEABLE_ROUTER_VERSION' },
       ],
     });
 

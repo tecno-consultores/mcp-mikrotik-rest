@@ -5,7 +5,8 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { stringify as stringifyYaml } from 'yaml';
-import { assertNoSymlinkSegments } from '../utils/pathGuard.js';
+import { expandLeadingTilde } from '../config/env.js';
+import { assertNoSymlinkSegments, isPathInsideRoot } from '../utils/pathGuard.js';
 import {
   formatCliErrorOutput,
   formatUnknownOptionError,
@@ -79,10 +80,8 @@ function serializeInventoryTemplate(filePath: string): string {
 }
 
 function resolveTargetOutputPath(rawPath: string, homeDir: string, cwd: string): string {
-  if (rawPath.startsWith('~/')) {
-    return path.join(homeDir, rawPath.slice(2));
-  }
-  return path.resolve(cwd, rawPath);
+  const expanded = expandLeadingTilde(rawPath, homeDir);
+  return path.resolve(cwd, expanded);
 }
 
 function executeInitInventory(
@@ -93,7 +92,8 @@ function executeInitInventory(
   const cwd = deps.cwd ?? process.cwd();
   const parsed = parseInitArgs(args, homeDir);
   const fullPath = resolveTargetOutputPath(parsed.outputPath, homeDir, cwd);
-  return writeInventoryTemplateFile(fullPath, parsed.force);
+  const boundary = isPathInsideRoot(homeDir, fullPath) ? homeDir : cwd;
+  return writeInventoryTemplateFile(fullPath, parsed.force, boundary);
 }
 
 export function runInitInventoryCli(
@@ -110,10 +110,16 @@ export function runInitInventoryCli(
   }
 }
 
-function writeInventoryTemplateFile(fullPath: string, force: boolean): CliCommandOutput {
+function writeInventoryTemplateFile(
+  fullPath: string,
+  force: boolean,
+  boundary: string
+): CliCommandOutput {
   const parentDir = path.dirname(fullPath);
+  const checkRoot = isPathInsideRoot(boundary, fullPath) ? boundary : parentDir;
+  assertNoSymlinkSegments(checkRoot, fullPath);
   fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
-  assertNoSymlinkSegments(parentDir, fullPath);
+  assertNoSymlinkSegments(checkRoot, fullPath);
   if (fs.existsSync(fullPath) && !force) {
     return {
       exitCode: 1,

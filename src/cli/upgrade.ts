@@ -4,7 +4,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { assertNoSymlinkSegments } from '../utils/pathGuard.js';
+import { assertNoSymlinkSegments, assertParentSegmentsNoSymlink } from '../utils/pathGuard.js';
 import { CLI_BIN_NAME, PACKAGE_NAME } from '../utils/version.js';
 import {
   formatCliErrorOutput,
@@ -124,8 +124,16 @@ function isExclusivePackageNpxHash(hashDirPath: string): boolean {
   }
 }
 
-export function findStaleNpxCacheTargets(homeDir: string): string[] {
-  const npxRoot = path.join(homeDir, '.npm', '_npx');
+function resolveNpxRoot(homeDir: string, customCache?: string): string {
+  const trimmed = customCache?.trim();
+  if (trimmed) {
+    return path.join(trimmed, '_npx');
+  }
+  return path.join(homeDir, '.npm', '_npx');
+}
+
+export function findStaleNpxCacheTargets(homeDir: string, customCache?: string): string[] {
+  const npxRoot = resolveNpxRoot(homeDir, customCache);
   if (!fs.existsSync(npxRoot)) {
     return [];
   }
@@ -141,7 +149,7 @@ export function findStaleNpxCacheTargets(homeDir: string): string[] {
 
 function collectTargetsForHashDir(npxRoot: string, hashDirName: string, targets: string[]): void {
   const hashDirPath = path.join(npxRoot, hashDirName);
-  const pkgDir = path.join(hashDirPath, 'node_modules', '@sinfallas', 'mcp-mikrotik-rest');
+  const pkgDir = path.join(hashDirPath, 'node_modules', ...PACKAGE_NAME.split('/'));
   if (!fs.existsSync(pkgDir)) {
     return;
   }
@@ -156,32 +164,57 @@ function collectTargetsForHashDir(npxRoot: string, hashDirName: string, targets:
   }
 }
 
-function pruneTargets(targets: readonly string[], homeDir: string, dryRun: boolean): string[] {
+function assertSafePruneTarget(boundary: string, targetPath: string): void {
+  const binSuffix = path.join('node_modules', '.bin', CLI_BIN_NAME);
+  if (targetPath.endsWith(binSuffix)) {
+    assertParentSegmentsNoSymlink(boundary, targetPath);
+    return;
+  }
+  assertNoSymlinkSegments(boundary, targetPath);
+}
+
+function pruneTargets(targets: readonly string[], boundary: string, dryRun: boolean): string[] {
   if (dryRun) {
     return [];
   }
   const removed: string[] = [];
   for (const targetPath of targets) {
-    assertNoSymlinkSegments(homeDir, targetPath);
+    assertSafePruneTarget(boundary, targetPath);
     fs.rmSync(targetPath, { recursive: true, force: true });
     removed.push(targetPath);
   }
   return removed;
 }
 
+function resolveEffectiveNpmCache(deps: {
+  readonly homeDir?: string;
+  readonly env?: NodeJS.ProcessEnv;
+}): string | undefined {
+  if (deps.env !== undefined) {
+    return deps.env.npm_config_cache ?? deps.env.NPM_CONFIG_CACHE;
+  }
+  if (deps.homeDir !== undefined) {
+    return undefined;
+  }
+  return process.env.npm_config_cache ?? process.env.NPM_CONFIG_CACHE;
+}
+
 function executeUpgrade(
   args: readonly string[],
-  deps: { readonly homeDir?: string; readonly cwd?: string }
+  deps: { readonly homeDir?: string; readonly cwd?: string; readonly env?: NodeJS.ProcessEnv }
 ): CliCommandOutput {
   const homeDir = deps.homeDir ?? os.homedir();
   const cwd = deps.cwd ?? process.cwd();
+  const customCache = resolveEffectiveNpmCache(deps);
   const parsed = parseUpgradeArgs(args);
-  const targeted = findStaleNpxCacheTargets(homeDir);
-  const removed = pruneTargets(targeted, homeDir, parsed.dryRun);
+  const npxRoot = resolveNpxRoot(homeDir, customCache);
+  const targeted = findStaleNpxCacheTargets(homeDir, customCache);
+  const removed = pruneTargets(targeted, npxRoot, parsed.dryRun);
   const skillsSynced = syncSkillsForUpgrade(parsed, { homeDir, cwd });
   const report = {
     dry_run: parsed.dryRun,
     cache_only: parsed.cacheOnly,
+    offline: parsed.offline,
     targeted_paths: targeted,
     removed_paths: removed,
     skills_synced: skillsSynced,
@@ -192,7 +225,11 @@ function executeUpgrade(
 
 export function runUpgradeCli(
   args: readonly string[],
-  deps: { readonly homeDir?: string; readonly cwd?: string } = {}
+  deps: {
+    readonly homeDir?: string;
+    readonly cwd?: string;
+    readonly env?: NodeJS.ProcessEnv;
+  } = {}
 ): CliCommandOutput {
   if (hasHelpFlag(args)) {
     return { exitCode: 0, output: renderSubcommandHelpText('upgrade') };
@@ -219,6 +256,8 @@ function syncSkillsForUpgrade(
 function formatUpgradeOutput(
   report: {
     readonly dry_run: boolean;
+    readonly cache_only: boolean;
+    readonly offline: boolean;
     readonly targeted_paths: readonly string[];
     readonly removed_paths: readonly string[];
     readonly skills_synced: boolean;
@@ -231,7 +270,7 @@ function formatUpgradeOutput(
   }
   const mode = report.dry_run ? 'DRY-RUN' : 'APPLIED';
   const lines = [
-    `[upgrade | ${mode}] cache_targets=${report.targeted_paths.length} removed=${report.removed_paths.length} skills_synced=${report.skills_synced}`,
+    `[upgrade | ${mode}] cache_targets=${report.targeted_paths.length} removed=${report.removed_paths.length} cache_only=${report.cache_only} skills_synced=${report.skills_synced}`,
     ...report.targeted_paths.map((p) => `  - ${p}`),
     `  Notice: ${report.reload_notice}`,
   ];

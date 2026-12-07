@@ -14,7 +14,7 @@ import {
   matchFlagValue,
   type CliCommandOutput,
 } from './argHelpers.js';
-import { renderSubcommandHelpText } from './commandCatalog.js';
+import { renderSubcommandHelpText, suggestClosestToken } from './commandCatalog.js';
 import { GLOBAL_SKILL_TARGET_REL_DIRS, SKILL_FOLDER_NAME } from './installSkill.js';
 import { MCP_SERVER_KEY, stripCodexTomlSection } from './mcpConfig.js';
 
@@ -32,6 +32,22 @@ const KNOWN_FLAGS = [
   '--help',
   '-h',
 ] as const;
+
+const CLIENT_TO_SKILL_TARGET: Readonly<Record<string, string>> = Object.freeze({
+  antigravity: 'antigravity',
+  'gemini-cli': 'gemini-cli',
+  'claude-code': 'claude',
+  'claude-desktop': 'claude',
+  claude: 'claude',
+  cursor: 'cursor',
+  windsurf: 'windsurf',
+  codex: 'codex',
+  hermes: 'hermes',
+  opencode: 'opencode',
+  vscode: 'copilot',
+  copilot: 'copilot',
+  agents: 'agents',
+});
 
 interface ParsedUninstallArgs {
   scope: UninstallScope;
@@ -111,15 +127,33 @@ function parseUninstallArgs(args: readonly string[]): ParsedUninstallArgs {
   return state;
 }
 
+function assertValidUninstallClient(client: string, platform: NodeJS.Platform): void {
+  if (client === 'all') {
+    return;
+  }
+  const validClients = Array.from(
+    new Set([
+      ...getDoctorIdeMcpTargets(platform).map((t) => t.client),
+      ...Object.keys(GLOBAL_SKILL_TARGET_REL_DIRS),
+      ...Object.keys(CLIENT_TO_SKILL_TARGET),
+    ])
+  );
+  if (!validClients.includes(client)) {
+    const suggestion = suggestClosestToken(client, validClients);
+    const hint = suggestion ? ` Did you mean '${suggestion}'?` : '';
+    throw new Error(`Unsupported --client '${client}'.${hint}`);
+  }
+}
+
 function removeSkillDirIfPresent(
   skillDir: string,
   boundary: string,
   dryRun: boolean
 ): UninstallItem | null {
+  assertNoSymlinkSegments(boundary, skillDir);
   if (!fs.existsSync(skillDir)) {
     return null;
   }
-  assertNoSymlinkSegments(boundary, skillDir);
   if (dryRun) {
     return { category: 'skill', target: skillDir, status: 'dry-run' };
   }
@@ -127,8 +161,21 @@ function removeSkillDirIfPresent(
   return { category: 'skill', target: skillDir, status: 'removed' };
 }
 
-function collectGlobalSkillsToRemove(homeDir: string, dryRun: boolean): UninstallItem[] {
-  return Object.values(GLOBAL_SKILL_TARGET_REL_DIRS)
+function resolveGlobalSkillRelDirs(client: string): string[] {
+  if (client === 'all') {
+    return Object.values(GLOBAL_SKILL_TARGET_REL_DIRS);
+  }
+  const skillKey = CLIENT_TO_SKILL_TARGET[client];
+  const rel = skillKey ? GLOBAL_SKILL_TARGET_REL_DIRS[skillKey] : undefined;
+  return rel ? [rel] : [];
+}
+
+function collectGlobalSkillsToRemove(
+  homeDir: string,
+  client: string,
+  dryRun: boolean
+): UninstallItem[] {
+  return resolveGlobalSkillRelDirs(client)
     .map((rel) =>
       removeSkillDirIfPresent(path.join(homeDir, rel, SKILL_FOLDER_NAME), homeDir, dryRun)
     )
@@ -136,24 +183,23 @@ function collectGlobalSkillsToRemove(homeDir: string, dryRun: boolean): Uninstal
 }
 
 function removeSkillsForScope(
-  scope: UninstallScope,
+  parsed: ParsedUninstallArgs,
   homeDir: string,
-  cwd: string,
-  dryRun: boolean
+  cwd: string
 ): UninstallItem[] {
   const items: UninstallItem[] = [];
-  if (scope !== 'global') {
+  if (parsed.scope !== 'global') {
     const wsItem = removeSkillDirIfPresent(
       path.join(cwd, '.agents', 'skills', SKILL_FOLDER_NAME),
       cwd,
-      dryRun
+      parsed.dryRun
     );
     if (wsItem) {
       items.push(wsItem);
     }
   }
-  if (scope !== 'workspace') {
-    items.push(...collectGlobalSkillsToRemove(homeDir, dryRun));
+  if (parsed.scope !== 'workspace') {
+    items.push(...collectGlobalSkillsToRemove(homeDir, parsed.client, parsed.dryRun));
   }
   return items;
 }
@@ -175,12 +221,44 @@ function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
 }
 
-function readJsonRecordSafe(filePath: string): Record<string, unknown> | null {
-  if (!fs.existsSync(filePath) || !filePath.endsWith('.json')) {
+function stripBlockComments(raw: string): string {
+  let out = '';
+  let idx = 0;
+  while (idx < raw.length) {
+    const start = raw.indexOf('/*', idx);
+    if (start === -1) {
+      return out + raw.slice(idx);
+    }
+    out += raw.slice(idx, start);
+    const end = raw.indexOf('*/', start + 2);
+    idx = end === -1 ? raw.length : end + 2;
+  }
+  return out;
+}
+
+function stripLineComment(line: string): string {
+  const idx = line.indexOf('//');
+  if (idx === -1 || (idx > 0 && line[idx - 1] === ':')) {
+    return line;
+  }
+  return line.slice(0, idx);
+}
+
+function stripJsoncComments(raw: string): string {
+  const noBlocks = stripBlockComments(raw);
+  const noLines = noBlocks.split(/\r?\n/).map(stripLineComment).join('\n');
+  return noLines.replaceAll(/,\s*([}\]])/g, '$1');
+}
+
+function readJsonRecordSafe(filePath: string, homeDir: string): Record<string, unknown> | null {
+  assertNoSymlinkSegments(homeDir, filePath);
+  if (!fs.existsSync(filePath)) {
     return null;
   }
   try {
-    const parsed: unknown = JSON.parse(fs.readFileSync(filePath, 'utf8'));
+    const raw = fs.readFileSync(filePath, 'utf8');
+    const text = filePath.endsWith('.jsonc') ? stripJsoncComments(raw) : raw;
+    const parsed: unknown = JSON.parse(text);
     return isPlainRecord(parsed) ? parsed : null;
   } catch {
     return null;
@@ -192,13 +270,16 @@ function cleanJsonConfigFile(
   homeDir: string,
   opts: { dryRun: boolean; noBackup: boolean }
 ): UninstallItem | null {
-  const obj = readJsonRecordSafe(filePath);
+  const obj = readJsonRecordSafe(filePath, homeDir);
   if (!obj) {
     return null;
   }
-  const removed = ['mcpServers', 'context_servers', 'mcp', 'servers'].some((k) =>
-    stripKeyFromJsonObject(obj, k)
-  );
+  let removed = false;
+  for (const key of ['mcpServers', 'context_servers', 'mcp', 'servers']) {
+    if (stripKeyFromJsonObject(obj, key)) {
+      removed = true;
+    }
+  }
   if (!removed) {
     return null;
   }
@@ -210,6 +291,7 @@ function cleanTomlConfigFile(
   homeDir: string,
   opts: { dryRun: boolean; noBackup: boolean }
 ): UninstallItem | null {
+  assertNoSymlinkSegments(homeDir, filePath);
   if (!fs.existsSync(filePath)) {
     return null;
   }
@@ -217,23 +299,45 @@ function cleanTomlConfigFile(
   return stripped.changed ? writeCleanedConfig(filePath, stripped.content, homeDir, opts) : null;
 }
 
+function createBackupIfEnabled(
+  filePath: string,
+  homeDir: string,
+  noBackup: boolean
+): string | undefined {
+  if (noBackup) {
+    return undefined;
+  }
+  const backupPath = `${filePath}.bak`;
+  assertNoSymlinkSegments(homeDir, backupPath);
+  fs.copyFileSync(filePath, backupPath);
+  fs.chmodSync(backupPath, 0o600);
+  return backupPath;
+}
+
 function removeDedicatedYamlFile(
   filePath: string,
   homeDir: string,
   opts: { dryRun: boolean; noBackup: boolean }
 ): UninstallItem | null {
+  assertNoSymlinkSegments(homeDir, filePath);
   if (!fs.existsSync(filePath)) {
     return null;
   }
-  assertNoSymlinkSegments(homeDir, filePath);
   if (opts.dryRun) {
     return { category: 'mcp-config', target: filePath, status: 'dry-run' };
   }
+  const backupPath = createBackupIfEnabled(filePath, homeDir, opts.noBackup);
   fs.rmSync(filePath, { force: true });
-  return { category: 'mcp-config', target: filePath, status: 'removed' };
+  return {
+    category: 'mcp-config',
+    target: filePath,
+    status: 'removed',
+    ...(backupPath ? { backup_path: backupPath } : {}),
+  };
 }
 
-function readYamlRecordSafe(filePath: string): Record<string, unknown> | null {
+function readYamlRecordSafe(filePath: string, homeDir: string): Record<string, unknown> | null {
+  assertNoSymlinkSegments(homeDir, filePath);
   if (!fs.existsSync(filePath)) {
     return null;
   }
@@ -245,6 +349,13 @@ function readYamlRecordSafe(filePath: string): Record<string, unknown> | null {
   }
 }
 
+function stripAnyYamlServerGroup(obj: Record<string, unknown>): boolean {
+  return (
+    ['extensions', 'mcp_servers', 'mcpServers'].filter((k) => stripKeyFromJsonObject(obj, k))
+      .length > 0
+  );
+}
+
 function cleanYamlConfigFile(
   filePath: string,
   relPath: string,
@@ -254,11 +365,19 @@ function cleanYamlConfigFile(
   if (relPath === CONTINUE_REL) {
     return removeDedicatedYamlFile(filePath, homeDir, opts);
   }
-  const obj = readYamlRecordSafe(filePath);
-  if (!obj || !stripKeyFromJsonObject(obj, 'extensions')) {
+  const obj = readYamlRecordSafe(filePath, homeDir);
+  if (!obj || !stripAnyYamlServerGroup(obj)) {
     return null;
   }
   return writeCleanedConfig(filePath, stringifyYaml(obj), homeDir, opts);
+}
+
+function isJsonConfigExt(relPath: string): boolean {
+  return relPath.endsWith('.json') || relPath.endsWith('.jsonc');
+}
+
+function isYamlConfigExt(relPath: string): boolean {
+  return relPath.endsWith('.yaml') || relPath.endsWith('.yml');
 }
 
 function cleanSingleIdeConfigFile(
@@ -267,13 +386,13 @@ function cleanSingleIdeConfigFile(
   opts: { dryRun: boolean; noBackup: boolean }
 ): UninstallItem | null {
   const fullPath = path.join(homeDir, relPath);
-  if (relPath.endsWith('.json')) {
+  if (isJsonConfigExt(relPath)) {
     return cleanJsonConfigFile(fullPath, homeDir, opts);
   }
   if (relPath.endsWith('.toml')) {
     return cleanTomlConfigFile(fullPath, homeDir, opts);
   }
-  if (relPath.endsWith('.yaml') || relPath.endsWith('.yml')) {
+  if (isYamlConfigExt(relPath)) {
     return cleanYamlConfigFile(fullPath, relPath, homeDir, opts);
   }
   return null;
@@ -289,13 +408,11 @@ function writeCleanedConfig(
   if (opts.dryRun) {
     return { category: 'mcp-config', target: filePath, status: 'dry-run' };
   }
-  let backupPath: string | undefined;
-  if (!opts.noBackup) {
-    backupPath = `${filePath}.bak`;
-    fs.copyFileSync(filePath, backupPath);
-    fs.chmodSync(backupPath, 0o600);
-  }
+  const backupPath = createBackupIfEnabled(filePath, homeDir, opts.noBackup);
   fs.writeFileSync(filePath, updatedContent, { encoding: 'utf8', mode: 0o600 });
+  if (process.platform !== 'win32') {
+    fs.chmodSync(filePath, 0o600);
+  }
   return {
     category: 'mcp-config',
     target: filePath,
@@ -331,6 +448,7 @@ function formatUninstallOutput(
 ): string {
   const report = {
     scope: parsed.scope,
+    client: parsed.client,
     dry_run: parsed.dryRun,
     inventory_preserved: true,
     removed_count: items.length,
@@ -354,8 +472,9 @@ function executeUninstall(
   const cwd = deps.cwd ?? process.cwd();
   const platform = deps.platform ?? process.platform;
   const parsed = parseUninstallArgs(args);
+  assertValidUninstallClient(parsed.client, platform);
   const items = [
-    ...removeSkillsForScope(parsed.scope, homeDir, cwd, parsed.dryRun),
+    ...removeSkillsForScope(parsed, homeDir, cwd),
     ...cleanIdeConfigs(parsed, homeDir, platform),
   ];
   return { exitCode: 0, output: formatUninstallOutput(parsed, items) };

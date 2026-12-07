@@ -31,8 +31,8 @@ import {
 import { REDACTED_VALUE } from '../../src/security/redactor.js';
 
 describe('Adversarial Security Suite', () => {
-  it('blocks all 32 denylisted read-only paths, subpaths, triple-encoding, and NFKC tricks', () => {
-    expect(DENYLISTED_READONLY_PATHS).toHaveLength(32);
+  it('blocks all 34 denylisted read-only paths, subpaths, triple-encoding, and NFKC tricks', () => {
+    expect(DENYLISTED_READONLY_PATHS).toHaveLength(34);
     for (const blocked of DENYLISTED_READONLY_PATHS) {
       expect(() => assertReadonlyPathAllowed(blocked)).toThrow(ReadonlyGuardError);
       expect(() => assertReadonlyPathAllowed(`${blocked}/print`)).toThrow(ReadonlyGuardError);

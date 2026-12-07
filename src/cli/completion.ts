@@ -70,7 +70,7 @@ function buildZshCompletion(): string {
 function buildFishCompletion(): string {
   const lines = [`# fish completion for ${CLI_BIN_NAME}`, `complete -c ${CLI_BIN_NAME} -f`];
   for (const cmd of CLI_COMMAND_CATALOG) {
-    const desc = cmd.summary.replaceAll("'", "'\\''");
+    const desc = cmd.summary.replaceAll('\\', '\\\\').replaceAll("'", "\\'");
     lines.push(
       `complete -c ${CLI_BIN_NAME} -n '__fish_use_subcommand' -a '${cmd.name}' -d '${desc}'`
     );
@@ -94,6 +94,13 @@ function isSupportedShell(raw: string): raw is SupportedShell {
 export function runCompletionCli(args: readonly string[]): CliCommandOutput {
   if (hasHelpFlag(args)) {
     return { exitCode: 0, output: renderSubcommandHelpText('completion') };
+  }
+  if (args.length > 1) {
+    return {
+      exitCode: 1,
+      output: `Error [completion]: Unexpected extra argument '${args[1]}'. Expected one shell (${SUPPORTED_SHELLS.join(' | ')}).\n`,
+      isError: true,
+    };
   }
   const normalized = (args[0] ?? '').trim().toLowerCase();
   if (!isSupportedShell(normalized)) {

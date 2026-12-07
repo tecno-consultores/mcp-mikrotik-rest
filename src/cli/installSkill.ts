@@ -4,6 +4,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { expandLeadingTilde } from '../config/env.js';
 import { readEmbeddedSkillMarkdown } from '../mcp/resources.js';
 import { assertNoSymlinkSegments, isPathInsideRoot } from '../utils/pathGuard.js';
 import { PACKAGE_VERSION } from '../utils/version.js';
@@ -99,28 +100,48 @@ function detectAutoSkillTargets(homeDir: string): { target: string; rootDir: str
   return found;
 }
 
-function resolveInstallDestinations(
-  target: string,
+const SKILL_TARGET_ALIASES: Readonly<Record<string, string>> = Object.freeze({
+  'claude-code': 'claude',
+  'claude-desktop': 'claude',
+  vscode: 'copilot',
+});
+
+function resolveSpecialDestination(
+  canonical: string,
   homeDir: string,
   cwd: string
-): { target: string; rootDir: string }[] {
-  if (target === 'auto') {
+): { target: string; rootDir: string }[] | null {
+  if (canonical === 'auto') {
     return detectAutoSkillTargets(homeDir);
   }
-  if (target === 'all') {
+  if (canonical === 'all') {
     return Object.entries(GLOBAL_SKILL_TARGET_REL_DIRS).map(([name, rel]) => ({
       target: name,
       rootDir: path.join(homeDir, rel),
     }));
   }
-  if (target === 'workspace') {
+  if (canonical === 'workspace') {
     return [{ target: 'workspace', rootDir: path.join(cwd, '.agents', 'skills') }];
   }
-  const rel = GLOBAL_SKILL_TARGET_REL_DIRS[target];
-  if (rel) {
-    return [{ target, rootDir: path.join(homeDir, rel) }];
+  return null;
+}
+
+function resolveInstallDestinations(
+  target: string,
+  homeDir: string,
+  cwd: string
+): { target: string; rootDir: string }[] {
+  const canonical = SKILL_TARGET_ALIASES[target] ?? target;
+  const special = resolveSpecialDestination(canonical, homeDir, cwd);
+  if (special) {
+    return special;
   }
-  return [{ target: 'custom', rootDir: path.resolve(cwd, target) }];
+  const rel = GLOBAL_SKILL_TARGET_REL_DIRS[canonical];
+  if (rel) {
+    return [{ target: canonical, rootDir: path.join(homeDir, rel) }];
+  }
+  const expanded = expandLeadingTilde(target, homeDir);
+  return [{ target: 'custom', rootDir: path.resolve(cwd, expanded) }];
 }
 
 function installSkillToDestination(
@@ -133,6 +154,7 @@ function installSkillToDestination(
   const skillPath = path.join(skillDir, 'SKILL.md');
   const stampPath = path.join(skillDir, SKILL_VERSION_STAMP_FILE);
   assertNoSymlinkSegments(baseBoundary, skillPath);
+  assertNoSymlinkSegments(baseBoundary, stampPath);
   if (dryRun) {
     return { target: dest.target, skill_path: skillPath, stamp_path: stampPath, status: 'dry-run' };
   }

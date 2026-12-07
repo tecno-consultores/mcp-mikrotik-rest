@@ -68,11 +68,25 @@ const INVENTORY_FILE_SCHEMA = z
 
 type ParsedInventoryEntry = z.infer<typeof INVENTORY_ENTRY_SCHEMA>;
 
-function assertSecureFilePermissions(filePath: string, skipPermsCheck: boolean): void {
-  if (skipPermsCheck) {
+function assertRegularNonSymlinkFile(filePath: string): fs.Stats {
+  const stat = fs.lstatSync(filePath);
+  if (stat.isSymbolicLink() || !stat.isFile()) {
+    throw new ConfigValidationError(
+      `Inventory path '${filePath}' must be a regular non-symlink file.`
+    );
+  }
+  return stat;
+}
+
+function assertSecureFilePermissions(
+  filePath: string,
+  skipPermsCheck: boolean,
+  platform: NodeJS.Platform = process.platform
+): void {
+  const stat = assertRegularNonSymlinkFile(filePath);
+  if (skipPermsCheck || platform === 'win32') {
     return;
   }
-  const stat = fs.statSync(filePath);
   if ((stat.mode & 0o077) !== 0) {
     const octal = (stat.mode & 0o777).toString(8).padStart(4, '0');
     throw new ConfigValidationError(
@@ -83,10 +97,10 @@ function assertSecureFilePermissions(filePath: string, skipPermsCheck: boolean):
 
 function parseInventoryContent(filePath: string, rawText: string): unknown {
   const ext = path.extname(filePath).toLowerCase();
-  if (ext === '.yaml' || ext === '.yml') {
-    return parseYaml(rawText);
+  if (ext === '.json') {
+    return JSON.parse(rawText);
   }
-  return JSON.parse(rawText);
+  return parseYaml(rawText);
 }
 
 function hasPlaintextPasswordKey(item: unknown): boolean {
@@ -126,27 +140,31 @@ function optionalField<K extends string, V>(key: K, value: V | undefined): Parti
   return value !== undefined ? ({ [key]: value } as Partial<Record<K, V>>) : {};
 }
 
+function normalizeOptionalInventoryPath(
+  raw: string | undefined,
+  label: string
+): string | undefined {
+  const trimmed = raw?.trim();
+  return trimmed ? expandLeadingTilde(assertNoControlChars(trimmed, label)) : undefined;
+}
+
 function extractOptionalTlsAndGolden(entry: ParsedInventoryEntry): {
   readonly fingerprint?: string;
   readonly caCertPath?: string;
   readonly goldenPath?: string;
 } {
-  const fingerprint = entry.tls_fingerprint_sha256
-    ? normalizeSha256Fingerprint(
-        entry.tls_fingerprint_sha256,
-        `${entry.router_id}.tls_fingerprint_sha256`
-      )
+  const rawFp = entry.tls_fingerprint_sha256?.trim();
+  const fingerprint = rawFp
+    ? normalizeSha256Fingerprint(rawFp, `${entry.router_id}.tls_fingerprint_sha256`)
     : undefined;
-  const caCertPath = entry.ca_cert_path
-    ? expandLeadingTilde(
-        assertNoControlChars(entry.ca_cert_path, `${entry.router_id}.ca_cert_path`)
-      )
-    : undefined;
-  const goldenPath = entry.golden_rsc_path
-    ? expandLeadingTilde(
-        assertNoControlChars(entry.golden_rsc_path, `${entry.router_id}.golden_rsc_path`)
-      )
-    : undefined;
+  const caCertPath = normalizeOptionalInventoryPath(
+    entry.ca_cert_path,
+    `${entry.router_id}.ca_cert_path`
+  );
+  const goldenPath = normalizeOptionalInventoryPath(
+    entry.golden_rsc_path,
+    `${entry.router_id}.golden_rsc_path`
+  );
   return {
     ...optionalField('fingerprint', fingerprint),
     ...optionalField('caCertPath', caCertPath),
@@ -259,16 +277,14 @@ function resolveSingleTlsOptions(env: NodeJS.ProcessEnv): {
   readonly caCertPath?: string;
   readonly allowInsecure: boolean;
 } {
-  const fingerprint = env.MIKROTIK_TLS_FINGERPRINT_SHA256
-    ? normalizeSha256Fingerprint(
-        env.MIKROTIK_TLS_FINGERPRINT_SHA256,
-        'MIKROTIK_TLS_FINGERPRINT_SHA256'
-      )
+  const rawFp = env.MIKROTIK_TLS_FINGERPRINT_SHA256?.trim();
+  const fingerprint = rawFp
+    ? normalizeSha256Fingerprint(rawFp, 'MIKROTIK_TLS_FINGERPRINT_SHA256')
     : undefined;
-  const rawCa = env.MIKROTIK_CA_CERT_PATH?.trim();
-  const caCertPath = rawCa
-    ? expandLeadingTilde(assertNoControlChars(rawCa, 'MIKROTIK_CA_CERT_PATH'))
-    : undefined;
+  const caCertPath = normalizeOptionalInventoryPath(
+    env.MIKROTIK_CA_CERT_PATH,
+    'MIKROTIK_CA_CERT_PATH'
+  );
   const allowInsecure = parseStrictEnvBoolean(
     env.MIKROTIK_ALLOW_INSECURE_TLS,
     false,

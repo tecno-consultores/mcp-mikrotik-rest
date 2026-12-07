@@ -123,66 +123,84 @@ function buildPinnedTlsOptions(
 
 function createPinnedTlsConnector(
   router: RouterMetadata,
-  caBuffer: Buffer | undefined
+  caBuffer: Buffer | undefined,
+  connectTimeoutMs: number = TIMEOUT_CONNECT_MS
 ): buildConnector.connector {
   const expectedPin = router.tls_fingerprint_sha256!;
   return (opts, cb) => {
     let settled = false;
+    const socket = tls.connect({
+      ...buildPinnedTlsOptions(opts, router, caBuffer),
+      timeout: connectTimeoutMs,
+    });
     const finishErr = (err: Error): void => {
-      if (!settled) {
-        settled = true;
-        cb(err, null);
+      if (settled) {
+        return;
       }
+      settled = true;
+      clearTimeout(handshakeTimer);
+      socket.destroy();
+      cb(err, null);
     };
-    const finishOk = (sock: tls.TLSSocket): void => {
-      if (!settled) {
-        settled = true;
-        cb(null, sock);
-      }
-    };
-    const socket = tls.connect(buildPinnedTlsOptions(opts, router, caBuffer));
+    const onTimeout = (): void =>
+      finishErr(
+        new MikrotikRestError({
+          code: 'ETIMEDOUT',
+          message: `TLS handshake timed out after ${connectTimeoutMs}ms for router '${router.router_id}'.`,
+          routerId: router.router_id,
+        })
+      );
+    const handshakeTimer = setTimeout(onTimeout, connectTimeoutMs);
+    socket.once('timeout', onTimeout);
     socket.once('error', finishErr);
     socket.once('secureConnect', () => {
+      clearTimeout(handshakeTimer);
+      socket.off('timeout', onTimeout);
+      socket.setTimeout(0);
       const peer = socket.getPeerCertificate();
       if (!verifyPinnedFingerprint(peer.fingerprint256, expectedPin)) {
-        const pinErr = makePinMismatchError(router.router_id);
-        socket.destroy();
-        finishErr(pinErr);
+        finishErr(makePinMismatchError(router.router_id));
         return;
       }
       socket.off('error', finishErr);
-      finishOk(socket);
+      if (!settled) {
+        settled = true;
+        cb(null, socket);
+      }
     });
   };
 }
 
-function createRouterPool(router: RouterMetadata, logger?: Logger): Pool {
-  const caBuffer = loadCaPem(router.ca_cert_path);
-  const basePoolOpts = {
-    connections: POOL_MAX_CONNECTIONS,
-    connectTimeout: TIMEOUT_CONNECT_MS,
-    keepAliveTimeout: 30_000,
-  };
+function resolvePoolConnectOption(
+  router: RouterMetadata,
+  caBuffer: Buffer | undefined,
+  connectTimeoutMs: number,
+  logger?: Logger
+): NonNullable<Pool.Options['connect']> {
   if (router.tls_fingerprint_sha256 !== undefined) {
-    return new Pool(router.origin, {
-      ...basePoolOpts,
-      connect: createPinnedTlsConnector(router, caBuffer),
-    });
+    return createPinnedTlsConnector(router, caBuffer, connectTimeoutMs);
+  }
+  if (caBuffer !== undefined) {
+    return { minVersion: 'TLSv1.2', rejectUnauthorized: true, ca: caBuffer };
   }
   if (router.allow_insecure_tls) {
     logger?.warn('Insecure TLS opt-in enabled for lab router', { router_id: router.router_id });
-    return new Pool(router.origin, {
-      ...basePoolOpts,
-      connect: { minVersion: 'TLSv1.2', rejectUnauthorized: false },
-    });
+    return { minVersion: 'TLSv1.2', rejectUnauthorized: false };
   }
+  return { minVersion: 'TLSv1.2', rejectUnauthorized: true };
+}
+
+function createRouterPool(
+  router: RouterMetadata,
+  logger?: Logger,
+  connectTimeoutMs: number = TIMEOUT_CONNECT_MS
+): Pool {
+  const caBuffer = loadCaPem(router.ca_cert_path);
   return new Pool(router.origin, {
-    ...basePoolOpts,
-    connect: {
-      minVersion: 'TLSv1.2',
-      rejectUnauthorized: true,
-      ...(caBuffer !== undefined ? { ca: caBuffer } : {}),
-    },
+    connections: POOL_MAX_CONNECTIONS,
+    connectTimeout: connectTimeoutMs,
+    keepAliveTimeout: 30_000,
+    connect: resolvePoolConnectOption(router, caBuffer, connectTimeoutMs, logger),
   });
 }
 
@@ -267,18 +285,51 @@ function sleepMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+export interface ClientTimeoutOverrides {
+  readonly connectMs?: number;
+  readonly standardMs?: number;
+  readonly diagnosticMs?: number;
+}
+
+const FORBIDDEN_REST_SUBSTRINGS = ['..', '\\', '?', '#', '%2e'] as const;
+
+function hasForbiddenRestPathChars(clean: string): boolean {
+  if (hasControlCharacters(clean)) {
+    return true;
+  }
+  const lower = clean.toLowerCase();
+  return FORBIDDEN_REST_SUBSTRINGS.some((token) => lower.includes(token));
+}
+
+function stripEdgeSlashes(raw: string): string {
+  let start = 0;
+  let end = raw.length;
+  while (start < end && raw[start] === '/') {
+    start += 1;
+  }
+  while (end > start && raw[end - 1] === '/') {
+    end -= 1;
+  }
+  return raw.slice(start, end);
+}
+
 export class MikrotikRestClient {
   readonly router: RouterMetadata;
   private readonly pool: Pool;
   private readonly authHeader: string;
+  private readonly standardTimeoutMs: number;
+  private readonly diagnosticTimeoutMs: number;
 
   constructor(
     router: RouterMetadata,
     credentials: { readonly username: string; readonly password: string },
-    logger?: Logger
+    logger?: Logger,
+    timeouts: ClientTimeoutOverrides = {}
   ) {
     this.router = router;
-    this.pool = createRouterPool(router, logger);
+    this.standardTimeoutMs = timeouts.standardMs ?? TIMEOUT_STANDARD_MS;
+    this.diagnosticTimeoutMs = timeouts.diagnosticMs ?? TIMEOUT_DIAGNOSTIC_MS;
+    this.pool = createRouterPool(router, logger, timeouts.connectMs ?? TIMEOUT_CONNECT_MS);
     const token = Buffer.from(`${credentials.username}:${credentials.password}`, 'utf8').toString(
       'base64'
     );
@@ -286,15 +337,12 @@ export class MikrotikRestClient {
   }
 
   private resolveTimeout(tier: TimeoutTier = 'standard'): number {
-    return tier === 'diagnostic' ? TIMEOUT_DIAGNOSTIC_MS : TIMEOUT_STANDARD_MS;
+    return tier === 'diagnostic' ? this.diagnosticTimeoutMs : this.standardTimeoutMs;
   }
 
   private buildRestPath(menuPath: string): string {
-    let clean = menuPath;
-    while (clean.startsWith('/')) {
-      clean = clean.slice(1);
-    }
-    if (hasControlCharacters(clean) || clean.includes('..') || clean.includes('\\')) {
+    const clean = stripEdgeSlashes(menuPath);
+    if (hasForbiddenRestPathChars(clean)) {
       throw new MikrotikRestError({
         code: 'INVALID_REST_PATH',
         message: 'REST path contains forbidden characters.',
@@ -370,9 +418,8 @@ export class MikrotikRestClient {
     readonly body?: string;
     readonly timeoutMs: number;
   }): Promise<unknown> {
-    let response: Dispatcher.ResponseData;
     try {
-      response = await this.pool.request({
+      const response = await this.pool.request({
         method: params.method,
         path: params.path,
         headers: params.headers,
@@ -380,10 +427,13 @@ export class MikrotikRestClient {
         headersTimeout: params.timeoutMs,
         bodyTimeout: params.timeoutMs,
       });
+      return await this.handleResponse(response);
     } catch (err) {
+      if (err instanceof ResponseTooLargeError) {
+        throw err;
+      }
       throw this.mapTransportError(err);
     }
-    return this.handleResponse(response);
   }
 
   private mapTransportError(err: unknown): MikrotikRestError {
@@ -436,9 +486,10 @@ export class MikrotikRestClient {
     menuPath: string,
     options: PrintQueryOptions = {}
   ): Promise<T[]> {
+    const clean = stripEdgeSlashes(menuPath);
     const result = await this.request({
       method: 'POST',
-      restPath: `${menuPath}/print`,
+      restPath: `${clean}/print`,
       body: buildPrintPayload(options),
       timeoutTier: options.timeoutTier ?? 'standard',
     });

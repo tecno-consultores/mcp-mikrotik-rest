@@ -95,13 +95,22 @@ function parseDoctorArgs(
   return { offline, json };
 }
 
+function resolveRealExecPath(execPath: string): string {
+  try {
+    return fs.realpathSync(execPath);
+  } catch {
+    return execPath;
+  }
+}
+
 export function detectBinaryOrigin(
   execPath: string = process.argv[1] ?? ''
 ): DoctorReport['binary_origin'] {
-  if (execPath.includes('_npx')) {
+  const resolved = resolveRealExecPath(execPath);
+  if (resolved.includes('_npx')) {
     return 'npx-cache';
   }
-  if (execPath.includes('node_modules')) {
+  if (resolved.includes('node_modules')) {
     return 'global-bin';
   }
   return 'local-workspace';
@@ -118,9 +127,24 @@ function inspectIdeConfigs(
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 }
 
+const PIN_BOUNDARY_CHARS = new Set(['"', "'", ' ', '\t', '\r', '\n', ',', ']', ')', '}']);
+
+function hasExactPinToken(text: string, needle: string): boolean {
+  let idx = text.indexOf(needle);
+  while (idx !== -1) {
+    const nextChar = text[idx + needle.length];
+    if (nextChar === undefined || PIN_BOUNDARY_CHARS.has(nextChar)) {
+      return true;
+    }
+    idx = text.indexOf(needle, idx + 1);
+  }
+  return false;
+}
+
 function hasCurrentOrLatestPin(text: string): boolean {
   return (
-    text.includes(`${PACKAGE_NAME}@${PACKAGE_VERSION}`) || text.includes(`${PACKAGE_NAME}@latest`)
+    hasExactPinToken(text, `${PACKAGE_NAME}@${PACKAGE_VERSION}`) ||
+    hasExactPinToken(text, `${PACKAGE_NAME}@latest`)
   );
 }
 
@@ -142,6 +166,14 @@ function inspectSingleIdeFile(
   }
 }
 
+function readSkillStampSafe(stampPath: string): string | null {
+  try {
+    return fs.existsSync(stampPath) ? fs.readFileSync(stampPath, 'utf8').trim() : null;
+  } catch {
+    return null;
+  }
+}
+
 function inspectSkillStamps(homeDir: string): DoctorReport['skill_stamps'] {
   const stamps: {
     readonly target: string;
@@ -150,10 +182,10 @@ function inspectSkillStamps(homeDir: string): DoctorReport['skill_stamps'] {
   }[] = [];
   for (const [target, relDir] of Object.entries(GLOBAL_SKILL_TARGET_REL_DIRS)) {
     const stampPath = path.join(homeDir, relDir, SKILL_FOLDER_NAME, SKILL_VERSION_STAMP_FILE);
-    if (!fs.existsSync(stampPath)) {
+    const installed = readSkillStampSafe(stampPath);
+    if (installed === null) {
       continue;
     }
-    const installed = fs.readFileSync(stampPath, 'utf8').trim();
     stamps.push({ target, installed_version: installed, drift: installed !== PACKAGE_VERSION });
   }
   return stamps;
@@ -219,25 +251,17 @@ async function checkDocsReachability(
 }
 
 async function fetchNpmjsLatestVersion(fetchFn?: typeof fetch): Promise<string> {
-  const impl = fetchFn ?? fetch;
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 5_000);
-  try {
-    const res = await impl(
-      `https://registry.npmjs.org/${encodeURIComponent(PACKAGE_NAME)}/latest`,
-      {
-        redirect: 'error',
-        signal: controller.signal,
-      }
-    );
-    if (res.status !== 200) {
-      return 'unavailable';
-    }
-    const json = (await res.json()) as { version?: unknown };
-    return typeof json.version === 'string' ? json.version : 'unavailable';
-  } finally {
-    clearTimeout(timer);
+  const url = new URL(`https://registry.npmjs.org/${encodeURIComponent(PACKAGE_NAME)}/latest`);
+  const res = await safeExternalFetch(url, {
+    timeoutMs: 5_000,
+    maxBytes: 256 * 1024,
+    ...(fetchFn ? { fetchFn } : {}),
+  });
+  if (res.status !== 200) {
+    return 'unavailable';
   }
+  const json = JSON.parse(res.body) as { version?: unknown };
+  return typeof json.version === 'string' ? json.version : 'unavailable';
 }
 
 async function checkNpmjsLatest(offline: boolean, fetchFn?: typeof fetch): Promise<string> {
@@ -263,6 +287,8 @@ function tryLoadInventory(env: NodeJS.ProcessEnv): {
   }
 }
 
+const DOCTOR_PROBE_CONCURRENCY = 5;
+
 async function probeDoctorRouters(
   inventory: FleetInventory | undefined
 ): Promise<DoctorCheckResult[]> {
@@ -271,9 +297,16 @@ async function probeDoctorRouters(
   }
   const clients = new MikrotikClientRegistry(inventory);
   try {
-    return await Promise.all(
-      inventory.listRouters().map((r) => checkSingleRouterDoctor(r.router_id, clients))
-    );
+    const routers = inventory.listRouters();
+    const results: DoctorCheckResult[] = [];
+    for (let i = 0; i < routers.length; i += DOCTOR_PROBE_CONCURRENCY) {
+      const batch = routers.slice(i, i + DOCTOR_PROBE_CONCURRENCY);
+      const batchRes = await Promise.all(
+        batch.map((r) => checkSingleRouterDoctor(r.router_id, clients))
+      );
+      results.push(...batchRes);
+    }
+    return results;
   } finally {
     await clients.closeAll();
   }
@@ -301,6 +334,14 @@ function formatDoctorText(report: DoctorReport): string {
   return `${lines.join('\n')}\n`;
 }
 
+function countStaleNpxCachesSafe(homeDir: string): number {
+  try {
+    return findStaleNpxCacheTargets(homeDir).length;
+  } catch {
+    return 0;
+  }
+}
+
 async function buildDoctorReport(
   offline: boolean,
   deps: {
@@ -326,7 +367,7 @@ async function buildDoctorReport(
     ...(loaded.error ? { inventory_error: loaded.error } : {}),
     routers,
     docs_reachable: docsReachable,
-    npx_cache_entries: findStaleNpxCacheTargets(deps.homeDir).length,
+    npx_cache_entries: countStaleNpxCachesSafe(deps.homeDir),
     ide_configs: inspectIdeConfigs(deps.homeDir, deps.platform),
     skill_stamps: inspectSkillStamps(deps.homeDir),
     npmjs_latest: npmjsLatest,
@@ -335,7 +376,10 @@ async function buildDoctorReport(
 
 function formatDoctorCommandOutput(report: DoctorReport, json: boolean): CliCommandOutput {
   const output = json ? `${JSON.stringify(report, null, 2)}\n` : formatDoctorText(report);
-  return report.inventory_valid ? { exitCode: 0, output } : { exitCode: 1, output, isError: true };
+  if (report.inventory_valid) {
+    return { exitCode: 0, output };
+  }
+  return json ? { exitCode: 1, output } : { exitCode: 1, output, isError: true };
 }
 
 async function executeDoctor(

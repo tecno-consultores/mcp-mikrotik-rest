@@ -10,6 +10,7 @@ export const DENYLISTED_READONLY_PATHS: readonly string[] = Object.freeze([
   'snmp/community',
   'container/envs',
   'ip/ipsec/key',
+  'ip/ipsec/installed-sa',
   'system/script',
   'system/scheduler',
   'system/license',
@@ -36,6 +37,7 @@ export const DENYLISTED_READONLY_PATHS: readonly string[] = Object.freeze([
   'import',
   'export',
   'console',
+  'system/console',
 ]);
 
 export const MUTATING_EXACT_VERBS: ReadonlySet<string> = new Set([
@@ -247,7 +249,10 @@ export function evaluateHighCardinalityPolicy(
 ): HighCardinalityPolicy {
   const highCardinality = HIGH_CARDINALITY_TABLES.has(normalizedPath);
   const hasFilters = filters !== undefined && Object.keys(filters).length > 0;
-  const baseLimit = requestedLimit ?? DEFAULT_READONLY_LIMIT;
+  const baseLimit =
+    requestedLimit !== undefined && Number.isFinite(requestedLimit)
+      ? Math.trunc(requestedLimit)
+      : DEFAULT_READONLY_LIMIT;
   const effectiveLimit = Math.min(Math.max(1, baseLimit), MAX_HIGH_CARDINALITY_LIMIT);
   return { highCardinality, effectiveLimit, hasFilters };
 }

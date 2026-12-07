@@ -35,39 +35,55 @@ export const OFFLINE_ROUTEROS_V7_CVE_SEED: readonly NormalizedCveRecord[] = Obje
     cvss_version: '3.1',
     cvss_score: 9.1,
     severity: 'CRITICAL',
-    affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.10' }],
+    affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.7' }],
     source: 'offline_seed',
   },
   {
     cve_id: 'CVE-2023-32154',
-    summary: 'MikroTik RouterOS IPv6 Router Advertisement memory corruption vulnerability.',
+    summary: 'MikroTik RouterOS IPv6 Router Advertisement (RADVD) memory corruption vulnerability.',
     cvss_version: '3.1',
     cvss_score: 7.5,
     severity: 'HIGH',
-    affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.9' }],
+    affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.9.1' }],
     source: 'offline_seed',
   },
   {
     cve_id: 'CVE-2024-54772',
-    summary: 'MikroTik RouterOS memory exhaustion DoS via crafted REST/HTTP requests.',
+    summary:
+      'MikroTik RouterOS WinBox unauthenticated account enumeration via timing/response discrepancy.',
     cvss_version: '3.1',
-    cvss_score: 7.5,
-    severity: 'HIGH',
-    affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.16.2' }],
+    cvss_score: 5.3,
+    severity: 'MEDIUM',
+    affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.18' }],
     source: 'offline_seed',
   },
   {
-    cve_id: 'CVE-2025-24810',
-    summary: 'MikroTik RouterOS BGP/routing daemon crash triggered by malformed path attributes.',
+    cve_id: 'CVE-2025-10948',
+    summary:
+      'MikroTik RouterOS REST API (libjson.so parse_json_element) remote buffer overflow vulnerability.',
     cvss_version: '4.0',
-    cvss_score: 8.7,
+    cvss_score: 7.4,
     severity: 'HIGH',
-    affected_ranges: [{ minInclusive: '7.13', maxExclusive: '7.18.2' }],
+    affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.20.1' }],
+    source: 'offline_seed',
+  },
+  {
+    cve_id: 'CVE-2026-39042',
+    summary:
+      'MikroTik RouterOS IPC (libumsg.so unflatten) integer overflow remote denial of service.',
+    cvss_version: '3.1',
+    cvss_score: 7.5,
+    severity: 'HIGH',
+    affected_ranges: [{ minInclusive: '7.0', maxExclusive: '7.21.4' }],
     source: 'offline_seed',
   },
 ]);
 
 const NVD_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
+const NEGATIVE_CACHE_TTL_MS = 5 * 60 * 1000;
+const NVD_PAGE_SIZE = 200;
+const MAX_NVD_PAGES = 3;
+const CVE_PROBE_CONCURRENCY = 5;
 
 interface CachedNvdFeed {
   readonly fetchedAtMs: number;
@@ -76,6 +92,7 @@ interface CachedNvdFeed {
 
 export class CveFeedCache {
   private entry: CachedNvdFeed | null = null;
+  private lastFailureMs: number | null = null;
 
   get(nowMs: number = Date.now()): readonly NormalizedCveRecord[] | null {
     if (!this.entry) {
@@ -86,6 +103,15 @@ export class CveFeedCache {
 
   set(records: readonly NormalizedCveRecord[], nowMs: number = Date.now()): void {
     this.entry = { fetchedAtMs: nowMs, records };
+    this.lastFailureMs = null;
+  }
+
+  isNegativelyCached(nowMs: number = Date.now()): boolean {
+    return this.lastFailureMs !== null && nowMs - this.lastFailureMs < NEGATIVE_CACHE_TTL_MS;
+  }
+
+  markFailure(nowMs: number = Date.now()): void {
+    this.lastFailureMs = nowMs;
   }
 }
 
@@ -117,6 +143,14 @@ function parseCvssEntry(
   };
 }
 
+function pickPrimaryCvssEntry(list: readonly unknown[]): unknown {
+  const primary = list.find(
+    (item) =>
+      typeof item === 'object' && item !== null && (item as { type?: unknown }).type === 'Primary'
+  );
+  return primary ?? list[0];
+}
+
 function readCvssMetricList(
   metrics: Record<string, unknown>,
   key: string,
@@ -126,7 +160,7 @@ function readCvssMetricList(
   if (!Array.isArray(list) || list.length === 0) {
     return null;
   }
-  return parseCvssEntry(list[0], version);
+  return parseCvssEntry(pickPrimaryCvssEntry(list), version);
 }
 
 export function extractHighestPriorityCvss(metrics: unknown): CvssSelection {
@@ -164,13 +198,18 @@ function assignIfDefined(
   }
 }
 
+function isRealCpeToken(token: string | undefined): token is string {
+  return Boolean(token && token !== '*' && token !== '-');
+}
+
 function extractExactCpeVersion(criteria: string): string | undefined {
   const parts = criteria.split(':');
   const ver = parts[5];
-  if (!ver || ver === '*' || ver === '-') {
+  if (!isRealCpeToken(ver)) {
     return undefined;
   }
-  return ver;
+  const update = parts[6];
+  return isRealCpeToken(update) ? `${ver}${update}` : ver;
 }
 
 function buildRangeSpec(bounds: {
@@ -224,15 +263,29 @@ function pushMatchIfValid(rawMatch: unknown, ranges: CveRangeSpec[]): void {
   }
 }
 
+function collectMatchArray(matches: unknown, ranges: CveRangeSpec[]): void {
+  if (!Array.isArray(matches)) {
+    return;
+  }
+  for (const m of matches) {
+    pushMatchIfValid(m, ranges);
+  }
+}
+
+function collectSingleNode(node: unknown, ranges: CveRangeSpec[]): void {
+  const rec = node as { negate?: unknown; cpeMatch?: unknown; children?: unknown } | null;
+  if (!rec || rec.negate === true) {
+    return;
+  }
+  collectMatchArray(rec.cpeMatch, ranges);
+  if (Array.isArray(rec.children)) {
+    collectRangesFromNodes(rec.children, ranges);
+  }
+}
+
 function collectRangesFromNodes(nodes: readonly unknown[], ranges: CveRangeSpec[]): void {
   for (const node of nodes) {
-    const matches = (node as { cpeMatch?: unknown })?.cpeMatch;
-    if (!Array.isArray(matches)) {
-      continue;
-    }
-    for (const m of matches) {
-      pushMatchIfValid(m, ranges);
-    }
+    collectSingleNode(node, ranges);
   }
 }
 
@@ -262,7 +315,7 @@ function parseNvdDescription(descriptions: unknown): string {
 
 function parseSingleNvdVulnerability(item: unknown): NormalizedCveRecord | null {
   const cve = (item as { cve?: Record<string, unknown> })?.cve;
-  if (!cve || typeof cve.id !== 'string') {
+  if (!cve || typeof cve.id !== 'string' || cve.vulnStatus === 'Rejected') {
     return null;
   }
   return {
@@ -400,12 +453,12 @@ function classifySingleCve(
   }
 }
 
-async function fetchLiveNvdCves(options: {
-  readonly nvdApiKey?: string;
-  readonly fetchFn?: typeof fetch;
-}): Promise<readonly NormalizedCveRecord[]> {
+async function fetchNvdPage(
+  startIndex: number,
+  options: { readonly nvdApiKey?: string; readonly fetchFn?: typeof fetch }
+): Promise<{ readonly records: NormalizedCveRecord[]; readonly totalResults: number }> {
   const url = assertAllowedNvdUrl(
-    `${NVD_CVE_API_URL}?keywordSearch=MikroTik+RouterOS&resultsPerPage=50`
+    `${NVD_CVE_API_URL}?keywordSearch=MikroTik+RouterOS&resultsPerPage=${NVD_PAGE_SIZE}&startIndex=${startIndex}`
   );
   const headers: Record<string, string> = {};
   if (options.nvdApiKey) {
@@ -420,7 +473,40 @@ async function fetchLiveNvdCves(options: {
   if (res.status !== 200) {
     throw new Error(`NIST NVD API returned HTTP ${res.status}`);
   }
-  return parseNvdV2Response(JSON.parse(res.body));
+  const parsed = JSON.parse(res.body) as { totalResults?: unknown; vulnerabilities?: unknown };
+  const records = parseNvdV2Response(parsed);
+  const totalResults =
+    typeof parsed.totalResults === 'number' ? parsed.totalResults : startIndex + records.length;
+  return { records, totalResults };
+}
+
+function mergeWithOfflineSeed(
+  liveRecords: readonly NormalizedCveRecord[]
+): readonly NormalizedCveRecord[] {
+  const byId = new Map<string, NormalizedCveRecord>();
+  for (const seed of OFFLINE_ROUTEROS_V7_CVE_SEED) {
+    byId.set(seed.cve_id, seed);
+  }
+  for (const live of liveRecords) {
+    byId.set(live.cve_id, live);
+  }
+  return Array.from(byId.values());
+}
+
+async function fetchLiveNvdCves(options: {
+  readonly nvdApiKey?: string;
+  readonly fetchFn?: typeof fetch;
+}): Promise<readonly NormalizedCveRecord[]> {
+  const collected: NormalizedCveRecord[] = [];
+  for (let page = 0; page < MAX_NVD_PAGES; page += 1) {
+    const startIndex = page * NVD_PAGE_SIZE;
+    const { records, totalResults } = await fetchNvdPage(startIndex, options);
+    collected.push(...records);
+    if (records.length === 0 || startIndex + NVD_PAGE_SIZE >= totalResults) {
+      break;
+    }
+  }
+  return collected;
 }
 
 async function fetchAndCacheLiveFeed(options: {
@@ -431,14 +517,18 @@ async function fetchAndCacheLiveFeed(options: {
   readonly source: 'nvd_live' | 'offline_seed';
   readonly records: readonly NormalizedCveRecord[];
 }> {
+  if (options.cache.isNegativelyCached()) {
+    return { source: 'offline_seed', records: OFFLINE_ROUTEROS_V7_CVE_SEED };
+  }
   try {
     const live = await fetchLiveNvdCves(options);
     if (live.length > 0) {
-      options.cache.set(live);
-      return { source: 'nvd_live', records: live };
+      const merged = mergeWithOfflineSeed(live);
+      options.cache.set(merged);
+      return { source: 'nvd_live', records: merged };
     }
   } catch {
-    // Fallback to bundled offline CVE seed
+    options.cache.markFailure();
   }
   return { source: 'offline_seed', records: OFFLINE_ROUTEROS_V7_CVE_SEED };
 }
@@ -484,6 +574,20 @@ async function evaluateRouterCves(
   }
 }
 
+async function evaluateFleetWithBoundedConcurrency(
+  targetIds: readonly string[],
+  clients: MikrotikClientRegistry,
+  catalog: readonly NormalizedCveRecord[]
+): Promise<Record<string, unknown>[]> {
+  const results: Record<string, unknown>[] = [];
+  for (let i = 0; i < targetIds.length; i += CVE_PROBE_CONCURRENCY) {
+    const batch = targetIds.slice(i, i + CVE_PROBE_CONCURRENCY);
+    const batchRes = await Promise.all(batch.map((id) => evaluateRouterCves(id, clients, catalog)));
+    results.push(...batchRes);
+  }
+  return results;
+}
+
 export async function checkFleetCves(
   inventory: FleetInventory,
   clients: MikrotikClientRegistry,
@@ -503,9 +607,7 @@ export async function checkFleetCves(
     ...(inventory.runtimeConfig.nvdApiKey ? { nvdApiKey: inventory.runtimeConfig.nvdApiKey } : {}),
     ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
   });
-  const routers = await Promise.all(
-    targetIds.map((id) => evaluateRouterCves(id, clients, feed.records))
-  );
+  const routers = await evaluateFleetWithBoundedConcurrency(targetIds, clients, feed.records);
   return {
     feed_source: feed.source,
     catalog_size: feed.records.length,
