@@ -65,42 +65,32 @@ Add `--offline-external` if the lab container has no Internet egress (skips live
 
 ---
 
-## 3. Publishing v1.0.0 to npmjs & Official MCP Registry
+## 3. Publishing v1.0.0 to npmjs & Official MCP Registry (100% Local Docker)
+
+All publishing executes exclusively inside local ephemeral non-root Docker containers (**zero GitHub Actions / external CI runners**), targeting both **npmjs.org** (`@sinfallas/mcp-mikrotik-rest`) and the **Official MCP Registry** (`https://registry.modelcontextprotocol.io` under `io.github.tecno-consultores/mcp-mikrotik-rest`, the exact same registry used by `@sinfallas/mcp-qa-11x`).
 
 ### Prerequisites
 
-1. **npmjs Account & Scope Access:** Ensure your npm account can publish under `@sinfallas` (package name `@sinfallas/mcp-mikrotik-rest`).
-2. **Release Metadata Sync:** Move items from `## [Unreleased]` to `## [1.0.0]` in `CHANGELOG.md` and `CHANGELOG.es.md`, and verify version parity across `package.json`, `server.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json`, and `gemini-extension.json`.
-3. **Authentication Choice:**
-   - **Option A — GitHub Actions OIDC Trusted Publishing (Recommended, `--provenance`):**
-     Configure `@sinfallas/mcp-mikrotik-rest` on npmjs.com under **Package Settings -> Trusted Publishers (GitHub Actions)** pointing to repository `tecno-consultores/mcp-mikrotik-rest` and workflow `publish.yml`.
-   - **Option B — Autonomous Docker CLI (`scripts/publicar-mcp.sh`):**
-     Create a local `.env` (`chmod 600 .env`, gitignored) containing a granular npm token (`NPM_TOKEN` with **Read and write** on `@sinfallas` + **Bypass 2FA**) and optionally `MCP_GITHUB_TOKEN` (GitHub Classic PAT with `read:org` scope) for the Official MCP Registry.
+1. **Create your local `.env` (`0600`, gitignored) from `.env.example`:**
+   ```bash
+   cp .env.example .env && chmod 600 .env
+   ```
+2. **Fill the two required tokens in `.env`:**
+   - `NPM_TOKEN`: Granular Access Token from `https://www.npmjs.com/settings/<user>/tokens` with **Read and write** on `@sinfallas` and **[x] Bypass two-factor authentication (2FA)** checked.
+   - `MCP_GITHUB_TOKEN`: GitHub Classic PAT from `https://github.com/settings/tokens` with only the `read:org` scope (authorizes publishing `io.github.tecno-consultores/mcp-mikrotik-rest` on `registry.modelcontextprotocol.io`).
+3. **Clean Git Tree & Version Parity:** Ensure all changes are committed locally and `package.json`, `server.json`, `.claude-plugin/{plugin,marketplace}.json`, `gemini-extension.json`, `CHANGELOG.md`, and `CHANGELOG.es.md` share the exact same version (`1.0.0`).
 
-### Release Commands
-
-**Option A (GitHub Actions OIDC + Provenance):**
-
-```bash
-git push origin main
-git tag -a v1.0.0 -m "Release @sinfallas/mcp-mikrotik-rest v1.0.0"
-git push origin v1.0.0
-```
-
-After npmjs publishes `1.0.0`, publish the Official MCP Registry entry (`io.github.tecno-consultores/mcp-mikrotik-rest`):
+### Release Commands (Rule Zero Local Docker)
 
 ```bash
-./scripts/publicar-mcp.sh --registry-only
-```
-
-**Option B (Autonomous Rule-Zero Docker Script):**
-
-```bash
-# 1. Dry-run full audit, build, npm pack, and server.json validation
+# 1. Dry-run full audit, lint, tests, npm pack, symlink smoke, and mcp-publisher server.json validation
 ./scripts/publicar-mcp.sh --dry-run --registry
 
-# 2. Publish to npmjs + Official MCP Registry
+# 2. Live publish to npmjs.org AND Official MCP Registry (registry.modelcontextprotocol.io)
 ./scripts/publicar-mcp.sh --registry
+
+# Optional: publish/update Official MCP Registry entry only (after npmjs propagation)
+./scripts/publicar-mcp.sh --registry-only
 ```
 
 ### Post-Publish Smoke Verification
@@ -108,4 +98,5 @@ After npmjs publishes `1.0.0`, publish the Official MCP Registry entry (`io.gith
 ```bash
 npx -y @sinfallas/mcp-mikrotik-rest@1.0.0 --version
 npx -y @sinfallas/mcp-mikrotik-rest@1.0.0 mcp-config --client claude-desktop
+curl -fsSL "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.tecno-consultores/mcp-mikrotik-rest"
 ```

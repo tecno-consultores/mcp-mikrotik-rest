@@ -78,10 +78,10 @@ Options:
   --otp <code>    6-digit 2FA/OTP code (when token does not have Bypass 2FA enabled)
   -h, --help      Show this help message
 
-Authentication:
-  Configure NPM_TOKEN=npm_... in .env (chmod 600) or export it in your shell.
-  For Official MCP Registry under org namespace (--registry / --registry-only),
-  configure MCP_GITHUB_TOKEN (GitHub Classic PAT with read:org) or GitHub OIDC.
+Authentication (100% local Docker — zero GitHub Actions):
+  Copy .env.example to .env (chmod 600) and fill:
+    - NPM_TOKEN=npm_...          (Granular Access Token with Bypass 2FA on @sinfallas)
+    - MCP_GITHUB_TOKEN=ghp_...   (GitHub Classic PAT with read:org scope for Official MCP Registry)
 ======================================================================
 EOF
       exit 0
@@ -171,7 +171,7 @@ if [ -f "${ENV_FILE}" ]; then
 fi
 
 if [ -n "${MCP_GITHUB_TOKEN:-}" ]; then
-  if [[ "${MCP_GITHUB_TOKEN}" == *"YOUR_TOKEN"* ]] || [[ "${MCP_GITHUB_TOKEN}" == *"placeholder"* ]] || [[ "${MCP_GITHUB_TOKEN}" =~ ^ghp_[xX]+$ ]]; then
+  if [[ "${MCP_GITHUB_TOKEN}" == *"YOUR_TOKEN"* ]] || [[ "${MCP_GITHUB_TOKEN}" == *"TU_TOKEN"* ]] || [[ "${MCP_GITHUB_TOKEN}" == *"placeholder"* ]] || [[ "${MCP_GITHUB_TOKEN}" =~ ^ghp_[xX]+$ ]]; then
     MCP_GITHUB_TOKEN=""
   fi
 fi
@@ -181,9 +181,9 @@ if [ -n "${CLI_OTP}" ]; then
 fi
 
 if [ "${DRY_RUN}" = false ] && [ "${REGISTRY_ONLY}" = false ]; then
-  if [ -z "${NPM_TOKEN:-}" ] || [[ "${NPM_TOKEN}" == *"YOUR_TOKEN"* ]] || [[ "${NPM_TOKEN}" == *"placeholder"* ]] || [[ "${NPM_TOKEN}" =~ ^npm_[xX]+$ ]]; then
+  if [ -z "${NPM_TOKEN:-}" ] || [[ "${NPM_TOKEN}" == *"YOUR_TOKEN"* ]] || [[ "${NPM_TOKEN}" == *"TU_TOKEN"* ]] || [[ "${NPM_TOKEN}" == *"placeholder"* ]] || [[ "${NPM_TOKEN}" =~ ^npm_[xX]+$ ]]; then
     echo -e "\n\e[31mERROR: NPM_TOKEN is missing or still set to a placeholder.\e[0m" >&2
-    echo "Set NPM_TOKEN=npm_... in .env (chmod 600) or export it, or test with --dry-run." >&2
+    echo "Copy .env.example to .env (chmod 600) and set NPM_TOKEN=npm_..., or test with --dry-run." >&2
     exit 1
   fi
   echo "OK: NPM_TOKEN detected."
@@ -234,10 +234,12 @@ run_docker_offline node -e '
   console.log(`Manifest parity verified for ${pkg.name}@${pkg.version} (${pkg.mcpName}).`);
 '
 
-if [ -f "${REPO_ROOT}/CHANGELOG.md" ] && ! grep -qF "## [${PKG_VERSION}]" "${REPO_ROOT}/CHANGELOG.md"; then
-  echo -e "\e[31mERROR [Pre-Check]: CHANGELOG.md does not contain an entry for ## [${PKG_VERSION}].\e[0m" >&2
-  exit 1
-fi
+for cl in CHANGELOG.md CHANGELOG.es.md; do
+  if [ -f "${REPO_ROOT}/${cl}" ] && ! grep -qF "## [${PKG_VERSION}]" "${REPO_ROOT}/${cl}"; then
+    echo -e "\e[31mERROR [Pre-Check]: ${cl} does not contain an entry for ## [${PKG_VERSION}].\e[0m" >&2
+    exit 1
+  fi
+done
 
 if [ "${DRY_RUN}" = false ] && [ -e "${REPO_ROOT}/.git" ] && command -v git >/dev/null 2>&1; then
   if [ -n "$(git -C "${REPO_ROOT}" status --porcelain)" ]; then
@@ -310,15 +312,15 @@ publish_mcp_registry() {
   local reg_mode="validate"
   if [ "${DRY_RUN}" = false ]; then
     reg_mode="publish"
-    if [ "${GITHUB_ACTIONS:-false}" = "true" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
-      auth_method="github-oidc"
-      reg_auth_env_args+=(-e GITHUB_ACTIONS -e ACTIONS_ID_TOKEN_REQUEST_URL -e ACTIONS_ID_TOKEN_REQUEST_TOKEN)
-    elif [ -n "${MCP_GITHUB_TOKEN:-}" ]; then
+    if [ -n "${MCP_GITHUB_TOKEN:-}" ]; then
       auth_method="github-token"
       export MCP_GITHUB_TOKEN
       reg_auth_env_args+=(-e MCP_GITHUB_TOKEN)
     elif [ -t 0 ] && [ -t 1 ]; then
       reg_tty_args=(-it)
+    else
+      echo -e "\e[31mERROR [MCP Registry]: Missing MCP_GITHUB_TOKEN in .env (Classic PAT with scope read:org).\e[0m" >&2
+      exit 1
     fi
     echo "Publishing ${SERVER_NAME}@${SERVER_VERSION} to ${MCP_REGISTRY_URL} (auth: ${auth_method})..."
   fi
@@ -471,29 +473,6 @@ fi
 export NPM_TOKEN
 export NPM_OTP="${NPM_OTP:-}"
 export NPM_REGISTRY
-PROVENANCE_ARG=""
-DOCKER_PROVENANCE_ENV_ARGS=()
-if [ "${GITHUB_ACTIONS:-false}" = "true" ] && [ -n "${ACTIONS_ID_TOKEN_REQUEST_URL:-}" ]; then
-  PROVENANCE_ARG=" --provenance"
-  for oidc_var in \
-    GITHUB_ACTIONS \
-    ACTIONS_ID_TOKEN_REQUEST_URL \
-    ACTIONS_ID_TOKEN_REQUEST_TOKEN \
-    GITHUB_REPOSITORY \
-    GITHUB_REPOSITORY_ID \
-    GITHUB_REPOSITORY_OWNER_ID \
-    GITHUB_RUN_ID \
-    GITHUB_RUN_ATTEMPT \
-    GITHUB_SHA \
-    GITHUB_REF \
-    GITHUB_WORKFLOW_REF \
-    GITHUB_SERVER_URL \
-    GITHUB_EVENT_NAME; do
-    if [ -n "${!oidc_var:-}" ]; then
-      DOCKER_PROVENANCE_ENV_ARGS+=(-e "${oidc_var}")
-    fi
-  done
-fi
 
 if ! docker run --rm --restart=no --security-opt=no-new-privileges:true --cap-drop=ALL \
   ${DOCKER_TTY_ARGS[@]+"${DOCKER_TTY_ARGS[@]}"} \
@@ -504,9 +483,8 @@ if ! docker run --rm --restart=no --security-opt=no-new-privileges:true --cap-dr
   -e NPM_TOKEN \
   -e NPM_OTP \
   -e NPM_REGISTRY \
-  ${DOCKER_PROVENANCE_ENV_ARGS[@]+"${DOCKER_PROVENANCE_ENV_ARGS[@]}"} \
   "${IMAGE_NAME}" \
-  sh -c 'umask 077; reg_norm="${NPM_REGISTRY%/}/"; reg_host="${reg_norm#http://}"; reg_host="${reg_host#https://}"; reg_host="${reg_host#//}"; trap "rm -f /tmp/.npmrc" EXIT; printf "//%s:_authToken=%s\nregistry=%s\n" "${reg_host}" "${NPM_TOKEN}" "${NPM_REGISTRY}" > /tmp/.npmrc && chmod 600 /tmp/.npmrc && export NPM_CONFIG_USERCONFIG=/tmp/.npmrc && if [ -n "${NPM_OTP:-}" ]; then export NPM_CONFIG_OTP="${NPM_OTP}"; fi && npm publish --access public --no-browser'"${PROVENANCE_ARG}"' --registry="${NPM_REGISTRY}"'; then
+  sh -c 'umask 077; reg_norm="${NPM_REGISTRY%/}/"; reg_host="${reg_norm#http://}"; reg_host="${reg_host#https://}"; reg_host="${reg_host#//}"; trap "rm -f /tmp/.npmrc" EXIT; printf "//%s:_authToken=%s\nregistry=%s\n" "${reg_host}" "${NPM_TOKEN}" "${NPM_REGISTRY}" > /tmp/.npmrc && chmod 600 /tmp/.npmrc && export NPM_CONFIG_USERCONFIG=/tmp/.npmrc && if [ -n "${NPM_OTP:-}" ]; then export NPM_CONFIG_OTP="${NPM_OTP}"; fi && npm publish --access public --no-browser --registry="${NPM_REGISTRY}"'; then
   echo -e "\n\e[31mERROR: npm publish failed (check credentials, 2FA/OTP, or package permissions).\e[0m" >&2
   exit 1
 fi

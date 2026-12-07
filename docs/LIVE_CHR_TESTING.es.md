@@ -65,42 +65,32 @@ Agrega `--offline-external` si el entorno del laboratorio no tiene salida a Inte
 
 ---
 
-## 3. Publicación de la Versión v1.0.0 en npmjs y Official MCP Registry
+## 3. Publicación de v1.0.0 en npmjs y Official MCP Registry (100% Docker Local)
+
+Toda publicación se ejecuta exclusivamente dentro de contenedores Docker efímeros no-root locales (**cero GitHub Actions / runners externos**), publicando en **npmjs.org** (`@sinfallas/mcp-mikrotik-rest`) y en el **Official MCP Registry** (`https://registry.modelcontextprotocol.io` bajo `io.github.tecno-consultores/mcp-mikrotik-rest`, el mismo registro oficial donde se publica `@sinfallas/mcp-qa-11x`).
 
 ### Prerrequisitos
 
-1. **Cuenta npmjs y Permisos de Scope:** Verifica acceso de publicación al scope `@sinfallas` para el paquete `@sinfallas/mcp-mikrotik-rest`.
-2. **Sincronización de Metadatos:** Promueve los cambios de `## [Unreleased]` a `## [1.0.0]` en `CHANGELOG.md` y `CHANGELOG.es.md`, y confirma paridad de versión en `package.json`, `server.json`, `.claude-plugin/plugin.json`, `.claude-plugin/marketplace.json` y `gemini-extension.json`.
-3. **Método de Autenticación:**
-   - **Opción A — GitHub Actions OIDC Trusted Publishing (Recomendado, `--provenance`):**
-     Configura `@sinfallas/mcp-mikrotik-rest` en npmjs.com en **Package Settings -> Trusted Publishers (GitHub Actions)** apuntando al repositorio `tecno-consultores/mcp-mikrotik-rest` y al workflow `publish.yml`.
-   - **Opción B — Script Docker Autónomo (`scripts/publicar-mcp.sh`):**
-     Crea un archivo local `.env` (`chmod 600 .env`, excluido de git) con un Granular Access Token (`NPM_TOKEN` con permiso **Read and write** sobre `@sinfallas` + **Bypass 2FA**) y opcionalmente `MCP_GITHUB_TOKEN` (GitHub Classic PAT con scope `read:org`) para el Official MCP Registry.
+1. **Crea tu `.env` local (`0600`, excluido de git) a partir de `.env.example`:**
+   ```bash
+   cp .env.example .env && chmod 600 .env
+   ```
+2. **Completa los dos tokens requeridos en `.env`:**
+   - `NPM_TOKEN`: Granular Access Token en `https://www.npmjs.com/settings/<usuario>/tokens` con permiso **Read and write** sobre `@sinfallas` y la casilla **[x] Bypass two-factor authentication (2FA)** marcada.
+   - `MCP_GITHUB_TOKEN`: GitHub Classic PAT en `https://github.com/settings/tokens` con el scope exclusivo `read:org` (autoriza el namespace de organización `io.github.tecno-consultores/mcp-mikrotik-rest` en `registry.modelcontextprotocol.io`).
+3. **Árbol Git Limpio y Paridad de Versión:** Confirma todos los cambios localmente y verifica que `package.json`, `server.json`, `.claude-plugin/{plugin,marketplace}.json`, `gemini-extension.json`, `CHANGELOG.md` y `CHANGELOG.es.md` tengan exactamente la versión `1.0.0`.
 
-### Comandos de Publicación
-
-**Opción A (GitHub Actions OIDC con Provenance):**
-
-```bash
-git push origin main
-git tag -a v1.0.0 -m "Release @sinfallas/mcp-mikrotik-rest v1.0.0"
-git push origin v1.0.0
-```
-
-Una vez publicado `1.0.0` en npmjs, registra la entrada en el Official MCP Registry (`io.github.tecno-consultores/mcp-mikrotik-rest`):
+### Comandos de Publicación (Regla Cero Docker Local)
 
 ```bash
-./scripts/publicar-mcp.sh --registry-only
-```
-
-**Opción B (Script Docker Autónomo Regla Cero):**
-
-```bash
-# 1. Simulación completa (auditoría, build, npm pack y validación de server.json)
+# 1. Simulación completa (lint, tests, build, npm pack, smoke binario y validación server.json con mcp-publisher)
 ./scripts/publicar-mcp.sh --dry-run --registry
 
-# 2. Publicación real en npmjs + Official MCP Registry
+# 2. Publicación real en npmjs.org Y Official MCP Registry (registry.modelcontextprotocol.io)
 ./scripts/publicar-mcp.sh --registry
+
+# Opcional: publicar/actualizar solo en el Official MCP Registry (una vez propagado en npmjs)
+./scripts/publicar-mcp.sh --registry-only
 ```
 
 ### Verificación Post-Publicación
@@ -108,4 +98,5 @@ Una vez publicado `1.0.0` en npmjs, registra la entrada en el Official MCP Regis
 ```bash
 npx -y @sinfallas/mcp-mikrotik-rest@1.0.0 --version
 npx -y @sinfallas/mcp-mikrotik-rest@1.0.0 mcp-config --client claude-desktop
+curl -fsSL "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.tecno-consultores/mcp-mikrotik-rest"
 ```

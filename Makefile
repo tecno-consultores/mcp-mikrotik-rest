@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Tecno Consultores
 
-.PHONY: help lint unit mutation all qa-install qa-build qa-lint qa-format qa-typecheck qa-unit qa-mutation qa-security qa-pack qa-all sync-governance certify clean
+.PHONY: help lint unit mutation all qa-install qa-build qa-lint qa-format qa-typecheck qa-unit qa-mutation qa-security qa-pack qa-all sync-governance certify publish-mcp-dry publish-mcp publish-mcp-registry clean
 
 NODE_IMAGE := sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
 TRIVY_IMAGE := aquasec/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb
@@ -36,8 +36,11 @@ help:
 	@echo "  make qa-pack         Verify npm pack --dry-run and isolated .tgz smoke test"
 	@echo "  make qa-all          Run full offline QA gate (lint, format, build, unit, pack)"
 	@echo "  make sync-governance Verify governance files and CALM architecture"
-	@echo "  make certify         Run full Enterprise QA-11X certification pipeline"
-	@echo "  make clean           Clean L1 ephemeral caches (preserving reports/)"
+	@echo "  make certify             Run full Enterprise QA-11X certification pipeline"
+	@echo "  make publish-mcp-dry     Dry-run npmjs + Official MCP Registry validation in local Docker"
+	@echo "  make publish-mcp         Publish to npmjs + Official MCP Registry in local Docker (.env)"
+	@echo "  make publish-mcp-registry Publish server.json to Official MCP Registry only (.env)"
+	@echo "  make clean               Clean L1 ephemeral caches (preserving reports/)"
 
 qa-install:
 	$(DOCKER_NODE_NET) pnpm install --frozen-lockfile --ignore-scripts
@@ -119,6 +122,15 @@ all: qa-all
 qa-all: qa-lint qa-format qa-build qa-unit qa-pack sync-governance
 
 certify: qa-all qa-mutation qa-security
+
+publish-mcp-dry:
+	./scripts/publicar-mcp.sh --dry-run --registry
+
+publish-mcp:
+	./scripts/publicar-mcp.sh --registry
+
+publish-mcp-registry:
+	./scripts/publicar-mcp.sh --registry-only
 
 clean:
 	rm -rf .stryker-tmp coverage dist *.tgz
