@@ -6,16 +6,23 @@
 
 ## Quality Gates & Thresholds
 
-| Gate                               | Tool                                                                      | Threshold                                                                                                             | Mode           |
-| ---------------------------------- | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | -------------- |
-| Type Safety                        | `tsc -p tsconfig.typecheck.json --noEmit`                                 | `0` errors (`strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`)                                       | Offline Docker |
-| Static Analysis & Complexity       | `eslint --max-warnings 0`                                                 | `0` errors, `0` warnings, `complexity <= 5`, `sonarjs/cognitive-complexity <= 5`, `max-params <= 4`, `max-depth <= 3` | Offline Docker |
-| Code Formatting                    | `prettier --check`                                                        | `100%` formatted                                                                                                      | Offline Docker |
-| Unit, Security & Integration Tests | `vitest run --coverage` (`v8`)                                            | `>= 95%` statements, `>= 95%` branches, `>= 95%` functions, `>= 95%` lines                                            | Offline Docker |
-| Mutation Testing                   | `stryker run` (`@stryker-mutator/vitest-runner`)                          | `MSI >= 80%` (`break: 80`) across security, guard, Safe Mode, CIS, CVE, and diff engines                              | Offline Docker |
-| Packaging & Tarball Smoke          | `npm pack --dry-run` + isolated `.tgz` extract                            | `dist/cli.js`, `assets/SKILL.md`, `README.md` present; `src/`, `*.map`, `implementacion.md` absent                    | Offline Docker |
-| Dependency & IaC Security          | `pnpm audit --prod --audit-level=high` + Trivy FS                         | `0` HIGH/CRITICAL vulnerabilities, misconfigurations, or leaked secrets                                               | Docker         |
-| Architecture & Governance          | FINOS CALM (`architecture/mcp-mikrotik-rest.calm.json`) & manifest parity | Valid CALM graph + SemVer/`mcpName` parity across all manifests                                                       | Offline Docker |
+| Gate                               | Tool                                                                    | Threshold                                                                                                             | Mode           |
+| ---------------------------------- | ----------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------- | -------------- |
+| Type Safety                        | `tsc -p tsconfig.typecheck.json --noEmit`                               | `0` errors (`strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`)                                       | Offline Docker |
+| Static Analysis & Complexity       | `eslint --max-warnings 0` (`src/`, `tests/`, `scripts/`, `test/`)       | `0` errors, `0` warnings, `complexity <= 5`, `sonarjs/cognitive-complexity <= 5`, `max-params <= 4`, `max-depth <= 3` | Offline Docker |
+| Code Formatting                    | `prettier --check`                                                      | `100%` formatted                                                                                                      | Offline Docker |
+| Unit, Security & Integration Tests | `vitest run --coverage` (`v8`) — **101 tests**                          | `>= 95%` statements, `>= 95%` branches, `>= 95%` functions, `>= 95%` lines (`98.66%` lines verified)                  | Offline Docker |
+| Mutation Testing                   | `stryker run` (`@stryker-mutator/vitest-runner`) — **14 core modules**  | `MSI >= 80%` (`break: 80`, `80.11%` verified across `4,478` mutants)                                                  | Offline Docker |
+| Shell & Packaging Scripts          | `shellcheck scripts/*.sh` + `bats test/*.bats`                          | `0` ShellCheck warnings + `10/10` BATS tests passing                                                                  | Offline Docker |
+| Black-Box BDD Contracts            | Karate `2.1.4` (`test/api_test.feature` against live HTTP SUT)          | `6/6` HTTP contract scenarios passing (`200`/`401`/`403`/`405`/`415`/`429`)                                           | Offline Docker |
+| Load & Stress Resilience           | `node test/load-test.mjs`                                               | `100/100` concurrent requests OK, `0` 5xx, `p95 <= 500ms` (`125ms` observed), `429 Retry-After`                       | Offline Docker |
+| Active OWASP DAST                  | `node test/dast-audit.mjs` + `zap.yaml`                                 | `6/6` OWASP HTTP probes verified (`XFF` spoof pre-route, `401`, `405`, `415`, `413`, `429` batch)                     | Offline Docker |
+| Chaos Fault Injection              | `node test/chaos-test.mjs` + `pumba` profile                            | Hung TLS blackhole aborted in `< 200ms` (`ETIMEDOUT`) + fleet partition isolated cleanly                              | Offline Docker |
+| Production Container Smoke         | `docker build` + `--read-only --cap-drop=ALL --network none`            | Runs as non-root `UID 10001` (`--version` verified) with `HEALTHCHECK`                                                | Docker         |
+| Packaging & Tarball Smoke          | `npm pack --dry-run` + isolated `.tgz` extract + OS bin symlink         | `dist/cli.js`, `assets/SKILL.md`, `README.md` present; `src/` and `*.map` absent                                      | Offline Docker |
+| Dependency, IaC & Secret Security  | `pnpm audit --prod --audit-level=high` + Trivy FS (`auditar-infra.sh`)  | `0` HIGH/CRITICAL vulnerabilities, Dockerfile/Compose misconfigurations, or leaked secrets                            | Docker         |
+| Architecture & AST Topology        | FINOS CALM (`mcp-mikrotik-rest.calm.json`) + Graphify AST + 6 manifests | Valid CALM graph, `0` AST layer violations/cycles, and SemVer/`mcpName` parity across all 6 manifests                 | Offline Docker |
+| Live RouterOS v7 CHR Hardware Lab  | `scripts/live-chr-suite.mjs` across 7 live CHRs (`7.21.5` & `7.25.2`)   | `30/30` scenarios passing (`0` secret leaks), including Scenario 30 natural 30s Safe Mode auto-rollback               | Docker Lab     |
 
 ---
 
@@ -38,8 +45,10 @@ All RouterOS v7 interactions are tested hermetically with zero external network 
 - `tests/unit/cisAllBranches.test.ts` — Exhaustive FAIL / WARN / NA / FAIL_CLOSED coverage across all 36 CIS directives.
 - `tests/unit/safeModeAndMutations.test.ts` — Safe Mode 60s lifecycle (create/update/delete/command, dry-run, blackout rollback, `dynamic=true` block, double-lock write gate, PPPoE bounce, PoE reverse-DAG planner).
 - `tests/unit/cliLifecycle.test.ts` — All 8 CLI subcommands (`serve`, `doctor`, `init-inventory`, `install-skill`, `mcp-config`/`print-config`, `upgrade`, `uninstall`, `completion`) and `QA-CLI-TTY-01`.
-- `tests/unit/edgeBranchesAndContracts.test.ts`, `tests/unit/branchHardening.test.ts`, `tests/unit/branchPrecision.test.ts` — Boundary, fallback, and error-path branch coverage.
-- `tests/integration/mcpE2e.test.ts` — Full MCP protocol E2E over SDK `InMemoryTransport`, real spawned `stdio` child process, and real Stateless Streamable HTTP (`POST /mcp`).
+- `tests/unit/edgeBranchesAndContracts.test.ts`, `tests/unit/branchHardening.test.ts`, `tests/unit/branchPrecision.test.ts`, `tests/unit/mutationHardening.test.ts` — Boundary, fallback, and mutant-killing coverage.
+- `tests/unit/p0HardeningRealWorld.test.ts`, `tests/unit/p1RouterOsSemanticsRealWorld.test.ts`, `tests/unit/p2RealWorldContracts.test.ts` — Real-world hung TLS sockets, HTTP XFF/IPv6/RFC/415 hardening, RouterOS v7 semantics, OS symlink CLI subprocesses + `SIGTERM`, `bash -n`, 22 IDE config parsers, NDJSON rotation, strict v7 mock fidelity, manifest parity, and trimodal fleet states.
+- `tests/integration/mcpE2e.test.ts`, `tests/integration/corporateDiagnosticWorkflow.test.ts` — Full MCP protocol E2E over SDK `InMemoryTransport`, real spawned `stdio` child process, Stateless Streamable HTTP (`POST /mcp`), and 7-stage corporate diagnostic workflow.
+- `test/` (`api_test.feature`, `start-bdd-fixture.mjs`, `load-test.mjs`, `dast-audit.mjs`, `chaos-test.mjs`, `test_publicar-mcp.bats`, `test_smoke-npmjs-install.bats`) — Enterprise black-box BDD, load/stress, active OWASP DAST, chaos fault-injection, and Bash BATS suites.
 
 ---
 
@@ -48,13 +57,21 @@ All RouterOS v7 interactions are tested hermetically with zero external network 
 Using `Makefile` targets (or the equivalent `docker run` invocation directly if `make` is not installed):
 
 ```bash
-# Full offline verification (typecheck, lint, format, build, unit coverage, tarball smoke, governance sync)
+# Full offline verification (lint, format, unit, bats, bdd, perf, dast, chaos, pack, governance)
 make qa-all
 
-# Mutation testing (Stryker, MSI >= 80%)
+# Individual Enterprise layers
+make qa-bats
+make qa-bdd
+make qa-perf
+make qa-dast
+make qa-chaos
+make qa-docker
+
+# Mutation testing (Stryker across 14 core modules, MSI >= 80%)
 make qa-mutation
 
-# Dependency audit + Trivy FS scan
+# Dependency audit + Trivy IaC/secret/CVE scan
 make qa-security
 
 # Full Enterprise certification pipeline

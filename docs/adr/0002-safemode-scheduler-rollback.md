@@ -20,4 +20,4 @@ All opt-in configuration changes (`MIKROTIK_ENABLE_MUTATIONS=true` + per-router 
 
 - Eliminates permanent management lockouts during REST-driven mutations.
 - Prevents privilege errors on least-privilege accounts by declaring explicit minimal scheduler policy instead of inheriting full default RouterOS policy masks.
-- Rejects control characters and escapes RouterOS CLI metacharacters (`\`, `"`, `$`, `?`, `[`, `]`) fail-closed to prevent script injection.
+- Rejects control characters and escapes RouterOS CLI metacharacters (`\`, `"`, `$`, `?`) inside double-quoted string literals fail-closed to prevent script injection (leaving `[` and `]` unescaped as valid RouterOS literal brackets while neutralizing `$[...]` command substitution via `\$`).

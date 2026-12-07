@@ -6,6 +6,35 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [No publicado]
 
+## [1.2.0] - 2026-12-07
+
+### Añadido
+
+- **Pirámide QA-11X Enterprise Completa (13 Capas) y Contratos de Mundo Real (`test/`, `tests/unit/p0HardeningRealWorld.test.ts`, `tests/unit/p1RouterOsSemanticsRealWorld.test.ts`, `tests/unit/p2RealWorldContracts.test.ts`, `docker-compose.qa.yml`, `Makefile`, `zap.yaml`):**
+  - Suite `Vitest` ampliada a **101 pruebas** (`>= 95%` en las 4 métricas; `98.66%` líneas) con sockets TCP/TLS colgados reales, subprocesos CLI vía symlink OS + `SIGTERM` + `bash -n`, parseo real JSON/YAML/TOML para los 22 IDEs, rotación NDJSON multi-ciclo (`0600`), expiración real de ventana rate-limit, paridad estricta del mock RouterOS v7, validación cruzada de manifiestos/CALM y fixtures trimodales (Virgen / Nominal / Degradado).
+  - **Stryker** ampliado de 9 a **14 módulos críticos** (`client.ts`, `inventory.ts`, `configDiff.ts`, `mutationPlanner.ts`, `pathGuard.ts`; `4.478` mutantes, `MSI 80.11% >= 80%`).
+  - Nuevas capas Enterprise: **ShellCheck + BATS** (`10/10` tests, `0` warnings), **Karate 2.1.4 BDD** (`test/api_test.feature`, `6/6` escenarios), **Carga/Estrés** (`test/load-test.mjs`: `100/100` OK, `p95 = 125ms`, `429 Retry-After`), **DAST Activo OWASP** (`test/dast-audit.mjs` + `zap.yaml`, `6/6` sondas), **Chaos** (`test/chaos-test.mjs` + perfil `pumba`), **smoke test Docker UID 10001 `--read-only`** (`make qa-docker`) y scripts QA-11X offline (`verificar-secretos.sh`, `auditar-infra.sh`, `limpieza.sh`, `actualizar-grafos-graphify.sh`).
+  - **Escenario 30 en vivo** en `scripts/live-chr-suite.mjs`: verificación real de **auto-rollback natural de 30s de Safe Mode** y autolimpieza del scheduler sobre el CHR `r5` (`30/30` escenarios PASS, `0` fugas).
+- **Mejoras Retrocompatibles HTTP y Tools:**
+  - `MCP_HTTP_TRUSTED_PROXY_HOPS` (`1..10`, defecto `1`) para extracción de IP desde la derecha en `X-Forwarded-For`.
+  - Alias `threshold_packets` junto a `threshold_pps` en `mikrotik_detect_traffic_anomalies`.
+
+### Corregido
+
+- **P0 Seguridad, Timeouts TLS, Endurecimiento HTTP, Symlinks CLI y Catálogo CVE Verificado:**
+  - Timeout explícito de handshake TLS y destrucción de socket (`ETIMEDOUT`) en `createPinnedTlsConnector()`, precedencia TLS unificada (`tofu_pin > ca_bundle > insecure_lab > system_ca`), eliminación de doble slash en `client.print('menu/')` y endurecimiento de `buildRestPath`.
+  - Transporte Streamable HTTP (`/mcp`): hop derecho confiable en `X-Forwarded-For`, normalización IPv6 con IPv4 embebido (`64:ff9b::192.0.2.1`, `::ffff:7f00:1`, `/104`), validación CIDR antes de ruta/método, rechazo pre-parseo `415 Unsupported Media Type` para `Content-Type` no JSON, cabeceras RFC (`Referrer-Policy: no-referrer`, `Allow: POST`, `WWW-Authenticate: Bearer`, `Retry-After`), `Bearer` insensible a mayúsculas, rate-limit atómico en lotes, `413` con `Connection: close` + `req.destroy()`, apagado limpio en `SIGINT`/`SIGTERM`/`stdin` EOF y `HttpAuditLogger` protegido contra symlinks (módulo puro `src/security/symlinkGuard.ts` manteniendo el DAG AST 100% limpio).
+  - `readonlyGuard.ts` ampliado a **34 rutas bloqueadas** (`ip/ipsec/installed-sa`, `system/console`), `redactor.ts` ampliado a **28 subcadenas secretas** (`enc_key`, `static_key`, `cak`, preservación de DAGs/`Date`/`RegExp`/`Map`/`Set`/`Buffer` y contraseñas con `@` en URLs), `ssrfGuard.ts` y `pathGuard.ts`.
+  - Correcciones CLI en `upgrade.ts` (symlinks `.bin` de npm/npx), `uninstall.ts` (filtrado `--client`, `.jsonc`, `.hermes/config.yaml`, `0600` `.bak`), `doctor.ts` (regex exacto `@version`, `realpathSync`, concurrencia `5`, `--json` en `stdout`), `mcpConfig.ts`, `completion.ts` (Fish `\'`) e `installSkill.ts` (`~/` + alias `claude-code`).
+  - Catálogo offline en `cveMatcher.ts` reemplazado por **5 CVEs reales de RouterOS v7 verificados en NVD** (eliminado `CVE-2025-24810` de WordPress y corregidos rangos), paginación NVD v2.0 (`cpeName` + `startIndex` + `Primary` CVSS + `Rejected`/`negate`) y caché negativa de 5 min.
+- **P1 Semántica Real de RouterOS v7 en Todos los Servicios (100% Compatible v1.x):**
+  - `topology.ts` migrado a `POST /rest/interface/ethernet/poe/monitor` (`once: ""`), resolución de puertos bridge (`bridge,ether2`), deduplicación de `router_ids`, detección de ciclos y aislamiento de routers offline.
+  - `l1.ts` (`stats: ""`, `ethernet/monitor`, `rx-error`/`tx-error`, `only_anomalies` antes del límite 32), `sfp.ts` (QSFP multilane separado por comas, cobre/DAC vs `NO_SIGNAL`, HTTP 403/timeout explícito), `normalizers.ts` (`500ms` y `7.18-rc1`), `profile.ts` (`l3-hw-offloading`), `conntrack.ts` (`byDst`, `.proplist` mínimo, IPv6), `probes.ts` (MTU 1500B real, egress PPPoE/WireGuard/IPv6, Torch `dst-address6` y degradación limpia sin permiso `sniff`, conteo de saltos únicos) y `triage.ts`/`isp.ts`/`logs.ts` (`bgp/connection` vs `bgp/session`, `qos_drops_count`, `degraded_probes[]`, `/ip/pool/used`, menús singleton).
+  - `routing.ts` (`/routing/route` IPv4+IPv6, `.query` en servidor, BGP+OSPF paralelo), **36 directivas CIS** (`CIS-2.06` `output.filter-chain` + `/routing/bgp/template`, CIDRs separados por coma, `CIS-1.05` `tls-version`, `"auto"`, `CIS-1.15` `/system/logging`, `CIS-1.16`/`3.10` orden y `!invalid`, `CIS-2.07` rechazo de `auth="simple"`, `CIS-2.08`, `CIS-3.04`/`3.05` perfiles WiFi + `wps` + `wpa2-eap` + paquete `wireless`), `configDiff.ts` (orden de reglas firewall, truncado `> 4095B` por `entry.size`, `# serial number =`, `/snmp community name=`), `docsGrounding.ts` (limpieza HTML Confluence, 1 redirección controlada, URLs con `)`) y `safeMode.ts` (claves v7 con punto como `output.filter-chain`/`security.wps`, `created.ret ?? created['.id']`, reversión `unset`, `blackhole` en UPDATE, timeout acotado y no desarmar ante 408/429).
+- **Infraestructura, Scripts y Documentación Bilingüe:**
+  - Reparación integral de `Dockerfile`, `docker-compose.qa.yml`, `Makefile`, `lefthook.yml`, `scripts/publicar-mcp.sh` y `scripts/smoke-npmjs-install.sh`.
+  - Conversión de enlaces relativos en `README.md` y `README.es.md` a URLs absolutas (0 enlaces rotos en `npmjs.org`) y paridad documental/manifiestos 100% EN↔ES para `v1.2.0`.
+
 ## [1.1.1] - 2026-12-07
 
 ### Corregido

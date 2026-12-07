@@ -13,15 +13,15 @@
 Every generic read request passes through five independent barriers in `src/mikrotik/readonlyGuard.ts`:
 
 1. **Canonical Path & Traversal Barrier:** Up to 3 rounds of `decodeURIComponent()` + Unicode `NFKC` normalization; rejects control characters, `?`, `#`, `\`, `..`, `.`, empty segments, `rest/` prefix/suffix, and anything outside `^[a-z0-9-]+(?:/[a-z0-9-]+)*$`.
-2. **32-Path Sensitive Denylist:** Blocks credential stores, certificates, files, scripts, schedulers, backups, firmware, traffic generators, and shell/export menus (prefix-matched):
-   - `user`, `certificate`, `file`, `snmp/community`, `container/envs`, `ip/ipsec/key`
+2. **34-Path Sensitive Denylist:** Blocks credential stores, certificates, files, scripts, schedulers, backups, firmware, traffic generators, and shell/export menus (prefix-matched):
+   - `user`, `certificate`, `file`, `snmp/community`, `container/envs`, `ip/ipsec/key`, `ip/ipsec/installed-sa`
    - `system/script`, `system/scheduler`, `system/license`, `system/reset-configuration`, `system/reboot`, `system/shutdown`, `system/backup`, `system/package`, `system/routerboard/settings`, `disk/format-drive`
    - `ip/ssh`, `ip/cloud`, `ip/service`
    - `tool/fetch`, `tool/sniffer`, `tool/e-mail`, `tool/user-manager`, `tool/sms`, `tool/bandwidth-test`, `tool/flood-ping`, `tool/traffic-generator`, `tool/mac-scan`, `tool/ping-speed`
-   - `import`, `export`, `console`
+   - `import`, `export`, `console`, `system/console`
 3. **Mutating Verb & Prefix Barrier:** Rejects all **35 exact mutating verbs** (`add`, `set`, `remove`, `enable`, `disable`, `reset`, `run`, `install`, `load`, `save`, `export`, `import`, `upgrade`, `downgrade`, `reboot`, `shutdown`, `flush`, `clear`, `start`, `stop`, `kill`, `disconnect`, `reconnect`, `send`, `sign`, `release`, `renew`, `cancel`, `make-static`, `reset-counters`, `force-update`, `check-for-updates`, `format-drive`, `wg-import`, `show-client-config`) and **12 mutating prefixes** (`add-`, `set-`, `remove-`, `delete-`, `reset-`, `clear-`, `flush-`, `enable-`, `disable-`, `format-`, `import-`, `export-`).
-4. **9-Table Anti-OOM Cardinality Gate:** Requires a `.proplist` or `filters` and enforces a strict cap (`limit <= 100`) on high-cardinality tables (`ip/route`, `ipv6/route`, `ip/firewall/connection`, `ppp/active`, `ip/arp`, `ipv6/neighbor`, `ip/dhcp-server/lease`, `interface/bridge/host`, `ip/firewall/address-list`).
-5. **Recursive Secret Redaction:** Every REST response and MCP `structuredContent` payload passes through `redactSecrets()` before returning to the LLM, scrubbing passwords, secrets, private keys, tokens, cookies, PSKs, community strings, and authorization headers while preserving non-secret CIS metadata (`minimum-password-length`, `password-authentication`).
+4. **9-Table Anti-OOM Cardinality Gate:** Requires a `.proplist` or `filters` and enforces a strict cap (`limit <= 100`, `NaN`-safe) on high-cardinality tables (`ip/route`, `ipv6/route`, `ip/firewall/connection`, `ppp/active`, `ip/arp`, `ipv6/neighbor`, `ip/dhcp-server/lease`, `interface/bridge/host`, `ip/firewall/address-list`).
+5. **Recursive Secret Redaction:** Every REST response and MCP `structuredContent` payload (including nested `err.cause` and DAG object graphs) passes through `redactSecrets()` before returning to the LLM, scrubbing **28** normalized secret key substrings (`password`, `passphrase`, `secret`, `private_key`, `preshared_key`, `enc_key`, `static_key`, `cak`, `token`, `community`, `jwt`, URL credentials even with `@` in passwords, etc.) while preserving non-secret CIS metadata (`minimum-password-length`, `password-authentication`).
 
 ---
 
@@ -54,7 +54,7 @@ Even with Double-Lock armed, the following menus are permanently rejected (`DEST
    ├── Validates method (PUT / PATCH / DELETE / canonical POST .../set)
    ├── Rejects dynamic [D] rows and CLI injection characters
    ├── Captures pre-state snapshot & generates single-use proposal_id + confirmation_code (TTL 5 min)
-   └── Builds RouterOS rollback CLI script (strips 25 read-only attrs, maps bools to yes/no)
+   └── Builds RouterOS rollback CLI script (strips 44 read-only attrs, supports dotted keys & unset, maps bools to yes/no)
 
 2. mikrotik_apply_planned_change (Phase 2 — safemode_seconds: 30..300, default 60)
    ├── dry_run=true verifies plan WITHOUT consuming confirmation_code
@@ -107,7 +107,7 @@ Even with Double-Lock armed, the following menus are permanently rejected (`DEST
 | CIS-2.03 | TCP SYN cookies enabled (`tcp-syncookies=yes`)                       |
 | CIS-2.04 | Bogon/martian ingress filtering configured                           |
 | CIS-2.05 | BGP sessions hardened (BFD / max-prefix / TCP-MD5 or GTSM)           |
-| CIS-2.06 | Explicit `input.filter` and `output.filter` on active BGP peers      |
+| CIS-2.06 | Explicit `input.filter` and `output.filter-chain` (incl. `/routing/bgp/template`) on active BGP peers |
 | CIS-2.07 | OSPF interface authentication enabled (SHA/MD5)                      |
 | CIS-2.08 | SNMP disabled or hardened to SNMPv3 `authPriv`                       |
 | CIS-2.09 | Control-plane input rate-limiting or management VRF configured       |
@@ -135,8 +135,8 @@ Even with Double-Lock armed, the following menus are permanently rejected (`DEST
 When running `mcp-mikrotik-rest serve --transport http --port 3000`:
 
 - **Loopback Default:** Binds to `127.0.0.1:3000` (`MCP_HTTP_HOST` / `MCP_HTTP_PORT`) unless explicitly overridden.
-- **Constant-Time Bearer Auth:** Requires `MCP_HTTP_BEARER_TOKEN` (`crypto.timingSafeEqual`).
-- **IPv4 / IPv6 CIDR Allowlist:** Enforces `MCP_HTTP_ALLOWED_CIDRS` (normalizing `::ffff:` mapped addresses).
-- **Rate Limiting & Payload Cap:** Per-IP rate limiting (60 reads/min, 15 mutations/min, max `10,000` tracked clients) + `1 MiB` request body cap.
-- **OWASP Security Headers (OSHP):** Every response emits `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store`.
-- **Tamper-Evident Audit Log:** Optional NDJSON audit trail (`MCP_HTTP_AUDIT_LOG_PATH`) with `.1` log rotation (`10 MiB` default cap) and zero-secret redaction.
+- **Pre-Route IPv4 / IPv6 CIDR Allowlist & Trusted Proxy Hops:** Evaluates `MCP_HTTP_ALLOWED_CIDRS` (normalizing `::ffff:` and embedded-IPv4 IPv6 like `64:ff9b::192.0.2.1`) **before** route/method disclosure, resolving the rightmost trusted `X-Forwarded-For` hop via `MCP_HTTP_TRUSTED_PROXY_HOPS` (`1..10`, default `1`, only when `MCP_HTTP_TRUST_PROXY=true`).
+- **Constant-Time Bearer Auth & Pre-Parse Media-Type Check:** Requires `MCP_HTTP_BEARER_TOKEN` (`crypto.timingSafeEqual`, RFC 9110 case-insensitive `Bearer`, emits `WWW-Authenticate: Bearer` on `401`) and rejects non-JSON `Content-Type` pre-parse with `415 Unsupported Media Type`.
+- **Atomic Batch Rate Limiting & Payload Cap:** Per-IP atomic batch rate limiting (`60` reads/min, `15` mutations/min, `Retry-After` on `429`, max `10,000` tracked clients) + `1 MiB` request body cap (`413` + `Connection: close` + `req.destroy()`).
+- **OWASP & RFC Security Headers (OSHP):** Every response emits `Strict-Transport-Security`, `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Referrer-Policy: no-referrer`, and `Cache-Control: no-store` (plus `Allow: POST` on `405`).
+- **Symlink-Safe Tamper-Evident Audit Log:** Optional `0600` NDJSON audit trail (`MCP_HTTP_AUDIT_LOG_PATH`, verified via `symlinkGuard`) with `.1` log rotation (`10 MiB` default cap) and zero-secret redaction.

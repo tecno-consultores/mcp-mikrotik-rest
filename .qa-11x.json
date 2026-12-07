@@ -4,6 +4,12 @@
   "tierConfirmedByUser": true,
   "lang": "en",
   "stacks": ["node-backend"],
-  "governanceDocs": {},
+  "governanceDocs": {
+    "readme": "README.md",
+    "changelog": "CHANGELOG.md",
+    "testing": "TESTING.md",
+    "security": "SECURITY.md",
+    "roadmap": "ROADMAP.md"
+  },
   "ruleZeroEphemeralDocker": true
 }

@@ -6,7 +6,7 @@
         "standard": "QA-11X v3.17",
         "tier": "enterprise",
         "package": "@sinfallas/mcp-mikrotik-rest",
-        "version": "1.0.0",
+        "version": "1.2.0",
         "topology": "zero-infra-standalone",
         "owner": "Tecno Consultores"
       }
@@ -31,6 +31,7 @@
       "interfaces": [
         { "unique-id": "mcp-stdio-jsonrpc" },
         { "unique-id": "mcp-http-streamable" },
+        { "unique-id": "local-inventory-client" },
         { "unique-id": "routeros-rest-client" },
         { "unique-id": "external-intel-client" }
       ]
@@ -56,8 +57,8 @@
     {
       "unique-id": "mikrotik-docs-and-nvd",
       "node-type": "system",
-      "name": "Official MikroTik Docs & NIST NVD v2.0",
-      "description": "Read-only external knowledge sources (manual.mikrotik.com and services.nvd.nist.gov) accessed through strict SSRF allowlists with offline fallbacks.",
+      "name": "Official MikroTik Docs, NIST NVD v2.0 & npmjs Registry",
+      "description": "Read-only external knowledge & version sources (manual.mikrotik.com, services.nvd.nist.gov, and registry.npmjs.org for doctor/upgrade) accessed through strict SSRF allowlists with offline fallbacks.",
       "interfaces": [
         { "unique-id": "https-readonly-intel" }
       ]
@@ -86,7 +87,7 @@
     },
     {
       "unique-id": "rel-host-to-mcp-http",
-      "description": "Optional stateless Streamable HTTP POST /mcp transport bound to 127.0.0.1 with timing-safe Bearer auth, CIDR allowlist, and rate limiting.",
+      "description": "Optional stateless Streamable HTTP POST /mcp transport bound to 127.0.0.1 with timing-safe Bearer auth, rightmost XFF hop (MCP_HTTP_TRUSTED_PROXY_HOPS), IPv4/IPv6 CIDR allowlist pre-route, Content-Type 415 enforcement, RFC headers, atomic batch rate limiting, and symlink-safe NDJSON audit.",
       "protocol": "HTTP",
       "relationship-type": {
         "connects": {
@@ -112,7 +113,7 @@
         "connects": {
           "source": {
             "node": "mcp-mikrotik-rest-server",
-            "interfaces": ["routeros-rest-client"]
+            "interfaces": ["local-inventory-client"]
           },
           "destination": {
             "node": "local-inventory-store",
@@ -140,7 +141,7 @@
     },
     {
       "unique-id": "rel-server-to-intel",
-      "description": "SSRF-allowlisted HTTPS queries to manual.mikrotik.com and services.nvd.nist.gov with redirect:error and offline fallbacks.",
+      "description": "SSRF-allowlisted HTTPS queries to manual.mikrotik.com (1 same-origin redirect max), services.nvd.nist.gov (paginated v2.0 + 5-min negative cache), and registry.npmjs.org (doctor/upgrade) with offline fallbacks.",
       "protocol": "HTTPS",
       "relationship-type": {
         "connects": {
@@ -158,7 +159,7 @@
   ],
   "controls": {
     "zero-trust-readonly-guard": {
-      "description": "5-barrier universal read-only guard: 3x decodeURIComponent + NFKC, 32-path denylist, mutating verb blocker, 9-table anti-OOM cap, recursive redaction.",
+      "description": "5-barrier universal read-only guard: 3x decodeURIComponent + NFKC, 34-path denylist, 35 mutating verbs + 12 prefixes, 9-table anti-OOM cap, 28-substring recursive redaction.",
       "nodes": ["mcp-mikrotik-rest-server"],
       "relationships": ["rel-server-to-routeros"],
       "requirements": [
@@ -167,7 +168,7 @@
           "config": {
             "control-id": "MTK-RO-GUARD",
             "name": "Zero-Trust Read-Only Guard",
-            "description": "Enforce strict path normalization, 32-path denylist, verb blocking, anti-OOM row limits, and deep [REDACTED] scrubbing."
+            "description": "Enforce strict path normalization, 34-path denylist, 35-verb/12-prefix blocking, anti-OOM row limits, and 28-substring deep [REDACTED] scrubbing."
           }
         }
       ]

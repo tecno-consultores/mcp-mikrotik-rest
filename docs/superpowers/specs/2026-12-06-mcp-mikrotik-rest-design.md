@@ -1,5 +1,7 @@
 # Design Document: `@sinfallas/mcp-mikrotik-rest`
 
+> **Historical Specification (`v1.0.0`):** This document captures the initial v1.0.0 architecture design baseline (2026-12-06). For current `v1.2.0` contracts (34 denylisted paths, 28 secret substrings, 5 verified NVD RouterOS v7 CVEs, HTTP RFC headers & `MCP_HTTP_TRUSTED_PROXY_HOPS`, RouterOS v7 semantics, and 13-layer QA-11X Enterprise pyramid), refer to [`README.md`](../../../README.md), [`SECURITY.md`](../../../SECURITY.md), [`TESTING.md`](../../../TESTING.md), and [`docs/TOOLS_REFERENCE.md`](../../TOOLS_REFERENCE.md).
+
 - **Date:** 2026-12-06
 - **Package:** `@sinfallas/mcp-mikrotik-rest` (CLI binary: `mcp-mikrotik-rest`)
 - **License:** `MIT`

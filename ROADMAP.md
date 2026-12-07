@@ -19,7 +19,23 @@ Strategic roadmap for `@sinfallas/mcp-mikrotik-rest` aligned with QA-11X Enterpr
 
 ---
 
-## v1.1.0 — Planned Operational Enhancements
+## v1.1.0 & v1.1.1 — Completed Operational & Live-Hardware Hardening
+
+- [x] Corporate 7-stage diagnostic workflow integration suite & Scenario 29 live CHR validation (`tests/integration/corporateDiagnosticWorkflow.test.ts`).
+- [x] Copy-paste 6-router fleet onboarding, privileged `mcp-rw` setup, clean-install `~/` path expansion, and live-verified RouterOS `7.13–7.25+` Quick Start.
+- [x] Clean-room `registry.npmjs.org` Docker smoke test (`scripts/smoke-npmjs-install.sh`).
+
+---
+
+## v1.2.0 — Completed Enterprise Hardening, RouterOS v7 Fidelity & 13-Layer QA-11X Pyramid
+
+- [x] P0 Security & Transport hardening: explicit TLS TOFU handshake timeout (`ETIMEDOUT`), rightmost `MCP_HTTP_TRUSTED_PROXY_HOPS`, IPv6 embedded-IPv4 CIDR normalization, pre-route CIDR + pre-parse `415 Content-Type` + full RFC HTTP headers, 34 denylisted paths, 28 secret substrings, symlink-safe audit logging, and 5 NVD-verified RouterOS v7 CVEs with paginated NVD v2.0 + 5-min negative caching.
+- [x] P1 RouterOS v7 real-world semantics across PoE `/monitor`, L1/SFP multilane QSFP, MTU 1500B DF blackhole detection, `/routing/route` Looking Glass, all 36 CIS directives (`output.filter-chain`, WiFi profiles, `auth="simple"` rejection), firewall-order-preserving `configDiff`, Confluence HTML docs grounding, and Safe Mode dotted keys / `unset` rollback.
+- [x] Full 13-layer QA-11X Enterprise test pyramid (`101` Vitest tests `>= 95%`, expanded 14-module Stryker `80.11%` MSI, ShellCheck + 10 BATS, Karate 2.1.4 BDD, Load/Stress, Active DAST + ZAP, Chaos + Pumba, non-root `UID 10001` Dockerfile smoke, Trivy IaC/Secret audit, Graphify AST pure DAG) plus **30/30 live CHR scenarios** including real 30s Safe Mode natural auto-rollback (`r5`).
+
+---
+
+## v1.3.0 — Planned Operational Enhancements
 
 - [ ] Optional signed golden baseline repository integration (read-only Git/HTTPS bundle verification via SHA-256 digest) for `mikrotik_diff_config`.
 - [ ] Extended RouterOS v7.24+ BGP EVPN, RPKI/ROA validation state, and Container (`/container`) security audit directives.
@@ -28,8 +44,7 @@ Strategic roadmap for `@sinfallas/mcp-mikrotik-rest` aligned with QA-11X Enterpr
 
 ---
 
-## v1.2.0 — Future Exploration
+## v2.0.0 — Future Exploration
 
-- [ ] Hardware lab integration test profile against real RouterOS v7 CHR containers in isolated bridge networks (opt-in non-default target).
 - [ ] Multi-step atomic transaction plans inside Safe Mode 60s with dependency ordering and automated pre/post reachability assertions.
 - [ ] Native mutual TLS (mTLS) client certificate authentication support for RouterOS v7 REST endpoints.

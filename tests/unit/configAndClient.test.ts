@@ -428,7 +428,16 @@ describe('mikrotik/client against MockRouterOsServer', () => {
     expect(readme).toContain('MIKROTIK_TLS_FINGERPRINT_SHA256=');
     expect(readme).toContain('MCP_HTTP_ALLOWED_CIDRS=');
     expect(readme).toContain('MCP_HTTP_HOST=');
+    expect(readme).toContain('MCP_HTTP_TRUSTED_PROXY_HOPS=');
     expect(readme).toContain('MCP_HTTP_AUDIT_LOG_PATH=');
+    // Ensure README.md & README.es.md have zero relative file links that 404 on npmjs.org
+    const readmeEs = fs.readFileSync(path.join(repoRoot, 'README.es.md'), 'utf8');
+    expect(readme).not.toMatch(
+      /\]\((?:docs\/|README|SECURITY|TESTING|CHANGELOG|ROADMAP|LICENSE|package\.json)/
+    );
+    expect(readmeEs).not.toMatch(
+      /\]\((?:docs\/|README|SECURITY|TESTING|CHANGELOG|ROADMAP|LICENSE|package\.json)/
+    );
     expect(readme).not.toMatch(/MIKROTIK_USER=/);
     expect(readme).not.toMatch(/MIKROTIK_TLS_FINGERPRINT=/);
     expect(readme).not.toContain('MCP_HTTP_ALLOWLIST_CIDRS');

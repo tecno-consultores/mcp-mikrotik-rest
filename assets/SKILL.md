@@ -20,18 +20,18 @@ description: Zero-trust NOC operator runbook for MikroTik RouterOS v7.13+ fleets
 4. **Layer 2 & PoE Topology:** Run `mikrotik_get_l2_topology` (or read `mikrotik://fleet/topology/l2`) to trace MNDP/LLDP neighbors and PoE power dependencies.
 5. **Layer 3 Routing & Path Probes:**
    - Control plane: `mikrotik_inspect_routing_bgp_ospf`, `mikrotik_query_bgp_looking_glass`, `mikrotik_inspect_routing_deep`.
-   - Data plane: `mikrotik_run_live_diagnostic` (`ping`/`traceroute`) or `mikrotik_run_360_diagnostics` (multi-MTU DF probes + log correlation + dynamic-egress Torch).
+   - Data plane: `mikrotik_run_live_diagnostic` (`ping`/`traceroute`) or `mikrotik_run_360_diagnostics` (multi-MTU DF probes 64/512/1500B + log correlation + dynamic-egress Torch with graceful degradation without `sniff`).
 6. **Performance & Traffic Anomalies:**
-   - CPU/offload: `mikrotik_profile_router_performance` (respects `CPU >= 95%` anti-saturation guard unless `force_on_high_cpu: true`).
-   - DDoS/CGNAT: `mikrotik_detect_traffic_anomalies` (`conntrack.utilization_pct` + top source/destination spikes).
+   - CPU/offload: `mikrotik_profile_router_performance` (respects `CPU >= 95%` anti-saturation guard unless `force_on_high_cpu: true`, inspects switch/port `l3-hw-offloading`).
+   - DDoS/CGNAT: `mikrotik_detect_traffic_anomalies` (`conntrack.utilization_pct` IPv4+IPv6 + top source/destination spikes using `threshold_packets` / `threshold_pps`).
    - ISP services: `mikrotik_inspect_isp_services` (`ppp_bras`, `ipam_pools`, `qos_queues`, `switching_rogue_dhcp`, `sdwan_tunnels`, `wifi_rf`).
-7. **Universal Guarded Query:** Use `mikrotik_query_readonly` for any non-denylisted RouterOS v7 menu (enforces 5 security barriers + 100-row anti-OOM cap + `[REDACTED]`).
+7. **Universal Guarded Query:** Use `mikrotik_query_readonly` for any non-denylisted RouterOS v7 menu or singleton (enforces 5 security barriers: 34 denylisted paths, 35 mutating verbs + 12 prefixes, 100-row anti-OOM cap, 28-substring `[REDACTED]`).
 
 ## 3. Compliance, CVE & Drift Workflows
 
 - **36-Directive CIS Audit:** Run `mikrotik_run_cis_audit` (`profile: all | base | isp | corp`). Fail-closed on query errors/HTTP 403 (`INSUFFICIENT_POLICY`); `CIS-1.13` auto-exempts CHR/x86; `CIS-2.05` warns cleanly when least-privilege accounts omit `sensitive`.
-- **NIST NVD CVE Intelligence:** Run `mikrotik_check_fleet_cves` (`offline_only: true` in air-gapped environments). Prioritizes CVSS `v4.0 -> v3.1 -> v3.0 -> v2.0` and reports `unanalyzed_cves` transparently.
-- **Dual-Mode Config Diff:** Run `mikrotik_diff_config` (pure read-only `source="rest_snapshot"` default; omit baseline to capture a clean sanitized baseline; optional `source="export_file"` requires double-lock write gate and flags RouterOS's `4 KiB` `/rest/file` truncation).
+- **NIST NVD CVE Intelligence:** Run `mikrotik_check_fleet_cves` (`offline_only: true` in air-gapped environments). Merges 5 NVD-verified RouterOS v7 offline CVEs with paginated NIST NVD v2.0 queries (CVSS `v4.0 -> v3.1 -> v3.0 -> v2.0`, `Primary` preference, 5-min negative cache) and reports `unanalyzed_cves` transparently.
+- **Dual-Mode Config Diff:** Run `mikrotik_diff_config` (pure read-only `source="rest_snapshot"` default preserving firewall rule order; omit baseline to capture a clean sanitized baseline; optional `source="export_file"` requires double-lock write gate and detects RouterOS's `> 4095B` `/rest/file` truncation via `entry.size`).
 - **Official Docs Grounding:** Verify RouterOS v7 syntax before advising changes using `mikrotik_search_docs` and `mikrotik_get_doc_topic`.
 
 ## 4. Safe Mode 60s Change Protocol (Opt-In Only)

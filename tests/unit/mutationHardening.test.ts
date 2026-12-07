@@ -67,6 +67,7 @@ import {
   matchRouterVersionAgainstCves,
   parseNvdV2Response,
 } from '../../src/services/cveMatcher.js';
+import { PACKAGE_VERSION } from '../../src/utils/version.js';
 import { MockRouterOsServer } from '../mocks/mockRouterOsServer.js';
 
 function expectErrorDetails(
@@ -362,7 +363,7 @@ describe('Mutation Hardening: redactor.ts & ssrfGuard.ts', () => {
     });
     expect(exactOk.body).toBe('1234');
     expect(seenMethod).toBe('GET');
-    expect(seenUa).toBe('mcp-mikrotik-rest/1.1.1');
+    expect(seenUa).toBe(`mcp-mikrotik-rest/${PACKAGE_VERSION}`);
 
     await expect(
       safeExternalFetch(new URL('https://manual.mikrotik.com/docs/bgp'), {

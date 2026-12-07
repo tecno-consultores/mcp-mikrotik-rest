@@ -34,7 +34,7 @@
 #### 5. `mikrotik_get_l2_topology`
 
 - **Parameters:** `router_id?: string`, `include_poe?: boolean (default true)`
-- **Behavior:** Builds a physical L2 graph from `/rest/ip/neighbor` (MNDP/LLDP/CDP) and `/rest/interface/ethernet/poe` (CHR-degradable) for a single router or the entire fleet.
+- **Behavior:** Builds a physical L2 graph from `/rest/ip/neighbor` (MNDP/LLDP/CDP, matching bridge member ports like `bridge,ether2` and filtering self-loops) and `POST /rest/interface/ethernet/poe/monitor` (`once: ""`, CHR-degradable) with cycle detection and offline-router isolation across single or multiple routers.
 
 ---
 
@@ -43,7 +43,7 @@
 #### 6. `mikrotik_query_readonly`
 
 - **Parameters:** `router_id: string`, `ros_path: string`, `filters?: Record<string, string>`, `proplist?: string[]`, `limit?: int [1..100] (default 50)`
-- **Behavior:** Universal zero-trust RouterOS v7 `POST /rest/<menu>/print` engine protected by 5 mandatory barriers (3x `decodeURIComponent` + NFKC, 32 denylisted paths, 35 mutating verbs + 12 prefixes, 9 high-cardinality anti-OOM tables capped at `limit <= 100`, recursive `[REDACTED]`).
+- **Behavior:** Universal zero-trust RouterOS v7 `POST /rest/<menu>/print` (plus read-only singleton fallback) engine protected by 5 mandatory barriers (3x `decodeURIComponent` + NFKC, **34 denylisted paths**, **35 mutating verbs + 12 prefixes**, 9 high-cardinality anti-OOM tables capped at `limit <= 100`, 28-substring recursive `[REDACTED]`).
 
 #### 7. `mikrotik_inspect_routing_bgp_ospf`
 
@@ -53,7 +53,7 @@
 #### 8. `mikrotik_query_bgp_looking_glass`
 
 - **Parameters:** `router_id: string`, `query_type?: "route" | "advertised" (default "route")`, `prefix?: string`, `peer_session?: string`
-- **Behavior:** Queries active BGP routes or advertised prefixes while explicitly preserving allowlisted BGP community attributes (`bgp-communities`, `communities`, `ext-communities`, `large-communities`).
+- **Behavior:** Queries active BGP IPv4/IPv6 routes via `/routing/route` or server-filtered `advertised` prefixes while explicitly preserving allowlisted BGP community attributes (`bgp-communities`, `communities`, `ext-communities`, `large-communities`).
 
 #### 9. `mikrotik_inspect_routing_deep`
 
@@ -68,7 +68,7 @@
 #### 11. `mikrotik_run_360_diagnostics`
 
 - **Parameters:** `router_id: string`, `target_ip: string`, `interface?: string`
-- **Behavior:** Single-call 360° triage: multi-MTU DF pings (`64`, `512`, `1472 B`), recent `/rest/log` correlation, and bounded 2s `/rest/tool/torch` on dynamically resolved egress interface.
+- **Behavior:** Single-call 360° triage: multi-MTU DF pings (`64`, `512`, `1500 B` total IPv4 frame -> `mtu_blackhole_detected`), target/egress-filtered `/rest/log` correlation, and bounded 2s `/rest/tool/torch` on dynamically resolved egress interface (gracefully degrading when `sniff` policy is absent).
 
 #### 12. `mikrotik_profile_router_performance`
 
@@ -81,8 +81,8 @@
 
 #### 13. `mikrotik_detect_traffic_anomalies`
 
-- **Parameters:** `router_id: string`, `threshold_pps?: int (default 1000)`, `threshold_conns?: int (default 500)`
-- **Behavior:** Evaluates `/rest/ip/firewall/connection/tracking` (`total-entries`/`max-entries` -> `conntrack.utilization_pct`) plus bounded per-IP connection sampling (max `2000` rows within the `5 MiB` cap) for source/destination flood spikes.
+- **Parameters:** `router_id: string`, `threshold_packets?: int (default 1000, preferred alias)`, `threshold_pps?: int (backward-compatible alias)`, `threshold_conns?: int (default 500)`
+- **Behavior:** Evaluates `/rest/ip/firewall/connection/tracking` (IPv4 + IPv6 `total-ip6-entries` -> `conntrack.utilization_pct`) plus minimal-`.proplist` bounded per-IP connection sampling (max `2000` rows within the `5 MiB` cap) for source/destination flood spikes (ignoring broadcast/unspecified endpoints).
 
 #### 14. `mikrotik_inspect_isp_services`
 
@@ -103,7 +103,7 @@
 
 - **Annotations:** `openWorldHint: true` (when `offline_only: false`)
 - **Parameters:** `router_id?: string`, `offline_only?: boolean (default false)`
-- **Behavior:** Queries NIST NVD v2.0 (`services.nvd.nist.gov`, SSRF-guarded, optional `NVD_API_KEY`, 24h RAM cache), prioritizes CVSS `v4.0 -> v3.1 -> v3.0 -> v2.0`, handles RouterOS channels/pre-releases (`7.21.5 (long-term)`, `rc`, `beta`), reports `unanalyzed_cves`, and falls back to the bundled offline critical RouterOS v7 CVE catalog.
+- **Behavior:** Queries NIST NVD v2.0 (`services.nvd.nist.gov`, paginated `cpeName`, SSRF-guarded, optional `NVD_API_KEY`, 24h positive + 5-min negative cache), prioritizes `Primary` CVSS `v4.0 -> v3.1 -> v3.0 -> v2.0`, filters `Rejected`/`negate` entries, handles RouterOS channels/pre-releases (`7.21.5 (long-term)`, `7.18-rc1`, `beta`), reports `unanalyzed_cves`, and merges with the bundled **5-CVE NVD-verified RouterOS v7** offline catalog.
 
 #### 18. `mikrotik_router_triage_snapshot`
 
@@ -114,8 +114,8 @@
 
 - **Parameters:** `router_id: string`, `baseline_file_path?: string`, `compare_with_golden?: boolean (default false)`, `source?: "rest_snapshot" | "export_file" (default "rest_snapshot")`
 - **Behavior:**
-  - `source="rest_snapshot"` (default): Pure read-only deterministic snapshot stripping volatile live counters (`rx-byte`, `tx-byte`, `cache-used`, `freq-drift`, etc.) and `dynamic="true"` rows; generates LCS unified diff against `MIKROTIK_BASELINES_DIR` (canonical `realpath` anti-traversal guard) or returns the clean baseline when no file is passed.
-  - `source="export_file"`: Strictly gated by the double-lock write gate (`MIKROTIK_ENABLE_MUTATIONS=true` + `allow_writes=true`), exports via `/rest/export`, cleans up the temp file in `finally`, scrubs secrets, and emits `TRUNCATED_4KIB_WARNING` if the `4096 B` `/rest/file` cap is reached.
+  - `source="rest_snapshot"` (default): Pure read-only deterministic snapshot preserving firewall rule order (`filter`/`nat`/`raw`), stripping volatile live counters (`rx-byte`, `tx-byte`, `cache-used`, `freq-drift`, `dynamic-servers`, `synced-server`, `immediate-gw`) and `dynamic="true"` rows; generates LCS unified diff against `MIKROTIK_BASELINES_DIR` (canonical `realpath` anti-traversal guard) or returns the clean baseline when no file is passed.
+  - `source="export_file"`: Strictly gated by the double-lock write gate (`MIKROTIK_ENABLE_MUTATIONS=true` + `allow_writes=true`), exports via `/rest/export`, cleans up the temp file in `finally`, strips `# serial number =`, scrubs secrets (including `/snmp community name=`), and emits `TRUNCATED_4KIB_WARNING` whenever `entry.size > 4095`.
 
 ---
 
@@ -131,7 +131,7 @@
 
 - **Annotations:** `openWorldHint: true`
 - **Parameters:** `doc_path_or_url: string`, `max_characters?: int [256..32000] (default 8000)`
-- **Behavior:** Fetches official Markdown from `https://manual.mikrotik.com/docs/...` with strict SSRF allowlisting, `redirect: "error"`, 10s timeout, and `1 MiB` response cap.
+- **Behavior:** Fetches official documentation from `https://manual.mikrotik.com/docs/...` (converting Confluence HTML to clean readable text, stripping `<script>`/`<style>`/tags) with strict SSRF allowlisting, max 1 controlled same-origin redirect, 10s timeout, and `1 MiB` response cap.
 
 ---
 
@@ -142,7 +142,7 @@ Disabled and hidden from `tools/list` unless `MIKROTIK_ENABLE_MUTATIONS=true` (w
 #### 22. `mikrotik_plan_network_change`
 
 - **Parameters:** `router_id: string`, `ros_path: string`, `http_method: "PUT" | "PATCH" | "DELETE" | "POST"`, `payload: Record<string, unknown>`, `justification: string`
-- **Behavior:** Validates real RouterOS v7 REST semantics (`PUT`=create with `[mcp-sm:<id>]`, `PATCH`=update, `DELETE`=remove blocking `dynamic=true`, `POST <menu>/set|add`), inspects `before` state, builds an escaped RouterOS CLI rollback script (native `yes`/`no` booleans, runtime fields stripped), and stores a single-use proposal (`TTL 5 min`, 128-bit confirmation code) without mutating the router.
+- **Behavior:** Validates real RouterOS v7 REST semantics (`PUT`=create with `[mcp-sm:<id>]`, `PATCH`=update including v7 dotted keys like `output.filter-chain`/`security.wps` and `unset` rollback for newly added keys, `DELETE`=remove blocking `dynamic=true`, `POST <menu>/set|add`), inspects `before` state, builds an escaped RouterOS CLI rollback script (native `yes`/`no` booleans, runtime fields stripped), and stores a single-use proposal (`TTL 5 min`, 128-bit confirmation code) without mutating the router.
 
 #### 23. `mikrotik_apply_planned_change`
 

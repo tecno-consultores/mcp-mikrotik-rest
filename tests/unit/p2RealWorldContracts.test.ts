@@ -7,12 +7,15 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { parse as parseYaml } from 'yaml';
+import { matchFlagValue } from '../../src/cli/argHelpers.js';
 import { runCompletionCli } from '../../src/cli/completion.js';
 import { SUPPORTED_MCP_CLIENTS, runMcpConfigCli } from '../../src/cli/mcpConfig.js';
 import { parseRuntimeEnv } from '../../src/config/env.js';
 import { loadFleetInventory } from '../../src/config/inventory.js';
 import { MikrotikClientRegistry } from '../../src/mikrotik/client.js';
 import { HttpAuditLogger, SlidingWindowRateLimiter } from '../../src/security/httpAuth.js';
+import { redactSecrets } from '../../src/security/redactor.js';
+import { assertAllowedDocsUrl, assertAllowedNvdUrl } from '../../src/security/ssrfGuard.js';
 import { assertNoSymlinkSegments } from '../../src/security/symlinkGuard.js';
 import { createMikrotikRuntimeBundle, startStatelessHttpMcpServer } from '../../src/server.js';
 import { runCisAudit } from '../../src/services/cisAudit.js';
@@ -380,5 +383,20 @@ describe('Wave 3 P2 Real-World Subprocess, Schema, Rotation, Mock v7 & Trimodal 
     const regularFile = path.join(dir, 'not-a-dir');
     fs.writeFileSync(regularFile, 'x', { mode: 0o600 });
     expect(() => assertNoSymlinkSegments(dir, path.join(regularFile, 'child'))).toThrow();
+
+    // Error.cause secret scrubbing, 3x percent-encoding SSRF guard, scheme-less NVD URL, bounded proxy hops & argHelpers
+    const wrappedErr = new Error('outer failure', {
+      cause: new Error('Authorization: Bearer super-secret-cause-token'),
+    });
+    const scrubbedErr = redactSecrets<unknown>(wrappedErr) as Record<string, unknown>;
+    expect(scrubbedErr.cause).toContain('[REDACTED]');
+    expect(String(scrubbedErr.cause)).not.toContain('super-secret-cause-token');
+
+    expect(() => assertAllowedDocsUrl('/docs/%25252e%25252e/secret')).toThrow();
+    expect(() => assertAllowedNvdUrl('services.nvd.nist.gov/rest/json/cves/2.0')).toThrow();
+    expect(() => parseRuntimeEnv({ MCP_HTTP_TRUSTED_PROXY_HOPS: '99' })).toThrow(
+      /between 1 and 10/
+    );
+    expect(matchFlagValue(['--other=value'], 0, new Set(['--port']))).toBeNull();
   });
 });

@@ -3,7 +3,7 @@
   "name": "io.github.tecno-consultores/mcp-mikrotik-rest",
   "title": "MikroTik RouterOS v7 REST MCP",
   "description": "Zero-trust RouterOS v7 HTTPS REST MCP server: Safe Mode 60s, 36 CIS rules & NVD CVE intel.",
-  "version": "1.1.1",
+  "version": "1.2.0",
   "websiteUrl": "https://mcp-mikrotik-rest.tecnoconsultores.net/",
   "repository": {
     "url": "https://github.com/tecno-consultores/mcp-mikrotik-rest",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@sinfallas/mcp-mikrotik-rest",
-      "version": "1.1.1",
+      "version": "1.2.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -48,12 +48,26 @@
           "placeholder": "~/.config/mcp-mikrotik-rest/routers.yaml"
         },
         {
+          "name": "MIKROTIK_TLS_FINGERPRINT_SHA256",
+          "description": "SHA-256 TOFU TLS certificate fingerprint pin (64 hex chars, colons allowed) for RouterOS HTTPS.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "a1b2c3... (64 hex chars)"
+        },
+        {
           "name": "MIKROTIK_ENABLE_MUTATIONS",
           "description": "Fail-closed global mutation gate (default false).",
           "isRequired": false,
           "isSecret": false,
           "default": "false",
           "choices": ["false", "true"]
+        },
+        {
+          "name": "MCP_HTTP_TRUSTED_PROXY_HOPS",
+          "description": "Number of trusted reverse-proxy hops when resolving rightmost X-Forwarded-For IP in HTTP mode (1..10, default 1).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "1"
         }
       ]
     }

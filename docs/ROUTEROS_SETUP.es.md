@@ -203,7 +203,7 @@ npx -y @sinfallas/mcp-mikrotik-rest doctor
 
 ---
 
-## 4. Integración con más de 21 IDEs y Agentes CLI (Solo Lectura vs. Privilegiado)
+## 4. Integración con 22 IDEs y Agentes CLI (Solo Lectura vs. Privilegiado)
 
 ```bash
 # Vista previa de instalación automática en clientes MCP detectados
