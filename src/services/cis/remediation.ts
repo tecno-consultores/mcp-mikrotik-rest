@@ -19,10 +19,7 @@ import { hasNonEmptyRestriction, isVersionAtLeast724, readStr } from './helpers.
 import type { CisDirectiveFinding, CisDirectiveStatus } from './types.js';
 
 export type ManualDirectiveCategory =
-  | 'protected_menu'
-  | 'high_risk'
-  | 'manual_configuration'
-  | 'evaluation_blocked';
+  'protected_menu' | 'high_risk' | 'manual_configuration' | 'evaluation_blocked';
 
 export interface CisRemediationProposal {
   readonly control_id: string;
