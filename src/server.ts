@@ -53,7 +53,7 @@ import {
   type HumanApprovalDecision,
 } from './services/mutationPlanner.js';
 import { createStderrLogger, type Logger } from './utils/logger.js';
-import { OtlpSpanRecorder } from './utils/otlpExporter.js';
+import { OtlpSpanRecorder, type ActiveOtlpSpan } from './utils/otlpExporter.js';
 import { PACKAGE_NAME, PACKAGE_VERSION } from './utils/version.js';
 
 const MAX_HTTP_JSON_BYTES = 1024 * 1024;
@@ -202,6 +202,32 @@ function readStructuredErrorCode(payload: Record<string, unknown>): string {
   return typeof payload.code === 'string' ? payload.code : 'TOOL_EXECUTION_ERROR';
 }
 
+function recordToolErrorSpan(
+  span: ActiveOtlpSpan | undefined,
+  code: string,
+  message: string
+): void {
+  span?.end({
+    status: 'error',
+    statusMessage: message,
+    attributes: { 'mcp.outcome': 'error', 'mcp.error.code': code },
+  });
+}
+
+function handleToolExecutionError(
+  err: unknown,
+  span: ActiveOtlpSpan | undefined
+): Record<string, unknown> {
+  if (err instanceof McpError) {
+    recordToolErrorSpan(span, String(err.code), err.message);
+    throw err;
+  }
+  const formatted = formatToolErrorResult(err);
+  const code = readStructuredErrorCode(formatted.structuredContent);
+  recordToolErrorSpan(span, code, redactErrorMessage(err));
+  return formatted;
+}
+
 async function handleToolExecution(
   ctx: ToolRuntimeContext,
   name: string,
@@ -217,24 +243,7 @@ async function handleToolExecution(
     span?.end({ status: 'ok', attributes: { 'mcp.outcome': 'ok' } });
     return result;
   } catch (err) {
-    if (err instanceof McpError) {
-      span?.end({
-        status: 'error',
-        statusMessage: err.message,
-        attributes: { 'mcp.outcome': 'error', 'mcp.error.code': String(err.code) },
-      });
-      throw err;
-    }
-    const formatted = formatToolErrorResult(err);
-    span?.end({
-      status: 'error',
-      statusMessage: redactErrorMessage(err),
-      attributes: {
-        'mcp.outcome': 'error',
-        'mcp.error.code': readStructuredErrorCode(formatted.structuredContent),
-      },
-    });
-    return formatted;
+    return handleToolExecutionError(err, span);
   }
 }
 
@@ -609,10 +618,7 @@ function resolveBearerChallengeHeader(sec: HttpSecurityState): string {
   return sec.authenticator.hasJwtVerifier ? OAUTH_BEARER_CHALLENGE : 'Bearer';
 }
 
-function authenticateMcpPostRequest(
-  req: IncomingMessage,
-  sec: HttpSecurityState
-): HttpAuthOutcome {
+function authenticateMcpPostRequest(req: IncomingMessage, sec: HttpSecurityState): HttpAuthOutcome {
   const routeErr = checkMcpRouteAndMethod(extractRequestPathname(req), req.method);
   if (routeErr) {
     return { ok: false, denial: routeErr };
