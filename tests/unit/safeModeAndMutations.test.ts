@@ -316,4 +316,114 @@ describe('Safe Mode 60s & Two-Phase Mutation Planner', () => {
       await clients.closeAll();
     }
   });
+
+  it('strips RouterOS v7 route & WireGuard read-only attrs while preserving peer public-key on DELETE rollback', async () => {
+    const { planner, clients } = createPlanner(true);
+    try {
+      // 1) Static /ip/route DELETE rollback strips immediate-gw, local-address, static, ecmp, hw-offloaded
+      //    and emits bare `blackhole` when RouterOS REST returns `"blackhole": ""`
+      mock.state.tables['ip/route'] = [
+        ...(mock.state.tables['ip/route'] ?? []),
+        {
+          '.id': '*A77',
+          'dst-address': '198.51.100.0/24',
+          blackhole: '',
+          distance: '250',
+          disabled: 'false',
+          dynamic: 'false',
+          active: 'true',
+          static: 'true',
+          ecmp: 'false',
+          'hw-offloaded': 'false',
+          'immediate-gw': 'blackhole',
+          'local-address': '10.0.0.1',
+          comment: 'rfc5737-test [mcp-sm:a1b2c3d4]',
+        },
+      ];
+      const routeDel = await planner.planNetworkChange({
+        router_id: 'edge-01',
+        ros_path: 'ip/route/*A77',
+        http_method: 'DELETE',
+        payload: {},
+        justification: 'Remove test blackhole route',
+      });
+      const routeRb = String(routeDel.rollback_script_preview);
+      expect(routeRb).toContain('/ip/route add');
+      expect(routeRb).toContain('dst-address="198.51.100.0/24"');
+      expect(routeRb).toContain(' blackhole ');
+      expect(routeRb).not.toContain('blackhole=');
+      expect(routeRb).toContain('comment="rfc5737-test [mcp-sm:a1b2c3d4]"');
+      expect(routeRb).not.toContain('immediate-gw=');
+      expect(routeRb).not.toContain('local-address=');
+      expect(routeRb).not.toContain('static=');
+      expect(routeRb).not.toContain('ecmp=');
+      expect(routeRb).not.toContain('hw-offloaded=');
+
+      // 2) /interface/wireguard DELETE rollback strips read-only public-key and redacts private-key in preview
+      mock.state.tables['interface/wireguard'] = [
+        {
+          '.id': '*B01',
+          name: 'wg-lab',
+          mtu: '1420',
+          'listen-port': '51820',
+          'private-key': 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=',
+          'public-key': 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=',
+          running: 'true',
+          disabled: 'false',
+          comment: 'wg-unit-test',
+        },
+      ];
+      const wgDel = await planner.planNetworkChange({
+        router_id: 'edge-01',
+        ros_path: 'interface/wireguard/*B01',
+        http_method: 'DELETE',
+        payload: {},
+        justification: 'Remove test WireGuard interface',
+      });
+      const wgRb = String(wgDel.rollback_script_preview);
+      expect(wgRb).toContain('/interface/wireguard add');
+      expect(wgRb).toContain('name="wg-lab"');
+      expect(wgRb).not.toContain('public-key=');
+      expect(wgRb).not.toContain('running=');
+      expect(wgRb).toContain('private-key=[REDACTED]');
+      expect(wgRb).not.toContain('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=');
+
+      // 3) /interface/wireguard/peers DELETE rollback PRESERVES writable public-key and strips runtime telemetry
+      mock.state.tables['interface/wireguard/peers'] = [
+        {
+          '.id': '*C01',
+          interface: 'wg-lab',
+          'public-key': 'CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC=',
+          'allowed-address': '198.51.100.2/32',
+          'persistent-keepalive': '25s',
+          'current-endpoint-address': '203.0.113.5',
+          'current-endpoint-port': '51820',
+          'last-handshake': '12s',
+          rx: '1024',
+          tx: '2048',
+          disabled: 'false',
+          dynamic: 'false',
+        },
+      ];
+      const peerDel = await planner.planNetworkChange({
+        router_id: 'edge-01',
+        ros_path: 'interface/wireguard/peers/*C01',
+        http_method: 'DELETE',
+        payload: {},
+        justification: 'Remove test WireGuard peer',
+      });
+      const peerRb = String(peerDel.rollback_script_preview);
+      expect(peerRb).toContain('/interface/wireguard/peers add');
+      expect(peerRb).toContain('public-key="CCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCCC="');
+      expect(peerRb).not.toContain('current-endpoint-address=');
+      expect(peerRb).not.toContain('current-endpoint-port=');
+      expect(peerRb).not.toContain('last-handshake=');
+      expect(peerRb).not.toContain(' rx=');
+      expect(peerRb).not.toContain(' tx=');
+    } finally {
+      delete mock.state.tables['interface/wireguard'];
+      delete mock.state.tables['interface/wireguard/peers'];
+      await clients.closeAll();
+    }
+  });
 });

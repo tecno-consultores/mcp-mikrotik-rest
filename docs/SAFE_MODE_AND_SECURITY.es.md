@@ -19,7 +19,7 @@ Cada consulta REST genérica atraviesa cinco barreras independientes en `src/mik
    - `ip/ssh`, `ip/cloud`, `ip/service`
    - `tool/fetch`, `tool/sniffer`, `tool/e-mail`, `tool/user-manager`, `tool/sms`, `tool/bandwidth-test`, `tool/flood-ping`, `tool/traffic-generator`, `tool/mac-scan`, `tool/ping-speed`
    - `import`, `export`, `console`
-3. **Barrera de Verbos y Prefijos Mutantes:** Rechaza los **33 verbos mutantes exactos** (`add`, `set`, `remove`, `enable`, `disable`, `reset`, `run`, `install`, `load`, `save`, `export`, `import`, `upgrade`, `downgrade`, `reboot`, `shutdown`, `flush`, `clear`, `start`, `stop`, `kill`, `disconnect`, `reconnect`, `send`, `sign`, `release`, `renew`, `cancel`, `make-static`, `reset-counters`, `force-update`, `check-for-updates`, `format-drive`) y **12 prefijos mutantes** (`add-`, `set-`, `remove-`, `delete-`, `reset-`, `clear-`, `flush-`, `enable-`, `disable-`, `format-`, `import-`, `export-`).
+3. **Barrera de Verbos y Prefijos Mutantes:** Rechaza los **35 verbos mutantes exactos** (`add`, `set`, `remove`, `enable`, `disable`, `reset`, `run`, `install`, `load`, `save`, `export`, `import`, `upgrade`, `downgrade`, `reboot`, `shutdown`, `flush`, `clear`, `start`, `stop`, `kill`, `disconnect`, `reconnect`, `send`, `sign`, `release`, `renew`, `cancel`, `make-static`, `reset-counters`, `force-update`, `check-for-updates`, `format-drive`, `wg-import`, `show-client-config`) y **12 prefijos mutantes** (`add-`, `set-`, `remove-`, `delete-`, `reset-`, `clear-`, `flush-`, `enable-`, `disable-`, `format-`, `import-`, `export-`).
 4. **Compuerta Anti-OOM de 9 Tablas de Alta Cardinalidad:** Exige `.proplist` o `filters` e impone un tope estricto (`limit <= 100`) en `ip/route`, `ipv6/route`, `ip/firewall/connection`, `ppp/active`, `ip/arp`, `ipv6/neighbor`, `ip/dhcp-server/lease`, `interface/bridge/host` e `ip/firewall/address-list`.
 5. **Redacción Recursiva de Secretos:** Toda respuesta REST y carga `structuredContent` pasa por `redactSecrets()` antes de devolverse al LLM, censurando contraseñas, secretos, claves privadas, tokens, cookies, PSK, comunidades SNMP y encabezados de autorización, preservando metadatos CIS no secretos (`minimum-password-length`, `password-authentication`).
 
@@ -67,9 +67,9 @@ Incluso con el Doble Candado activo, estos menús se rechazan siempre (`DESTRUCT
 
 ### Garantías de Rollback Verificadas en Vivo (RouterOS v7.21.5 / v7.25.2)
 
-- **Mapeo Booleano (`yes` / `no`):** La API REST devuelve `"true"`/`"false"`, pero el CLI de RouterOS rechaza `disabled="false"`. `formatCliAttrPair()` convierte atributos booleanos a `yes`/`no` sin comillas, preservando texto literal en `comment`, `name` y `list`.
-- **Depuración de Atributos Solo Lectura:** 25 atributos dinámicos o de solo lectura (`.id`, `dynamic`, `running`, `invalid`, `creation-time`, `bytes`, `packets`, `tx-byte`, `rx-byte`, etc.) se eliminan automáticamente al reconstruir comandos `add` para rollbacks de `DELETE`.
-- **Defensa contra Inyección CLI:** Rechaza caracteres de control ASCII (CR/LF/NUL) y escapa `\`, `"`, `$`, `?`, `[`, `]` en cada valor escalar.
+- **Mapeo Booleano y Flags sin Valor (`yes` / `no`, `blackhole`):** La API REST devuelve `"true"`/`"false"`, pero el CLI de RouterOS rechaza `disabled="false"`. `formatCliAttrPair()` convierte booleanos a `yes`/`no` sin comillas (preservando texto literal en `comment`, `name` y `list`), y emite flags de ruta sin valor (como `"blackhole": ""`) como `blackhole` desnudo.
+- **Depuración de Atributos Solo Lectura y por Menú:** 44 atributos dinámicos/solo-lectura (`.id`, `dynamic`, `running`, `invalid`, `creation-time`, `immediate-gw`, `local-address`, `static`, `ecmp`, `hw-offloaded`, `last-handshake`, `rx`, `tx`, etc.) más reglas por menú (`public-key` se omite en `interface/wireguard` y se conserva en `interface/wireguard/peers`) se depuran al reconstruir comandos `add` de rollback `DELETE`.
+- **Defensa contra Inyección CLI:** Rechaza caracteres de control ASCII (CR/LF/NUL) y escapa `\`, `"`, `$`, `?` dentro de cadenas con comillas dobles de RouterOS (manteniendo `[` y `]` como texto válido y neutralizando sustitución `$[...]` mediante `\$`).
 
 ---
 

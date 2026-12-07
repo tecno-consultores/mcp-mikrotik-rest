@@ -72,6 +72,8 @@ export const MUTATING_EXACT_VERBS: ReadonlySet<string> = new Set([
   'force-update',
   'check-for-updates',
   'format-drive',
+  'wg-import',
+  'show-client-config',
 ]);
 
 export const MUTATING_VERB_PREFIXES: readonly string[] = Object.freeze([

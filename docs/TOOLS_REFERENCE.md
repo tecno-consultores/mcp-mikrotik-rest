@@ -43,7 +43,7 @@
 #### 6. `mikrotik_query_readonly`
 
 - **Parameters:** `router_id: string`, `ros_path: string`, `filters?: Record<string, string>`, `proplist?: string[]`, `limit?: int [1..100] (default 50)`
-- **Behavior:** Universal zero-trust RouterOS v7 `POST /rest/<menu>/print` engine protected by 5 mandatory barriers (3x `decodeURIComponent` + NFKC, 32 denylisted paths, 33 mutating verbs + 12 prefixes, 9 high-cardinality anti-OOM tables capped at `limit <= 100`, recursive `[REDACTED]`).
+- **Behavior:** Universal zero-trust RouterOS v7 `POST /rest/<menu>/print` engine protected by 5 mandatory barriers (3x `decodeURIComponent` + NFKC, 32 denylisted paths, 35 mutating verbs + 12 prefixes, 9 high-cardinality anti-OOM tables capped at `limit <= 100`, recursive `[REDACTED]`).
 
 #### 7. `mikrotik_inspect_routing_bgp_ospf`
 

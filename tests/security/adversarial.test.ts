@@ -61,12 +61,18 @@ describe('Adversarial Security Suite', () => {
     expect(assertReadonlyPathAllowed('/ip/address/')).toBe('ip/address');
   });
 
-  it('blocks all 33 mutating verbs and 12 mutating prefixes in readonlyGuard', () => {
-    expect(MUTATING_EXACT_VERBS.size).toBe(33);
+  it('blocks all 35 mutating verbs and 12 mutating prefixes in readonlyGuard', () => {
+    expect(MUTATING_EXACT_VERBS.size).toBe(35);
     expect(MUTATING_VERB_PREFIXES).toHaveLength(12);
     for (const verb of MUTATING_EXACT_VERBS) {
       expect(() => assertReadonlyPathAllowed(`ip/address/${verb}`)).toThrow(ReadonlyGuardError);
     }
+    expect(() => assertReadonlyPathAllowed('interface/wireguard/wg-import')).toThrow(
+      ReadonlyGuardError
+    );
+    expect(() => assertReadonlyPathAllowed('interface/wireguard/peers/show-client-config')).toThrow(
+      ReadonlyGuardError
+    );
     for (const prefix of MUTATING_VERB_PREFIXES) {
       expect(() => assertReadonlyPathAllowed(`ip/address/${prefix}custom`)).toThrow(
         ReadonlyGuardError
@@ -92,7 +98,7 @@ describe('Adversarial Security Suite', () => {
   });
 
   it('blocks CLI injection metacharacters and destructive paths in Safe Mode', () => {
-    expect(escapeRouterOsCliValue('a\\b"c$d?e[f]g')).toBe('a\\\\b\\"c\\$d\\?e\\[f\\]g');
+    expect(escapeRouterOsCliValue('a\\b"c$d?e[f]g')).toBe('a\\\\b\\"c\\$d\\?e[f]g');
     for (const bad of ['line1\n/system reboot', 'a\rb', 'null\x00byte', 'ctrl\x1b']) {
       expect(() => escapeRouterOsCliValue(bad)).toThrow(SafeModeError);
     }

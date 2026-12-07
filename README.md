@@ -90,6 +90,198 @@ export MIKROTIK_PASS_CORE_01="strong-secret-for-core-01"
 
 ---
 
+## Step-by-Step: 6-Router Fleet in Antigravity, Cursor, or Claude Desktop
+
+Follow these 5 copy-paste steps to connect a multi-router fleet (for example, 6 routers) with zero guesswork.
+
+### Step 1 — Enable `www-ssl` and create a user on each router (RouterOS v7.13+)
+
+Pick **Read-Only + Full 36-Rule CIS Audit (`mcp-cis`, recommended default)** or **Privileged Safe Mode 60s (`mcp-rw`, opt-in)**:
+
+```routeros
+# Enable HTTPS REST API (TLS 1.2+) and disable cleartext services
+/ip/service/set www-ssl disabled=no certificate=mcp-https tls-version=only-1.2 address=10.255.0.10/32
+# On RouterOS >= 7.24 also set: /ip/service/set www-ssl available-from=10.255.0.10/32
+/ip/service/disable telnet,ftp,www,api
+
+# Option A — Read-Only + Full CIS Audit (recommended default)
+/user/group/add name=mcp-cis policy=rest-api,read,test,policy,!write,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff
+/user/add name=mcp_cis group=mcp-cis address=10.255.0.10/32 password="STRONG_UNIQUE_PASSWORD"
+
+# Option B — Privileged Writes with Safe Mode 60s (never grant 'sensitive' or 'reboot')
+/user/group/add name=mcp-rw policy=rest-api,read,write,policy,test,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff
+/user/add name=mcp_rw group=mcp-rw address=10.255.0.10/32 password="STRONG_UNIQUE_PASSWORD"
+```
+
+> **Tip:** If your RouterOS version returns HTTP `403` on REST login with only `rest-api`, add `api` to the group policy (while keeping `/ip/service/disable api` so binary port 8728 stays closed).
+
+### Step 2 — Extract SHA-256 TLS TOFU fingerprints for all 6 routers (1 command)
+
+If your routers use self-signed HTTPS certificates, grab all 6 fingerprints in one loop (never use `NODE_TLS_REJECT_UNAUTHORIZED=0`):
+
+```bash
+for ip in 10.255.0.1 10.255.0.2 10.255.0.3 10.255.0.4 10.255.0.5 10.255.0.6; do
+  fp=$(openssl s_client -connect "${ip}:443" </dev/null 2>/dev/null \
+    | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')
+  echo "${ip} -> ${fp}"
+done
+```
+
+### Step 3 — Create your 6-router `routers.yaml` (`chmod 600`)
+
+```bash
+mkdir -p -m 700 ~/.config/mcp-mikrotik-rest
+cat <<'EOF' > ~/.config/mcp-mikrotik-rest/routers.yaml
+routers:
+  - router_id: r1-edge
+    name: Edge BGP 01
+    host: https://10.255.0.1
+    port: 443
+    username: mcp_cis
+    password_env: MIKROTIK_PASS_R1
+    role: EDGE_BGP
+    allow_writes: false
+    tls_fingerprint_sha256: "REPLACE_64_HEX_FP_R1"
+    tags: [bgp, edge]
+
+  - router_id: r2-core
+    name: Core OSPF 01
+    host: https://10.255.0.2
+    port: 443
+    username: mcp_cis
+    password_env: MIKROTIK_PASS_R2
+    role: CORE
+    allow_writes: false
+    tls_fingerprint_sha256: "REPLACE_64_HEX_FP_R2"
+    tags: [core, ospf]
+
+  - router_id: r3-bras
+    name: BRAS PPPoE 01
+    host: https://10.255.0.3
+    port: 443
+    username: mcp_cis
+    password_env: MIKROTIK_PASS_R3
+    role: BRAS
+    allow_writes: false
+    tls_fingerprint_sha256: "REPLACE_64_HEX_FP_R3"
+    tags: [bras, pppoe]
+
+  - router_id: r4-access
+    name: Access Tower North
+    host: https://10.255.0.4
+    port: 443
+    username: mcp_cis
+    password_env: MIKROTIK_PASS_R4
+    role: ACCESS
+    allow_writes: false
+    tls_fingerprint_sha256: "REPLACE_64_HEX_FP_R4"
+    tags: [access, pop-north]
+
+  - router_id: r5-branch
+    name: Branch Office Lab
+    host: https://10.255.0.5
+    port: 443
+    username: mcp_rw
+    password_env: MIKROTIK_PASS_R5
+    role: CORP
+    allow_writes: true    # Only routers with allow_writes: true accept Safe Mode writes
+    tls_fingerprint_sha256: "REPLACE_64_HEX_FP_R5"
+    tags: [branch, lab]
+
+  - router_id: r6-capsman
+    name: CAPsMAN WiFi Controller
+    host: https://10.255.0.6
+    port: 443
+    username: mcp_cis
+    password_env: MIKROTIK_PASS_R6
+    role: CAPSMAN
+    allow_writes: false
+    tls_fingerprint_sha256: "REPLACE_64_HEX_FP_R6"
+    tags: [wifi, capsman]
+EOF
+chmod 600 ~/.config/mcp-mikrotik-rest/routers.yaml
+```
+
+### Step 4 — Register the MCP & NOC Skill in your AI IDE
+
+```bash
+# Auto-inject into Antigravity (or swap 'antigravity' for cursor, claude-desktop, claude-code, vscode, gemini-cli, auto)
+npx -y @sinfallas/mcp-mikrotik-rest mcp-config --client antigravity --install
+npx -y @sinfallas/mcp-mikrotik-rest install-skill --target antigravity
+```
+
+Then open your IDE's MCP config file (for Antigravity: `~/.gemini/config/mcp_config.json` or `~/.gemini/antigravity/mcp_config.json`; see full per-IDE table in [docs/ROUTEROS_SETUP.md](docs/ROUTEROS_SETUP.md)) and wire your `routers.yaml` + passwords:
+
+**Read-Only Fleet Config (Default):**
+
+```json
+{
+  "mcpServers": {
+    "mikrotik-rest": {
+      "command": "npx",
+      "args": ["-y", "@sinfallas/mcp-mikrotik-rest", "serve", "--read-only"],
+      "env": {
+        "MIKROTIK_INVENTORY_FILE": "/home/YOUR_USER/.config/mcp-mikrotik-rest/routers.yaml",
+        "MIKROTIK_PASS_R1": "STRONG_PASS_R1",
+        "MIKROTIK_PASS_R2": "STRONG_PASS_R2",
+        "MIKROTIK_PASS_R3": "STRONG_PASS_R3",
+        "MIKROTIK_PASS_R4": "STRONG_PASS_R4",
+        "MIKROTIK_PASS_R5": "STRONG_PASS_R5",
+        "MIKROTIK_PASS_R6": "STRONG_PASS_R6"
+      }
+    }
+  }
+}
+```
+
+### Step 5 — Verify with `doctor`, restart IDE, and run your first prompt
+
+```bash
+MIKROTIK_INVENTORY_FILE="$HOME/.config/mcp-mikrotik-rest/routers.yaml" \
+MIKROTIK_PASS_R1="..." MIKROTIK_PASS_R2="..." MIKROTIK_PASS_R3="..." \
+MIKROTIK_PASS_R4="..." MIKROTIK_PASS_R5="..." MIKROTIK_PASS_R6="..." \
+npx -y @sinfallas/mcp-mikrotik-rest doctor
+```
+
+Restart Antigravity / your IDE and paste this first verification prompt:
+
+> _"List all 6 MikroTik routers in my fleet, check their RouterOS version and CPU/RAM health, and run a base CIS audit on `r1-edge`."_
+
+---
+
+## Switching to a Privileged User (`mcp-rw` + Safe Mode 60s Double-Lock)
+
+To let your AI agent apply changes (firewall rules, address-lists, WireGuard peers, static routes, DNS records) safely with automatic 60-second rollback, **exactly 3 settings** change (Double-Lock):
+
+1. **On MikroTik:** Create the `mcp-rw` group & user (`policy=rest-api,read,write,policy,test,!sensitive,!reboot,...`) — never grant `sensitive`, `reboot`, `ftp`, or `ssh`.
+2. **In `routers.yaml`:** Set `username: mcp_rw` and `allow_writes: true` **only** on the routers where writes are allowed (keep `allow_writes: false` on production core/edge routers to mix read-only and read-write in the same fleet!).
+3. **In `mcp_config.json`:** Remove `"--read-only"` from `args` and add `"MIKROTIK_ENABLE_MUTATIONS": "true"` in `env`:
+
+```json
+{
+  "mcpServers": {
+    "mikrotik-rest": {
+      "command": "npx",
+      "args": ["-y", "@sinfallas/mcp-mikrotik-rest", "serve"],
+      "env": {
+        "MIKROTIK_INVENTORY_FILE": "/home/YOUR_USER/.config/mcp-mikrotik-rest/routers.yaml",
+        "MIKROTIK_ENABLE_MUTATIONS": "true",
+        "MIKROTIK_PASS_R1": "STRONG_PASS_R1",
+        "MIKROTIK_PASS_R5": "STRONG_PASS_R5_RW"
+      }
+    }
+  }
+}
+```
+
+**Built-in safety guarantees even with `mcp-rw` enabled:**
+
+- **Two-phase confirmation:** Every write requires `mikrotik_plan_network_change` (produces a single-use `proposal_id` + `confirmation_code` valid 5 min + exact rollback script preview) before `mikrotik_apply_planned_change`.
+- **Automatic 60s rollback:** Before applying, the server arms a `/system/scheduler` job using the router's own `/system/clock + 60s`; if post-change connectivity drops, RouterOS reverts automatically.
+- **14 permanently blocked paths:** Even with `mcp-rw` + Double-Lock armed, the MCP unconditionally rejects `system/reset-configuration`, `system/license`, `disk/format-drive`, `user`, `certificate`, `system/reboot`, `system/shutdown`, `system/backup`, `system/package`, `file`, `console`, `import`, `system/script`, and `system/scheduler`.
+
+---
+
 ## Installing into AI IDEs & CLI Agents
 
 Print or surgically install (`--install` creates a `.bak` backup and enforces `0600` file permissions) for 21+ MCP clients:
@@ -234,6 +426,7 @@ All builds, linters, tests, mutation tests, packaging checks, and security scans
 make qa-all        # Offline typecheck, ESLint (CC<=5), Prettier, build, Vitest (>=95%), pack smoke
 make qa-mutation   # Offline Stryker mutation testing (MSI >= 80%)
 make qa-security   # pnpm audit --prod + Trivy FS scan
+make smoke-npm     # Clean-room Docker npx smoke test directly against registry.npmjs.org
 ```
 
 ## License

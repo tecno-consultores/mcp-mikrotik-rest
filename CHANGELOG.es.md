@@ -6,8 +6,18 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [No publicado]
 
+### Añadido
+
+- **Guía Paso a Paso de Flota (6 Routers) y Usuario Privilegiado (`mcp-rw`) (`README.md`, `README.es.md`, `docs/ROUTEROS_SETUP.md`, `docs/ROUTEROS_SETUP.es.md`):** Guías bilingües EN/ES listas para copiar y pegar con bucle `openssl` SHA-256, `routers.yaml` de 6 routers con roles y permisos mixtos, JSON completos de `mcp_config.json` (Solo Lectura vs. Privilegiado con `MIKROTIK_ENABLE_MUTATIONS=true`), tabla de rutas por IDE, consejo sobre `rest-api`/`api` y primer prompt de verificación.
+- **Prueba Limpia de Instalación desde `npmjs.org` (`scripts/smoke-npmjs-install.sh`, `Makefile` `smoke-npm`):** Ejecuta `npx --yes @sinfallas/mcp-mikrotik-rest@latest` dentro de Docker no-root sin montar ningún archivo local ni `node_modules`, validando subcomandos CLI y handshake `stdio` tanto en solo lectura (`21` tools) como con mutaciones (`25` tools).
+- **Suite en Vivo Ampliada a 28 Escenarios (`scripts/live-chr-suite.mjs`, `docs/LIVE_CHR_TESTING.{md,es.md}`):** Incorpora 5 nuevos escenarios basados en la documentación oficial de MikroTik RouterOS v7: ciclo completo **WireGuard** (interfaz + peer + `private-key` `[REDACTED]` + rollback restaurando el mismo par de claves), **rutas estáticas `/ip/route`** blackhole RFC 5737, **address-lists + regla filter `passthrough`** con drift positivo y retorno a cero, **DNS estático (`ip/dns/static`) + `interface/list`**, y ejecución real **`npx @sinfallas/mcp-mikrotik-rest@latest`** contra `caps1` (28/28 PASS, 0 fugas).
+
 ### Corregido
 
+- **Endurecimiento WireGuard y Correcciones de Rollback en RouterOS `7.21.5` (`readonlyGuard.ts`, `safeMode.ts`):**
+  - Bloqueo de `wg-import` y `show-client-config` en `MUTATING_EXACT_VERBS` (ahora 35 verbos exactos).
+  - Corrección del escape CLI dentro de comillas dobles en `escapeRouterOsCliValue()`: se eliminan `\[` y `\]` (inválidos en scripting RouterOS y causantes de `expected comment value` sobre comentarios `[mcp-sm:...]`) manteniendo `\`, `"`, `$`, `?` escapados para neutralizar `$[...]`.
+  - Depuración por menú (`public-key` se omite en `interface/wireguard` y se conserva en `interface/wireguard/peers`), 19 atributos solo lectura adicionales de rutas y peers WireGuard (`immediate-gw`, `local-address`, `static`, `ecmp`, `hw-offloaded`, `last-handshake`, `rx`, `tx`, etc.) y soporte de flags sin valor (`"blackhole": ""` -> `blackhole` desnudo).
 - **Hallazgos en Hardware Real MikroTik RouterOS `7.21.5 (long-term)` y `7.25.2` (`probes.ts`, `cis/rulesBase.ts`, `cis/helpers.ts`, `mcp/tools/security.ts`, `configDiff.ts`, `safeMode.ts`):**
   - Parseo de RTT compuesto/microsegundos en RouterOS v7 (`"1ms316us"`, `"512us"`, `"1s250ms"`, `"500ns"`), eliminando el falso `100%` de pérdida en pings sub-milisegundo.
   - Corrección de `CIS-1.10` al singleton real `/rest/tool/bandwidth-server` (en lugar de `/rest/tool/bandwidth-test`).

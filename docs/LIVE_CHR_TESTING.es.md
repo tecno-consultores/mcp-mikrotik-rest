@@ -6,8 +6,9 @@
 
 Esta guía documenta dos flujos operativos clave:
 
-1. Ejecutar la **suite de verificación en vivo de 23 escenarios** (`scripts/live-chr-suite.mjs`) contra dispositivos de laboratorio MikroTik Cloud Hosted Router (CHR).
-2. Publicar una versión certificada en **npmjs** y en el **Official MCP Registry**.
+1. Ejecutar la **suite de verificación en vivo de 28 escenarios** (`scripts/live-chr-suite.mjs`) contra dispositivos de laboratorio MikroTik Cloud Hosted Router (CHR), incluyendo WireGuard, rutas estáticas, firewall ACL/drift, DNS estático y ejecución real `npx` desde `npmjs.org`.
+2. Ejecutar la **prueba limpia de instalación desde `npmjs.org`** (`scripts/smoke-npmjs-install.sh`) sin montar ningún archivo local ni `node_modules`.
+3. Publicar una versión certificada en **npmjs** y en el **Official MCP Registry**.
 
 ---
 
@@ -33,7 +34,7 @@ r6,ACCESS,10.250.3.46,443,rosgrid_agent,<lab-password>
 
 ---
 
-## 2. Ejecución de la Suite de 23 Escenarios en Vivo (Regla Cero Docker)
+## 2. Ejecución de la Suite de 28 Escenarios en Vivo (Regla Cero Docker)
 
 Ejecuta el servidor MCP compilado dentro de un contenedor Docker efímero no-root con red de host (para alcanzar la subred del laboratorio) y cero escrituras en el host:
 
@@ -49,19 +50,33 @@ docker run --rm --restart=no \
 
 Agrega `--offline-external` si el entorno del laboratorio no tiene salida a Internet (omite las consultas en vivo a NIST NVD y `manual.mikrotik.com`, manteniendo activas todas las pruebas contra RouterOS).
 
-### Cobertura de los 23 Escenarios
+### Cobertura de los 28 Escenarios
 
-| Categoría                 | Escenarios Verificados                                                                                                                                                                                                                                                                    |
-| ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **TLS e Inventario**      | Pinning TLS TOFU SHA-256 real en todos los CHR, fallo cerrado `TLS_PIN_MISMATCH`, rechazo `0644` y texto plano                                                                                                                                                                            |
-| **CLI y Descubrimiento**  | `doctor --offline --json` (`meets_min_713`, `cis_policy_ready`), 25 herramientas, 10 prompts SOP, 3 recursos                                                                                                                                                                              |
-| **Guardia Adversarial**   | 5 barreras (lista de denegación, verbos, traversal, anti-OOM) y validación estricta Zod `-32602`                                                                                                                                                                                          |
-| **Diagnóstico**           | RTT de ping en microsegundos (`1ms316us`), traceroute, 360° multi-MTU DF (`64/512/1472 B` + Torch), CPU profile, Conntrack, logs                                                                                                                                                          |
-| **ISP y Topología**       | Ámbitos BGP/OSPF/MPLS/VRF/PPP/Queues, vecinos/bridge/VLAN/WireGuard/IPsec, triage snapshot                                                                                                                                                                                                |
-| **Seguridad y Docs**      | Las 36 directivas CIS (`base`/`isp`/`corp`/`all`, `EXEMPT_CHR`), CVE NIST NVD offline y en vivo, docs MikroTik + anti-SSRF                                                                                                                                                                |
-| **Diff de Configuración** | `rest_snapshot` consecutivos (cero deriva falsa), rechazo traversal, doble candado + `export_file` real                                                                                                                                                                                   |
-| **Safe Mode 60s**         | Bloqueo doble candado, denylist destructiva, bloqueo dinámico `[D]`, `PUT` -> `dry_run` no destructivo -> código erróneo -> aplicación -> bloqueo replay, rollback booleano `PATCH` (`yes`/`no`), rollback `DELETE` ejecutado en vivo en `/system/scheduler`, singleton `POST ip/dns/set` |
-| **Transportes y Fugas**   | Proceso `stdio` real (stdout JSON-RPC limpio), HTTP Stateless (`401`/`200` + OSHP), escaneo global de cero fugas                                                                                                                                                                          |
+| Categoría                      | Escenarios Verificados                                                                                                                                                                                                                                                                    |
+| ------------------------------ | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **TLS e Inventario**           | Pinning TLS TOFU SHA-256 real en todos los CHR, fallo cerrado `TLS_PIN_MISMATCH`, rechazo `0644` y texto plano                                                                                                                                                                            |
+| **CLI y Descubrimiento**       | `doctor --offline --json` (`meets_min_713`, `cis_policy_ready`), 25 herramientas, 10 prompts SOP, 3 recursos                                                                                                                                                                              |
+| **Guardia Adversarial**        | 5 barreras (32 rutas prohibidas, 35 verbos mutantes incluyendo `wg-import` y `show-client-config`, traversal, anti-OOM) y Zod `-32602`                                                                                                                                                    |
+| **Diagnóstico**                | RTT de ping en microsegundos (`1ms316us`), traceroute, 360° multi-MTU DF (`64/512/1472 B` + Torch), CPU profile, Conntrack, logs                                                                                                                                                          |
+| **ISP y Topología**            | Ámbitos BGP/OSPF/MPLS/VRF/PPP/Queues, vecinos/bridge/VLAN/WireGuard/IPsec, triage snapshot                                                                                                                                                                                                |
+| **Seguridad y Docs**           | Las 36 directivas CIS (`base`/`isp`/`corp`/`all`, `EXEMPT_CHR`), CVE NIST NVD offline y en vivo, docs MikroTik + anti-SSRF                                                                                                                                                                |
+| **Diff de Configuración**      | `rest_snapshot` consecutivos (cero deriva falsa), rechazo traversal, doble candado + `export_file` real                                                                                                                                                                                   |
+| **Safe Mode 60s**              | Bloqueo doble candado, denylist destructiva, bloqueo dinámico `[D]`, `PUT` -> `dry_run` no destructivo -> código erróneo -> aplicación -> bloqueo replay, rollback booleano `PATCH` (`yes`/`no`), rollback `DELETE` ejecutado en vivo en `/system/scheduler`, singleton `POST ip/dns/set` |
+| **WireGuard en Vivo**          | CRUD completo de `interface/wireguard` y `peers` en `r5`, `private-key === "[REDACTED]"`, bloqueo de `wg-import` / `show-client-config`, rollback de peer preservando `public-key` y rollback de interfaz restaurando el **mismo par de claves WireGuard** en `/system/scheduler`         |
+| **Rutas Estáticas en Vivo**    | Tope anti-OOM en `/ip/route`, ruta blackhole RFC 5737 `PUT`/`PATCH`/`DELETE` + rollback real en scheduler emitiendo flag desnudo `blackhole` y omitiendo `immediate-gw`/`static`/`ecmp`                                                                                                   |
+| **Firewall ACL y Drift**       | Múltiples entradas `ip/firewall/address-list` + regla `passthrough` en `ip/firewall/filter` disparando drift positivo real en `mikrotik_diff_config` y volviendo limpiamente a drift cero                                                                                                 |
+| **DNS Estático y Listas**      | Consulta de `interface/list` + `interface/list/member` y ciclo `PUT`/`PATCH`/`DELETE` + rollback en vivo sobre `ip/dns/static` en `r6`                                                                                                                                                    |
+| **Transportes, npmjs y Fugas** | Proceso `stdio` local, HTTP Stateless (`401`/`200` + OSHP), ejecución real `npx --yes @sinfallas/mcp-mikrotik-rest@latest serve --stdio` contra `caps1` y escaneo global de cero fugas (incluyendo `private-key` WireGuard generada)                                                      |
+
+### Prueba Limpia de Instalación desde `npmjs.org` (Sin Archivos Locales Montados)
+
+Valida que cualquier máquina nueva que instale directamente desde `registry.npmjs.org` funciona de punta a punta (contenedor Docker no-root en `/tmp` sin código local ni `node_modules` montados):
+
+```bash
+./scripts/smoke-npmjs-install.sh        # Prueba @latest desde registry.npmjs.org (o pasa una versión ej. 1.0.0)
+# O vía Makefile:
+make smoke-npm
+```
 
 ---
 

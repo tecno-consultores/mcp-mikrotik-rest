@@ -6,8 +6,9 @@
 
 This guide covers two operational workflows:
 
-1. Running the **23-scenario live verification suite** (`scripts/live-chr-suite.mjs`) against dedicated MikroTik Cloud Hosted Router (CHR) lab devices.
-2. Publishing a verified release to **npmjs** and the **Official MCP Registry**.
+1. Running the **28-scenario live verification suite** (`scripts/live-chr-suite.mjs`) against dedicated MikroTik Cloud Hosted Router (CHR) lab devices (including WireGuard, static routes, firewall ACL/drift, static DNS, and live published `npmjs.org` `npx` stdio).
+2. Running the **clean-room `npmjs.org` install smoke test** (`scripts/smoke-npmjs-install.sh`) with zero local files mounted.
+3. Publishing a verified release to **npmjs** and the **Official MCP Registry**.
 
 ---
 
@@ -33,7 +34,7 @@ r6,ACCESS,10.250.3.46,443,rosgrid_agent,<lab-password>
 
 ---
 
-## 2. Running the Live 23-Scenario CHR Suite (Rule Zero Docker)
+## 2. Running the Live 28-Scenario CHR Suite (Rule Zero Docker)
 
 Run the compiled MCP server inside a non-root ephemeral Docker container with host networking (so it can reach your lab subnet) and zero host writes:
 
@@ -49,19 +50,33 @@ docker run --rm --restart=no \
 
 Add `--offline-external` if the lab container has no Internet egress (skips live NIST NVD and `manual.mikrotik.com` queries while keeping all local RouterOS tests active).
 
-### What the 23 Scenarios Validate
+### What the 28 Scenarios Validate
 
-| Category              | Verified Scenarios                                                                                                                                                                                                                                                     |
-| --------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| **TLS & Inventory**   | Real SHA-256 TOFU pinning match across all CHRs, live `TLS_PIN_MISMATCH` fail-closed, `0644` & plaintext rejection                                                                                                                                                     |
-| **CLI & Discovery**   | `doctor --offline --json` (`meets_min_713`, `cis_policy_ready`), 25 tools, 10 SOP prompts, 3 `mikrotik://` resources                                                                                                                                                   |
-| **Adversarial Guard** | 5-barrier denylist, verb blocking, path traversal, anti-OOM caps, strict Zod `-32602` validation                                                                                                                                                                       |
-| **Diagnostics**       | Microsecond ping RTT (`1ms316us`), traceroute, 360° multi-MTU DF (`64/512/1472 B` + Torch), CPU profile, Conntrack, logs                                                                                                                                               |
-| **ISP & Topology**    | BGP/OSPF/MPLS/VRF/PPP/Queues scopes, neighbor/bridge/VLAN/WireGuard/IPsec topology, triage snapshot                                                                                                                                                                    |
-| **Security & Docs**   | All 36 CIS directives (`base`/`isp`/`corp`/`all`, `EXEMPT_CHR`), offline + live NIST NVD CVEs, MikroTik docs + SSRF block                                                                                                                                              |
-| **Config Diff**       | Consecutive `rest_snapshot` (zero false drift), baseline traversal rejection, double-lock + live `export_file`                                                                                                                                                         |
-| **Safe Mode 60s**     | Double-lock block, destructive denylist, dynamic `[D]` block, `PUT` -> non-consuming `dry_run` -> wrong code -> live apply -> replay block, `PATCH` boolean rollback (`yes`/`no`), `DELETE` rollback executed live on `/system/scheduler`, singleton `POST ip/dns/set` |
-| **Transports & Leak** | Spawned `stdio` process (clean JSON-RPC stdout), Stateless HTTP (`401`/`200` + OSHP headers), global zero-secret-leak scan                                                                                                                                             |
+| Category                     | Verified Scenarios                                                                                                                                                                                                                                                                             |
+| ---------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| **TLS & Inventory**          | Real SHA-256 TOFU pinning match across all CHRs, live `TLS_PIN_MISMATCH` fail-closed, `0644` & plaintext rejection                                                                                                                                                                             |
+| **CLI & Discovery**          | `doctor --offline --json` (`meets_min_713`, `cis_policy_ready`), 25 tools, 10 SOP prompts, 3 `mikrotik://` resources                                                                                                                                                                           |
+| **Adversarial Guard**        | 5-barrier denylist, 35 mutating verbs (incl. `wg-import` & `show-client-config`), traversal, anti-OOM caps, strict Zod `-32602`                                                                                                                                                                |
+| **Diagnostics**              | Microsecond ping RTT (`1ms316us`), traceroute, 360° multi-MTU DF (`64/512/1472 B` + Torch), CPU profile, Conntrack, logs                                                                                                                                                                       |
+| **ISP & Topology**           | BGP/OSPF/MPLS/VRF/PPP/Queues scopes, neighbor/bridge/VLAN/WireGuard/IPsec topology, triage snapshot                                                                                                                                                                                            |
+| **Security & Docs**          | All 36 CIS directives (`base`/`isp`/`corp`/`all`, `EXEMPT_CHR`), offline + live NIST NVD CVEs, MikroTik docs + SSRF block                                                                                                                                                                      |
+| **Config Diff**              | Consecutive `rest_snapshot` (zero false drift), baseline traversal rejection, double-lock + live `export_file`                                                                                                                                                                                 |
+| **Safe Mode 60s**            | Double-lock block, destructive denylist, dynamic `[D]` block, `PUT` -> non-consuming `dry_run` -> wrong code -> live apply -> replay block, `PATCH` boolean rollback (`yes`/`no`), `DELETE` rollback executed live on `/system/scheduler`, singleton `POST ip/dns/set`                         |
+| **WireGuard Live**           | `interface/wireguard` + `peers` full CRUD on `r5`, `private-key === "[REDACTED]"`, `wg-import` / `show-client-config` blocked, peer `DELETE` rollback preserving writable `public-key`, interface `DELETE` rollback restoring the **exact same WireGuard keypair** live on `/system/scheduler` |
+| **Static Routes Live**       | `/ip/route` anti-OOM cap, RFC 5737 blackhole route `PUT`/`PATCH`/`DELETE` + live scheduler rollback emitting bare `blackhole` flag and stripping `immediate-gw`/`static`/`ecmp`                                                                                                                |
+| **Firewall ACL & Drift**     | Multi-entry `ip/firewall/address-list` + passthrough `ip/firewall/filter` rule triggering real positive drift in `mikrotik_diff_config` and cleanly returning to zero drift                                                                                                                    |
+| **DNS Static & Lists**       | `interface/list` + `interface/list/member` inspection and `ip/dns/static` `PUT`/`PATCH`/`DELETE` + live scheduler rollback on `r6`                                                                                                                                                             |
+| **Transports, npmjs & Leak** | Spawned local `stdio`, Stateless HTTP (`401`/`200` + OSHP), live `npx --yes @sinfallas/mcp-mikrotik-rest@latest serve --stdio` against `caps1`, global zero-secret-leak scan (including generated WireGuard `private-key`)                                                                     |
+
+### Clean-Room `npmjs.org` Install Smoke Test (Zero Repo Files Mounted)
+
+Verify that any blank machine installing directly from `registry.npmjs.org` works end-to-end (runs inside non-root Docker with `-w /tmp` and zero local code or `node_modules` mounted):
+
+```bash
+./scripts/smoke-npmjs-install.sh        # Tests @latest from registry.npmjs.org (or pass a specific version e.g. 1.0.0)
+# Or via Makefile:
+make smoke-npm
+```
 
 ---
 

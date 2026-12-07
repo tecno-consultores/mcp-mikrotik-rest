@@ -18,7 +18,7 @@
 
 ### 1.2 Consulta Universal Zero-Trust, Routing y Diagnóstico Profundo (7 Tools)
 
-6. **`mikrotik_query_readonly`** (`router_id`, `ros_path`, `filters?`, `proplist?`, `limit?: 50 [1..100]`) — Motor universal `POST /rest/<menu>/print` protegido por las 5 barreras de seguridad (3x `decodeURIComponent` + NFKC, 32 rutas prohibidas, 33 verbos + 12 prefijos, 9 tablas anti-OOM y `[REDACTED]`).
+6. **`mikrotik_query_readonly`** (`router_id`, `ros_path`, `filters?`, `proplist?`, `limit?: 50 [1..100]`) — Motor universal `POST /rest/<menu>/print` protegido por las 5 barreras de seguridad (3x `decodeURIComponent` + NFKC, 32 rutas prohibidas, 35 verbos + 12 prefijos, 9 tablas anti-OOM y `[REDACTED]`).
 7. **`mikrotik_inspect_routing_bgp_ospf`** (`router_id`, `protocol?: bgp|ospf|all`) — Sesiones/conexiones BGP v7 (redactando `tcp-md5-key`) y vecinos/instancias OSPF v7.
 8. **`mikrotik_query_bgp_looking_glass`** (`router_id`, `query_type?: route|advertised`, `prefix?`, `peer_session?`) — Looking Glass BGP preservando comunidades allowlisted (`bgp-communities`, `communities`, `ext-communities`, `large-communities`).
 9. **`mikrotik_inspect_routing_deep`** (`router_id`, `dns_test_domain?`, `limit?: 50 [1..100]`) — BFD, BGP sanitizado, filtros v7, rutas inactivas IPv4/IPv6, MPLS/LDP/VPLS, RADIUS sanitizado y caché DNS pasiva (`/rest/ip/dns/cache/print`, cero sondas ICMP).

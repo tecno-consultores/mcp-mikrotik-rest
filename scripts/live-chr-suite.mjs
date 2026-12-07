@@ -24,6 +24,7 @@ import { runDoctorCli } from '../dist/cli/doctor.js';
 import { parseRuntimeEnv } from '../dist/config/env.js';
 import { loadFleetInventory } from '../dist/config/inventory.js';
 import { addSecondsToRouterOsClock, parseRouterOsClock } from '../dist/mikrotik/normalizers.js';
+import { prepareRollbackPlan } from '../dist/mikrotik/safeMode.js';
 import { redactSecrets } from '../dist/security/redactor.js';
 import { createMikrotikRuntimeBundle, startStatelessHttpMcpServer } from '../dist/server.js';
 
@@ -223,6 +224,103 @@ async function runStdioProcessCheck(env) {
           protocolVersion: '2025-03-26',
           capabilities: {},
           clientInfo: { name: 'stdio-live-check', version: '1.0.0' },
+        },
+      }) + '\n'
+    );
+  });
+}
+
+async function scheduleAndRunRollback(client, name, rollbackScript) {
+  const clkRaw = await client.get('system/clock');
+  const fire = addSecondsToRouterOsClock(parseRouterOsClock(clkRaw.date, clkRaw.time), 2);
+  await client.postCommand('system/scheduler/add', {
+    name,
+    'start-date': fire.startDate,
+    'start-time': fire.startTime,
+    interval: '0s',
+    policy: 'read,write,policy,test',
+    'on-event': `${rollbackScript}; /system/scheduler remove [find name="${name}"]`,
+  });
+  await new Promise((r) => setTimeout(r, 3500));
+}
+
+async function runNpxStdioCheck(baseEnv, tmpDir) {
+  const npmCache = path.join(tmpDir, 'npx-cache');
+  fs.mkdirSync(npmCache, { recursive: true, mode: 0o700 });
+  const env = {
+    ...baseEnv,
+    HOME: tmpDir,
+    NPM_CONFIG_CACHE: npmCache,
+  };
+  return new Promise((resolve, reject) => {
+    const child = spawn(
+      'npx',
+      ['--yes', '@sinfallas/mcp-mikrotik-rest@latest', 'serve', '--stdio', '--read-only'],
+      { cwd: tmpDir, env, stdio: ['pipe', 'pipe', 'pipe'] }
+    );
+    let stdoutBuf = '';
+    let stderrBuf = '';
+    const responses = [];
+    const timer = setTimeout(() => {
+      child.kill('SIGKILL');
+      reject(new Error('npx stdio check timed out after 60s'));
+    }, 60_000);
+
+    child.stdout.on('data', (chunk) => {
+      stdoutBuf += chunk.toString('utf8');
+      const lines = stdoutBuf.split('\n');
+      stdoutBuf = lines.pop() ?? '';
+      for (const line of lines) {
+        if (!line.trim()) continue;
+        let parsed;
+        try {
+          parsed = JSON.parse(line);
+        } catch {
+          clearTimeout(timer);
+          child.kill('SIGKILL');
+          reject(new Error(`Non-JSON garbage on npx stdout: ${line.slice(0, 120)}`));
+          return;
+        }
+        responses.push(parsed);
+        if (parsed.id === 1) {
+          child.stdin.write(
+            JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized', params: {} }) + '\n'
+          );
+          child.stdin.write(
+            JSON.stringify({ jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }) + '\n'
+          );
+          child.stdin.write(
+            JSON.stringify({
+              jsonrpc: '2.0',
+              id: 3,
+              method: 'tools/call',
+              params: { name: 'mikrotik_get_router_health', arguments: { router_id: 'caps1' } },
+            }) + '\n'
+          );
+        } else if (responses.some((r) => r.id === 2) && responses.some((r) => r.id === 3)) {
+          clearTimeout(timer);
+          child.stdin.end();
+          child.kill('SIGTERM');
+          resolve({ responses, stderrBuf });
+        }
+      }
+    });
+    child.stderr.on('data', (chunk) => {
+      stderrBuf += chunk.toString('utf8');
+    });
+    child.on('error', (err) => {
+      clearTimeout(timer);
+      reject(err);
+    });
+    child.stdin.write(
+      JSON.stringify({
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'initialize',
+        params: {
+          protocolVersion: '2025-03-26',
+          capabilities: {},
+          clientInfo: { name: 'npx-live-check', version: '1.0.0' },
         },
       }) + '\n'
     );
@@ -936,6 +1034,467 @@ async function main() {
           }
         }
       });
+
+      await suite.test('WireGuard Live', 'Full WireGuard interface + peer lifecycle, [REDACTED] private-key, wg-import/show-client-config block & live rollback on r5', async () => {
+        try {
+          // 1) Security guard: wg-import and show-client-config blocked on readonly query
+          for (const blockedPath of ['interface/wireguard/wg-import', 'interface/wireguard/peers/show-client-config']) {
+            const blk = await callTool(rwClient, 'mikrotik_query_readonly', {
+              router_id: 'r5',
+              ros_path: blockedPath,
+            });
+            suite.assert(!blk.ok, `Expected readonlyGuard to block ${blockedPath}`);
+          }
+
+          // 2) Create WireGuard interface on r5 via Safe Mode
+          const planWg = await callTool(rwClient, 'mikrotik_plan_network_change', {
+            router_id: 'r5',
+            ros_path: 'interface/wireguard',
+            http_method: 'PUT',
+            payload: { name: 'wg-mcp-live', 'listen-port': '51899', comment: 'live-suite-wg' },
+            justification: 'Live WireGuard interface test on r5',
+          });
+          suite.assert(planWg.ok, `plan WG PUT failed: ${JSON.stringify(planWg.data)}`);
+          const applyWg = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+            proposal_id: planWg.data.proposal_id,
+            confirmation_code: planWg.data.confirmation_code,
+            safemode_seconds: 30,
+          });
+          suite.assert(applyWg.ok && applyWg.data.status === 'APPLIED_AND_VERIFIED', `apply WG PUT failed: ${JSON.stringify(applyWg.data)}`);
+
+          // 3) Read via mikrotik_query_readonly -> private-key MUST be [REDACTED]
+          const wgRead = await callTool(rwClient, 'mikrotik_query_readonly', {
+            router_id: 'r5',
+            ros_path: 'interface/wireguard',
+            filters: { name: 'wg-mcp-live' },
+          });
+          suite.assert(wgRead.ok && wgRead.data.items.length === 1, `WG readonly query failed: ${JSON.stringify(wgRead.data)}`);
+          const wgItem = wgRead.data.items[0];
+          suite.assert(wgItem['private-key'] === '[REDACTED]', `WireGuard private-key was NOT redacted: ${wgItem['private-key']}`);
+          suite.assert(typeof wgItem['public-key'] === 'string' && wgItem['public-key'].length >= 40, 'WireGuard public-key missing');
+
+          // Register actual private-key into Zero-Leak tracker so we guarantee zero leakage anywhere
+          const rawWgRows = await r5Client.print('interface/wireguard', { query: ['=name=wg-mcp-live'] });
+          suite.assert(rawWgRows.length === 1 && rawWgRows[0]['.id'], 'Raw WG interface not found on r5');
+          const wgId = rawWgRows[0]['.id'];
+          const origWgPubKey = String(rawWgRows[0]['public-key'] ?? '');
+          if (typeof rawWgRows[0]['private-key'] === 'string' && rawWgRows[0]['private-key'].length >= 20) {
+            suite.secretValues.push(rawWgRows[0]['private-key']);
+          }
+
+          // 4) Create WireGuard peer via Safe Mode
+          const peerPubKey = crypto.randomBytes(32).toString('base64');
+          const planPeer = await callTool(rwClient, 'mikrotik_plan_network_change', {
+            router_id: 'r5',
+            ros_path: 'interface/wireguard/peers',
+            http_method: 'PUT',
+            payload: {
+              interface: 'wg-mcp-live',
+              'public-key': peerPubKey,
+              'allowed-address': '198.51.100.2/32',
+              comment: 'live-suite-peer',
+            },
+            justification: 'Live WireGuard peer test on r5',
+          });
+          suite.assert(planPeer.ok, `plan WG peer PUT failed: ${JSON.stringify(planPeer.data)}`);
+          const applyPeer = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+            proposal_id: planPeer.data.proposal_id,
+            confirmation_code: planPeer.data.confirmation_code,
+            safemode_seconds: 30,
+          });
+          suite.assert(applyPeer.ok && applyPeer.data.status === 'APPLIED_AND_VERIFIED', 'apply WG peer PUT failed');
+
+          const peerRows = await r5Client.print('interface/wireguard/peers', { query: ['=interface=wg-mcp-live'] });
+          suite.assert(peerRows.length === 1 && peerRows[0]['.id'], 'WG peer not found on r5');
+          const peerId = peerRows[0]['.id'];
+
+          // 5) PATCH peer persistent-keepalive via Safe Mode
+          const planPeerPatch = await callTool(rwClient, 'mikrotik_plan_network_change', {
+            router_id: 'r5',
+            ros_path: `interface/wireguard/peers/${peerId}`,
+            http_method: 'PATCH',
+            payload: { 'persistent-keepalive': '25s' },
+            justification: 'Enable WireGuard peer keepalive',
+          });
+          suite.assert(planPeerPatch.ok, `plan WG peer PATCH failed: ${JSON.stringify(planPeerPatch.data)}`);
+          const applyPeerPatch = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+            proposal_id: planPeerPatch.data.proposal_id,
+            confirmation_code: planPeerPatch.data.confirmation_code,
+            safemode_seconds: 30,
+          });
+          suite.assert(applyPeerPatch.ok && applyPeerPatch.data.status === 'APPLIED_AND_VERIFIED', 'apply WG peer PATCH failed');
+
+          // 6) DELETE peer + live scheduler rollback verifying writable public-key IS preserved
+          const planPeerDel = await callTool(rwClient, 'mikrotik_plan_network_change', {
+            router_id: 'r5',
+            ros_path: `interface/wireguard/peers/${peerId}`,
+            http_method: 'DELETE',
+            payload: {},
+            justification: 'Verify WireGuard peer DELETE rollback preserves public-key',
+          });
+          suite.assert(planPeerDel.ok, `plan WG peer DELETE failed: ${JSON.stringify(planPeerDel.data)}`);
+          const peerDelRb = String(planPeerDel.data.rollback_script_preview);
+          suite.assert(
+            peerDelRb.includes(`public-key="${peerPubKey}"`) && !peerDelRb.includes('rx=') && !peerDelRb.includes('tx='),
+            `Unexpected peer DELETE rollback: ${peerDelRb}`
+          );
+          const applyPeerDel = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+            proposal_id: planPeerDel.data.proposal_id,
+            confirmation_code: planPeerDel.data.confirmation_code,
+            safemode_seconds: 30,
+          });
+          suite.assert(applyPeerDel.ok && applyPeerDel.data.status === 'APPLIED_AND_VERIFIED', 'apply WG peer DELETE failed');
+          await scheduleAndRunRollback(r5Client, 'mcp-safemode-wgp-rb', peerDelRb);
+          const restoredPeers = await r5Client.print('interface/wireguard/peers', { query: ['=interface=wg-mcp-live'] });
+          suite.assert(
+            restoredPeers.length === 1 && restoredPeers[0]['public-key'] === peerPubKey,
+            `Live WireGuard peer rollback failed! Got: ${JSON.stringify(restoredPeers)}`
+          );
+
+          // Remove peer before interface deletion rollback test
+          for (const p of restoredPeers) {
+            if (p['.id']) await r5Client.delete(`interface/wireguard/peers/${p['.id']}`);
+          }
+
+          // 7) DELETE interface/wireguard: preview MUST strip public-key & redact private-key; real unredacted rollback restores exact keypair
+          const internalPlan = await prepareRollbackPlan(r5Client, {
+            rosPath: `interface/wireguard/${wgId}`,
+            httpMethod: 'DELETE',
+            payload: {},
+            shortId: 'wgrb0001',
+          });
+          const planWgDel = await callTool(rwClient, 'mikrotik_plan_network_change', {
+            router_id: 'r5',
+            ros_path: `interface/wireguard/${wgId}`,
+            http_method: 'DELETE',
+            payload: {},
+            justification: 'Verify WireGuard interface DELETE rollback strips public-key',
+          });
+          suite.assert(planWgDel.ok, `plan WG DELETE failed: ${JSON.stringify(planWgDel.data)}`);
+          const wgPreview = String(planWgDel.data.rollback_script_preview);
+          suite.assert(!wgPreview.includes('public-key='), `WG DELETE rollback preview leaked read-only public-key: ${wgPreview}`);
+          suite.assert(wgPreview.includes('private-key=[REDACTED]'), `WG DELETE rollback preview did not redact private-key: ${wgPreview}`);
+
+          const applyWgDel = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+            proposal_id: planWgDel.data.proposal_id,
+            confirmation_code: planWgDel.data.confirmation_code,
+            safemode_seconds: 30,
+          });
+          suite.assert(applyWgDel.ok && applyWgDel.data.status === 'APPLIED_AND_VERIFIED', 'apply WG DELETE failed');
+
+          await scheduleAndRunRollback(r5Client, 'mcp-safemode-wg-rb', internalPlan.rollbackScript);
+          const restoredWg = await r5Client.print('interface/wireguard', { query: ['=name=wg-mcp-live'] });
+          suite.assert(
+            restoredWg.length === 1 && restoredWg[0]['public-key'] === origWgPubKey,
+            `Live WireGuard interface rollback failed to restore identical keypair! Got: ${JSON.stringify(restoredWg)}`
+          );
+          return { wg_keypair_restored_identical: true, peer_rollback_restored: true, private_key_redacted: true };
+        } finally {
+          const peers = await r5Client.print('interface/wireguard/peers', { query: ['=interface=wg-mcp-live'] }).catch(() => []);
+          for (const p of peers) if (p['.id']) await r5Client.delete(`interface/wireguard/peers/${p['.id']}`).catch(() => {});
+          const wgs = await r5Client.print('interface/wireguard', { query: ['=name=wg-mcp-live'] }).catch(() => []);
+          for (const w of wgs) if (w['.id']) await r5Client.delete(`interface/wireguard/${w['.id']}`).catch(() => {});
+          const sc = (await r5Client.print('system/scheduler').catch(() => [])).filter((s) =>
+            String(s.name ?? '').startsWith('mcp-safemode-')
+          );
+          for (const s of sc) if (s['.id']) await r5Client.delete(`system/scheduler/${s['.id']}`).catch(() => {});
+        }
+      });
+
+      await suite.test('Static Routes Live', 'RFC 5737 blackhole /ip/route anti-OOM query, PUT/PATCH/DELETE & live rollback on r5', async () => {
+        try {
+          // 1) Anti-OOM high-cardinality table cap on ip/route
+          const capped = await callTool(rwClient, 'mikrotik_query_readonly', {
+            router_id: 'r5',
+            ros_path: 'ip/route',
+            limit: 5,
+          });
+          suite.assert(
+            capped.ok && capped.data.high_cardinality_table === true && capped.data.total_returned <= 5,
+            `ip/route anti-OOM check failed: ${JSON.stringify(capped.data)}`
+          );
+
+          // 2) Create RFC 5737 TEST-NET-2 blackhole route (zero routing impact)
+          const planRt = await callTool(rwClient, 'mikrotik_plan_network_change', {
+            router_id: 'r5',
+            ros_path: 'ip/route',
+            http_method: 'PUT',
+            payload: {
+              'dst-address': '198.51.100.0/24',
+              blackhole: 'true',
+              distance: '250',
+              comment: 'live-suite-route',
+            },
+            justification: 'Live static route lifecycle test on r5',
+          });
+          suite.assert(planRt.ok, `plan route PUT failed: ${JSON.stringify(planRt.data)}`);
+          const applyRt = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+            proposal_id: planRt.data.proposal_id,
+            confirmation_code: planRt.data.confirmation_code,
+            safemode_seconds: 30,
+          });
+          suite.assert(applyRt.ok && applyRt.data.status === 'APPLIED_AND_VERIFIED', 'apply route PUT failed');
+
+          // 3) Read back via filtered mikrotik_query_readonly
+          const readRt = await callTool(rwClient, 'mikrotik_query_readonly', {
+            router_id: 'r5',
+            ros_path: 'ip/route',
+            filters: { 'dst-address': '198.51.100.0/24' },
+            limit: 10,
+          });
+          suite.assert(readRt.ok && readRt.data.items.length === 1 && readRt.data.items[0].distance === '250', `route readonly read failed: ${JSON.stringify(readRt.data)}`);
+          const routeId = readRt.data.items[0]['.id'];
+
+          // 4) PATCH distance 250 -> 240
+          const planRtPatch = await callTool(rwClient, 'mikrotik_plan_network_change', {
+            router_id: 'r5',
+            ros_path: `ip/route/${routeId}`,
+            http_method: 'PATCH',
+            payload: { distance: '240' },
+            justification: 'Update test route distance',
+          });
+          suite.assert(planRtPatch.ok, `plan route PATCH failed: ${JSON.stringify(planRtPatch.data)}`);
+          const applyRtPatch = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+            proposal_id: planRtPatch.data.proposal_id,
+            confirmation_code: planRtPatch.data.confirmation_code,
+            safemode_seconds: 30,
+          });
+          suite.assert(applyRtPatch.ok && applyRtPatch.data.status === 'APPLIED_AND_VERIFIED', 'apply route PATCH failed');
+
+          // 5) DELETE + execute exact generated rollback via live r5 scheduler
+          const planRtDel = await callTool(rwClient, 'mikrotik_plan_network_change', {
+            router_id: 'r5',
+            ros_path: `ip/route/${routeId}`,
+            http_method: 'DELETE',
+            payload: {},
+            justification: 'Verify static route DELETE rollback strips immediate-gw/static/ecmp',
+          });
+          suite.assert(planRtDel.ok, `plan route DELETE failed: ${JSON.stringify(planRtDel.data)}`);
+          const rtRb = String(planRtDel.data.rollback_script_preview);
+          suite.assert(
+            rtRb.includes(' blackhole') && !rtRb.includes('blackhole=') && !rtRb.includes('immediate-gw=') && !rtRb.includes('static=') && !rtRb.includes('ecmp='),
+            `Bad route DELETE rollback script: ${rtRb}`
+          );
+          const applyRtDel = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+            proposal_id: planRtDel.data.proposal_id,
+            confirmation_code: planRtDel.data.confirmation_code,
+            safemode_seconds: 30,
+          });
+          suite.assert(applyRtDel.ok && applyRtDel.data.status === 'APPLIED_AND_VERIFIED', 'apply route DELETE failed');
+
+          await scheduleAndRunRollback(r5Client, 'mcp-safemode-rt-rb', rtRb);
+          const restoredRt = await r5Client.print('ip/route', { query: ['=dst-address=198.51.100.0/24'] });
+          suite.assert(
+            restoredRt.length === 1 && restoredRt[0].distance === '240',
+            `Live static route rollback failed! Got: ${JSON.stringify(restoredRt)}`
+          );
+          return { route_restored_live: true, distance: restoredRt[0].distance };
+        } finally {
+          const rts = await r5Client.print('ip/route', { query: ['=dst-address=198.51.100.0/24'] }).catch(() => []);
+          for (const r of rts) if (r['.id']) await r5Client.delete(`ip/route/${r['.id']}`).catch(() => {});
+          const sc = (await r5Client.print('system/scheduler').catch(() => [])).filter((s) =>
+            String(s.name ?? '').startsWith('mcp-safemode-')
+          );
+          for (const s of sc) if (s['.id']) await r5Client.delete(`system/scheduler/${s['.id']}`).catch(() => {});
+        }
+      });
+
+      await suite.test('Firewall ACL & Drift Live', 'Address-list batch + passthrough filter rule triggers positive drift and returns to zero drift on r6', async () => {
+        try {
+          const snapBase = await callTool(rwClient, 'mikrotik_diff_config', {
+            router_id: 'r6',
+            source: 'rest_snapshot',
+          });
+          suite.assert(snapBase.ok, 'baseline snapshot failed');
+          fs.writeFileSync(path.join(baselinesDir, 'r6-acl-base.rsc'), snapBase.data.snapshot, 'utf8');
+
+          // Create two RFC 5737 TEST-NET-3 address-list entries
+          for (const ip of ['203.0.113.10', '203.0.113.20']) {
+            const p = await callTool(rwClient, 'mikrotik_plan_network_change', {
+              router_id: 'r6',
+              ros_path: 'ip/firewall/address-list',
+              http_method: 'PUT',
+              payload: { list: 'mcp-acl-live', address: ip, comment: 'live-suite-acl' },
+              justification: 'Add ACL test IP on r6',
+            });
+            suite.assert(p.ok, `ACL PUT plan failed for ${ip}`);
+            const a = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+              proposal_id: p.data.proposal_id,
+              confirmation_code: p.data.confirmation_code,
+              safemode_seconds: 30,
+            });
+            suite.assert(a.ok && a.data.status === 'APPLIED_AND_VERIFIED', `ACL PUT apply failed for ${ip}`);
+          }
+
+          // Create harmless forward passthrough filter rule referencing the address-list
+          const planRule = await callTool(rwClient, 'mikrotik_plan_network_change', {
+            router_id: 'r6',
+            ros_path: 'ip/firewall/filter',
+            http_method: 'PUT',
+            payload: {
+              chain: 'forward',
+              action: 'passthrough',
+              'src-address-list': 'mcp-acl-live',
+              comment: 'live-suite-acl-rule',
+            },
+            justification: 'Verify firewall filter rule + positive config drift on r6',
+          });
+          suite.assert(planRule.ok, `Filter rule PUT plan failed: ${JSON.stringify(planRule.data)}`);
+          const applyRule = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+            proposal_id: planRule.data.proposal_id,
+            confirmation_code: planRule.data.confirmation_code,
+            safemode_seconds: 30,
+          });
+          suite.assert(applyRule.ok && applyRule.data.status === 'APPLIED_AND_VERIFIED', 'Filter rule PUT apply failed');
+
+          // Verify filtered readonly query returns both address-list entries
+          const aclRead = await callTool(rwClient, 'mikrotik_query_readonly', {
+            router_id: 'r6',
+            ros_path: 'ip/firewall/address-list',
+            filters: { list: 'mcp-acl-live' },
+          });
+          suite.assert(aclRead.ok && aclRead.data.items.length === 2, `Expected 2 ACL entries, got ${JSON.stringify(aclRead.data)}`);
+
+          // Positive drift MUST be detected in mikrotik_diff_config
+          const driftPos = await callTool(rwClient, 'mikrotik_diff_config', {
+            router_id: 'r6',
+            baseline_file_path: 'r6-acl-base.rsc',
+            source: 'rest_snapshot',
+          });
+          suite.assert(
+            driftPos.ok && driftPos.data.has_drift === true && String(driftPos.data.diff).includes('mcp-acl-live'),
+            `Expected positive config drift mentioning mcp-acl-live, got: ${JSON.stringify(driftPos.data)}`
+          );
+
+          // Remove the filter rule via Safe Mode and verify drift returns to zero
+          const rules = (await r6Client.print('ip/firewall/filter')).filter((r) =>
+            String(r.comment ?? '').includes('live-suite-acl-rule')
+          );
+          suite.assert(rules.length === 1 && rules[0]['.id'], 'Test filter rule not found on r6');
+          const planDelRule = await callTool(rwClient, 'mikrotik_plan_network_change', {
+            router_id: 'r6',
+            ros_path: `ip/firewall/filter/${rules[0]['.id']}`,
+            http_method: 'DELETE',
+            payload: {},
+            justification: 'Clean up passthrough test rule',
+          });
+          suite.assert(planDelRule.ok, 'plan filter rule DELETE failed');
+          const applyDelRule = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+            proposal_id: planDelRule.data.proposal_id,
+            confirmation_code: planDelRule.data.confirmation_code,
+            safemode_seconds: 30,
+          });
+          suite.assert(applyDelRule.ok && applyDelRule.data.status === 'APPLIED_AND_VERIFIED', 'apply filter rule DELETE failed');
+
+          const driftZero = await callTool(rwClient, 'mikrotik_diff_config', {
+            router_id: 'r6',
+            baseline_file_path: 'r6-acl-base.rsc',
+            source: 'rest_snapshot',
+          });
+          suite.assert(driftZero.ok && driftZero.data.has_drift === false, `Expected zero drift after cleanup, got: ${JSON.stringify(driftZero.data)}`);
+          return { acl_entries: 2, positive_drift_detected: true, returned_to_zero_drift: true };
+        } finally {
+          const rules = (await r6Client.print('ip/firewall/filter').catch(() => [])).filter((r) =>
+            String(r.comment ?? '').includes('live-suite-acl-rule')
+          );
+          for (const r of rules) if (r['.id']) await r6Client.delete(`ip/firewall/filter/${r['.id']}`).catch(() => {});
+          const acls = await r6Client.print('ip/firewall/address-list', { query: ['=list=mcp-acl-live'] }).catch(() => []);
+          for (const a of acls) if (a['.id']) await r6Client.delete(`ip/firewall/address-list/${a['.id']}`).catch(() => {});
+        }
+      });
+
+      await suite.test('DNS Static & Interface Lists Live', 'Static DNS PUT/PATCH/DELETE live rollback + interface/list inspection on r6', async () => {
+        try {
+          // 1) Read interface/list and interface/list/member via mikrotik_query_readonly
+          const ifLists = await callTool(rwClient, 'mikrotik_query_readonly', {
+            router_id: 'r6',
+            ros_path: 'interface/list',
+          });
+          suite.assert(ifLists.ok && Array.isArray(ifLists.data.items), 'interface/list query failed');
+          const ifMembers = await callTool(rwClient, 'mikrotik_query_readonly', {
+            router_id: 'r6',
+            ros_path: 'interface/list/member',
+          });
+          suite.assert(ifMembers.ok && Array.isArray(ifMembers.data.items), 'interface/list/member query failed');
+
+          // 2) Create static DNS record on r6 (.invalid RFC 2606 + 192.0.2.55 RFC 5737)
+          const planDns = await callTool(rwClient, 'mikrotik_plan_network_change', {
+            router_id: 'r6',
+            ros_path: 'ip/dns/static',
+            http_method: 'PUT',
+            payload: {
+              name: 'mcp-live-check.invalid',
+              address: '192.0.2.55',
+              ttl: '5m',
+              comment: 'live-suite-dns',
+            },
+            justification: 'Live static DNS lifecycle test on r6',
+          });
+          suite.assert(planDns.ok, `plan DNS static PUT failed: ${JSON.stringify(planDns.data)}`);
+          const applyDns = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+            proposal_id: planDns.data.proposal_id,
+            confirmation_code: planDns.data.confirmation_code,
+            safemode_seconds: 30,
+          });
+          suite.assert(applyDns.ok && applyDns.data.status === 'APPLIED_AND_VERIFIED', 'apply DNS static PUT failed');
+
+          const dnsRead = await callTool(rwClient, 'mikrotik_query_readonly', {
+            router_id: 'r6',
+            ros_path: 'ip/dns/static',
+            filters: { name: 'mcp-live-check.invalid' },
+          });
+          suite.assert(dnsRead.ok && dnsRead.data.items.length === 1 && dnsRead.data.items[0].address === '192.0.2.55', 'DNS static read failed');
+          const dnsId = dnsRead.data.items[0]['.id'];
+
+          // 3) PATCH disabled=true
+          const planDnsPatch = await callTool(rwClient, 'mikrotik_plan_network_change', {
+            router_id: 'r6',
+            ros_path: `ip/dns/static/${dnsId}`,
+            http_method: 'PATCH',
+            payload: { disabled: 'true' },
+            justification: 'Disable test static DNS entry',
+          });
+          suite.assert(planDnsPatch.ok && String(planDnsPatch.data.rollback_script_preview).includes('disabled=no'), 'DNS static PATCH rollback missing disabled=no');
+          const applyDnsPatch = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+            proposal_id: planDnsPatch.data.proposal_id,
+            confirmation_code: planDnsPatch.data.confirmation_code,
+            safemode_seconds: 30,
+          });
+          suite.assert(applyDnsPatch.ok && applyDnsPatch.data.status === 'APPLIED_AND_VERIFIED', 'apply DNS static PATCH failed');
+
+          // 4) DELETE + live scheduler rollback
+          const planDnsDel = await callTool(rwClient, 'mikrotik_plan_network_change', {
+            router_id: 'r6',
+            ros_path: `ip/dns/static/${dnsId}`,
+            http_method: 'DELETE',
+            payload: {},
+            justification: 'Verify static DNS DELETE rollback on r6',
+          });
+          suite.assert(planDnsDel.ok, 'plan DNS static DELETE failed');
+          const dnsRb = String(planDnsDel.data.rollback_script_preview);
+          const applyDnsDel = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+            proposal_id: planDnsDel.data.proposal_id,
+            confirmation_code: planDnsDel.data.confirmation_code,
+            safemode_seconds: 30,
+          });
+          suite.assert(applyDnsDel.ok && applyDnsDel.data.status === 'APPLIED_AND_VERIFIED', 'apply DNS static DELETE failed');
+
+          await scheduleAndRunRollback(r6Client, 'mcp-safemode-dns-rb', dnsRb);
+          const restoredDns = await r6Client.print('ip/dns/static', { query: ['=name=mcp-live-check.invalid'] });
+          suite.assert(
+            restoredDns.length === 1 && restoredDns[0].address === '192.0.2.55' && restoredDns[0].disabled === 'true',
+            `Live static DNS rollback failed! Got: ${JSON.stringify(restoredDns)}`
+          );
+          return { interface_lists: ifLists.data.items.length, dns_static_restored_live: true };
+        } finally {
+          const entries = await r6Client.print('ip/dns/static', { query: ['=name=mcp-live-check.invalid'] }).catch(() => []);
+          for (const e of entries) if (e['.id']) await r6Client.delete(`ip/dns/static/${e['.id']}`).catch(() => {});
+          const sc = (await r6Client.print('system/scheduler').catch(() => [])).filter((s) =>
+            String(s.name ?? '').startsWith('mcp-safemode-')
+          );
+          for (const s of sc) if (s['.id']) await r6Client.delete(`system/scheduler/${s['.id']}`).catch(() => {});
+        }
+      });
     } finally {
       await rwClient.close();
       await rwBundle.close();
@@ -993,6 +1552,20 @@ async function main() {
         await httpBundle.close();
       }
     });
+
+    if (includeExternal) {
+      await suite.test('Published npmjs', 'Real npx @sinfallas/mcp-mikrotik-rest@latest stdio queries live caps1 with zero leaks', async () => {
+        const { responses, stderrBuf } = await runNpxStdioCheck(labEnv, tmpDir);
+        suite.captureForLeakScan(stderrBuf);
+        const listResp = responses.find((r) => r.id === 2);
+        const callResp = responses.find((r) => r.id === 3);
+        suite.assert(listResp && Array.isArray(listResp.result?.tools) && listResp.result.tools.length === 21, `npx tools/list failed: ${JSON.stringify(listResp)}`);
+        suite.assert(callResp && !callResp.error, `npx live health call failed: ${JSON.stringify(callResp)}`);
+        const payload = callResp.result?.structuredContent;
+        suite.assert(payload?.router_id === 'caps1' && String(payload?.routeros_version).startsWith('7.'), `npx live health payload invalid: ${JSON.stringify(payload)}`);
+        return { package: '@sinfallas/mcp-mikrotik-rest@latest', tools_ro: 21, router_id: payload.router_id, version: payload.routeros_version };
+      });
+    }
 
     // === FINAL ZERO-SECRET-LEAK INVARIANT ===
     await suite.test('Zero-Leak', 'Zero plaintext router passwords appeared in any output, error, or stderr', async () => {

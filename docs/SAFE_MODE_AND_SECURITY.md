@@ -19,7 +19,7 @@ Every generic read request passes through five independent barriers in `src/mikr
    - `ip/ssh`, `ip/cloud`, `ip/service`
    - `tool/fetch`, `tool/sniffer`, `tool/e-mail`, `tool/user-manager`, `tool/sms`, `tool/bandwidth-test`, `tool/flood-ping`, `tool/traffic-generator`, `tool/mac-scan`, `tool/ping-speed`
    - `import`, `export`, `console`
-3. **Mutating Verb & Prefix Barrier:** Rejects all **33 exact mutating verbs** (`add`, `set`, `remove`, `enable`, `disable`, `reset`, `run`, `install`, `load`, `save`, `export`, `import`, `upgrade`, `downgrade`, `reboot`, `shutdown`, `flush`, `clear`, `start`, `stop`, `kill`, `disconnect`, `reconnect`, `send`, `sign`, `release`, `renew`, `cancel`, `make-static`, `reset-counters`, `force-update`, `check-for-updates`, `format-drive`) and **12 mutating prefixes** (`add-`, `set-`, `remove-`, `delete-`, `reset-`, `clear-`, `flush-`, `enable-`, `disable-`, `format-`, `import-`, `export-`).
+3. **Mutating Verb & Prefix Barrier:** Rejects all **35 exact mutating verbs** (`add`, `set`, `remove`, `enable`, `disable`, `reset`, `run`, `install`, `load`, `save`, `export`, `import`, `upgrade`, `downgrade`, `reboot`, `shutdown`, `flush`, `clear`, `start`, `stop`, `kill`, `disconnect`, `reconnect`, `send`, `sign`, `release`, `renew`, `cancel`, `make-static`, `reset-counters`, `force-update`, `check-for-updates`, `format-drive`, `wg-import`, `show-client-config`) and **12 mutating prefixes** (`add-`, `set-`, `remove-`, `delete-`, `reset-`, `clear-`, `flush-`, `enable-`, `disable-`, `format-`, `import-`, `export-`).
 4. **9-Table Anti-OOM Cardinality Gate:** Requires a `.proplist` or `filters` and enforces a strict cap (`limit <= 100`) on high-cardinality tables (`ip/route`, `ipv6/route`, `ip/firewall/connection`, `ppp/active`, `ip/arp`, `ipv6/neighbor`, `ip/dhcp-server/lease`, `interface/bridge/host`, `ip/firewall/address-list`).
 5. **Recursive Secret Redaction:** Every REST response and MCP `structuredContent` payload passes through `redactSecrets()` before returning to the LLM, scrubbing passwords, secrets, private keys, tokens, cookies, PSKs, community strings, and authorization headers while preserving non-secret CIS metadata (`minimum-password-length`, `password-authentication`).
 
@@ -67,9 +67,9 @@ Even with Double-Lock armed, the following menus are permanently rejected (`DEST
 
 ### Live-Verified RouterOS v7.21.5 / v7.25.2 Rollback Guarantees
 
-- **Boolean Mapping (`yes` / `no`):** RouterOS REST returns `"true"`/`"false"`, but RouterOS CLI rejects `disabled="false"`. `formatCliAttrPair()` converts boolean attributes to unquoted `yes`/`no` while preserving literal text inside `comment`, `name`, and `list`.
-- **Read-Only Attribute Stripping:** 25 volatile/read-only runtime attributes (`.id`, `dynamic`, `running`, `invalid`, `creation-time`, `bytes`, `packets`, `tx-byte`, `rx-byte`, etc.) are automatically stripped before reconstructing `DELETE` rollback `add` commands.
-- **CLI Injection Defense:** Rejects ASCII control characters (CR/LF/NUL) and escapes `\`, `"`, `$`, `?`, `[`, `]` in every scalar CLI value.
+- **Boolean & Bare-Flag Mapping (`yes` / `no`, `blackhole`):** RouterOS REST returns `"true"`/`"false"`, but RouterOS CLI rejects `disabled="false"`. `formatCliAttrPair()` converts boolean attributes to unquoted `yes`/`no` (preserving literal text inside `comment`, `name`, and `list`), and renders RouterOS valueless route flags (like `"blackhole": ""`) as bare `blackhole`.
+- **Read-Only & Per-Menu Attribute Stripping:** 44 volatile/read-only runtime attributes (`.id`, `dynamic`, `running`, `invalid`, `creation-time`, `immediate-gw`, `local-address`, `static`, `ecmp`, `hw-offloaded`, `last-handshake`, `rx`, `tx`, etc.) plus per-menu read-only fields (`public-key` stripped on `interface/wireguard`, preserved on `interface/wireguard/peers`) are handled cleanly before reconstructing `DELETE` rollback `add` commands.
+- **CLI Injection Defense:** Rejects ASCII control characters (CR/LF/NUL) and escapes `\`, `"`, `$`, `?` inside RouterOS double-quoted values (keeping `[` and `]` valid RouterOS string literals while neutralizing `$[...]` command substitution via `\$`).
 
 ---
 

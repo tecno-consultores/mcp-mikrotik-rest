@@ -6,8 +6,18 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Copy-Paste 6-Router Fleet & Privileged (`mcp-rw`) Guided Onboarding (`README.md`, `README.es.md`, `docs/ROUTEROS_SETUP.md`, `docs/ROUTEROS_SETUP.es.md`):** Complete EN/ES step-by-step guides with batch `openssl` SHA-256 fingerprint extraction, 6-router mixed-role / mixed-write `routers.yaml`, exact Read-Only vs. Privileged (`MIKROTIK_ENABLE_MUTATIONS=true`) `mcp_config.json` snippets, per-IDE config path table, `rest-api` / `api` RouterOS policy note, and ready-to-paste first verification prompt.
+- **Clean-Room Published `npmjs.org` Smoke Test (`scripts/smoke-npmjs-install.sh`, `Makefile` `smoke-npm`):** Runs inside non-root Docker with zero local files or `node_modules` mounted to verify real `npx --yes @sinfallas/mcp-mikrotik-rest@latest` installation, CLI subcommands, and read-only (`21` tools) + mutations-enabled (`25` tools) stdio handshakes directly from `registry.npmjs.org`.
+- **Expanded 28-Scenario Live CHR Suite (`scripts/live-chr-suite.mjs`, `docs/LIVE_CHR_TESTING.{md,es.md}`):** Added 5 live hardware/registry scenarios derived from official MikroTik RouterOS v7 docs — full **WireGuard** interface + peer CRUD with `[REDACTED]` `private-key` and live keypair-preserving rollback, RFC 5737 blackhole **`/ip/route`** CRUD + live rollback, **Firewall address-list + passthrough filter rule** positive/zero drift cycle, **Static DNS (`ip/dns/static`) + `interface/list`** live rollback, and live **`npx @sinfallas/mcp-mikrotik-rest@latest`** stdio against `caps1` (28/28 PASS, 0 leaks).
+
 ### Fixed
 
+- **WireGuard Read-Only Hardening & Real RouterOS v7.21.5 Rollback Fixes (`readonlyGuard.ts`, `safeMode.ts`):**
+  - Blocked WireGuard mutating/secret-leaking commands `wg-import` and `show-client-config` in `MUTATING_EXACT_VERBS` (now 35 exact verbs).
+  - Fixed RouterOS CLI double-quoted string escaping in `escapeRouterOsCliValue()`: removed invalid `\[` / `\]` escapes inside quotes (which caused `expected comment value` errors on `[mcp-sm:...]` comments during live `/system/scheduler` rollbacks) while preserving `\`, `"`, `$`, `?` escaping so `$[...]` command substitution remains neutralized.
+  - Added per-menu read-only attribute stripping (`public-key` stripped on `interface/wireguard` while preserved on `interface/wireguard/peers`), 19 additional RouterOS v7 route & WireGuard peer runtime attributes (`immediate-gw`, `local-address`, `static`, `ecmp`, `hw-offloaded`, `last-handshake`, `rx`, `tx`, etc.), and bare-flag rendering for valueless route flags (`"blackhole": ""` -> bare `blackhole`).
 - **Live RouterOS v7.21.5 / 7.25.2 CHR Hardware Fixes (`probes.ts`, `cis/rulesBase.ts`, `cis/helpers.ts`, `safeMode.ts`):**
   - Parsed real RouterOS v7 compound/sub-millisecond ping RTT strings (`"1ms316us"`, `"512us"`, `"1s250ms"`, `"500ns"`) in `probes.ts`, fixing false `100%` packet loss summaries on sub-millisecond/microsecond LAN pings.
   - Fixed `CIS-1.10` to query the actual RouterOS v7 singleton `/rest/tool/bandwidth-server` instead of `/rest/tool/bandwidth-test` (`no such command`).

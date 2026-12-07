@@ -50,7 +50,49 @@ export const READONLY_RUNTIME_ATTRS: ReadonlySet<string> = new Set([
   'rx-byte',
   'tx-packet',
   'rx-packet',
+  'immediate-gw',
+  'local-address',
+  'static',
+  'connect',
+  'ecmp',
+  'hw-offloaded',
+  'bgp',
+  'ospf',
+  'rip',
+  'vpn',
+  'dhcp',
+  'modem',
+  'is-is',
+  'bgp-mpls-vpn',
+  'current-endpoint-address',
+  'current-endpoint-port',
+  'last-handshake',
+  'rx',
+  'tx',
 ]);
+
+export const READONLY_MENU_ATTRS: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
+  'interface/wireguard': new Set(['public-key']),
+});
+
+const BARE_FLAG_MENU_ATTRS: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
+  'ip/route': new Set(['blackhole']),
+  'ipv6/route': new Set(['blackhole']),
+});
+
+const ACTIVE_BARE_FLAG_VALUES: ReadonlySet<unknown> = new Set(['', true, 'true']);
+
+function isReadonlyAttr(menuPath: string, key: string): boolean {
+  return READONLY_RUNTIME_ATTRS.has(key) || (READONLY_MENU_ATTRS[menuPath]?.has(key) ?? false);
+}
+
+function isBareFlagMenuAttr(menuPath: string, key: string): boolean {
+  return BARE_FLAG_MENU_ATTRS[menuPath]?.has(key) ?? false;
+}
+
+function isActiveBareFlag(menuPath: string, key: string, value: unknown): boolean {
+  return isBareFlagMenuAttr(menuPath, key) && ACTIVE_BARE_FLAG_VALUES.has(value);
+}
 
 const COMMENT_UNSUPPORTED_TABLES: ReadonlySet<string> = new Set([
   'system/logging',
@@ -91,13 +133,12 @@ export function escapeRouterOsCliValue(raw: unknown): string {
       'Mutation values must not contain NUL, CR, LF, or ASCII control characters.'
     );
   }
+  // Inside RouterOS double quotes, \[ and \] are invalid escape sequences; escaping $ neutralizes $[...] substitution
   return str
     .replaceAll('\\', '\\\\')
     .replaceAll('"', '\\"')
     .replaceAll('$', '\\$')
-    .replaceAll('?', '\\?')
-    .replaceAll('[', '\\[')
-    .replaceAll(']', '\\]');
+    .replaceAll('?', '\\?');
 }
 
 function decodeOnce(raw: string): string {
@@ -389,14 +430,30 @@ function buildCreateRollbackCli(
   return { rollbackScript, enrichedPayload };
 }
 
+function isNonEmptyAttrValue(value: unknown): boolean {
+  return value !== undefined && value !== '';
+}
+
+function isWritableDeleteAttr(menuPath: string, key: string, value: unknown): boolean {
+  if (isReadonlyAttr(menuPath, key) || !MENU_SEGMENT_RE.test(key)) {
+    return false;
+  }
+  return isBareFlagMenuAttr(menuPath, key)
+    ? ACTIVE_BARE_FLAG_VALUES.has(value)
+    : isNonEmptyAttrValue(value);
+}
+
+function formatDeleteAttr(menuPath: string, key: string, value: unknown): string {
+  return isActiveBareFlag(menuPath, key, value) ? key : formatCliAttrPair(key, value);
+}
+
 function buildDeleteRollbackCli(
   target: ParsedMutationTarget,
   before: Record<string, unknown>
 ): string {
   assertWritableTargetNotDynamic(before, target);
-  const writableEntries = Object.entries(before).filter(
-    ([k, v]) =>
-      !READONLY_RUNTIME_ATTRS.has(k) && v !== undefined && v !== '' && MENU_SEGMENT_RE.test(k)
+  const writableEntries = Object.entries(before).filter(([k, v]) =>
+    isWritableDeleteAttr(target.menuPath, k, v)
   );
   if (writableEntries.length === 0) {
     throw new SafeModeError(
@@ -404,7 +461,7 @@ function buildDeleteRollbackCli(
       `Entry '${target.itemId ?? target.menuPath}' has no reconstructible writable attributes for Safe Mode rollback.`
     );
   }
-  const attrs = writableEntries.map(([k, v]) => formatCliAttrPair(k, v));
+  const attrs = writableEntries.map(([k, v]) => formatDeleteAttr(target.menuPath, k, v));
   return `/${target.menuPath} add ${attrs.join(' ')}`;
 }
 

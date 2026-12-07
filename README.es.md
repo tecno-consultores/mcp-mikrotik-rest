@@ -86,6 +86,198 @@ export MIKROTIK_PASS_CORE_01="secreto-robusto-para-core-01"
 
 ---
 
+## Paso a Paso: Flota de 6 Routers en Antigravity, Cursor o Claude Desktop
+
+Sigue estos 5 pasos (copiar y pegar) para conectar varios routers sin tener que buscar configuraciones dispersas.
+
+### Paso 1 — Habilita `www-ssl` y crea el usuario en cada router (RouterOS v7.13+)
+
+Elige **Solo Lectura + Auditoría CIS completa (`mcp-cis`, recomendado por defecto)** o **Privilegiado con Safe Mode 60s (`mcp-rw`, opt-in)**:
+
+```routeros
+# Habilitar API REST HTTPS (TLS 1.2+) y deshabilitar servicios en texto plano
+/ip/service/set www-ssl disabled=no certificate=mcp-https tls-version=only-1.2 address=10.255.0.10/32
+# En RouterOS >= 7.24 restringe además: /ip/service/set www-ssl available-from=10.255.0.10/32
+/ip/service/disable telnet,ftp,www,api
+
+# Opción A — Solo Lectura + Auditoría CIS de 36 reglas (recomendado por defecto)
+/user/group/add name=mcp-cis policy=rest-api,read,test,policy,!write,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff
+/user/add name=mcp_cis group=mcp-cis address=10.255.0.10/32 password="CLAVE_UNICA_ROBUSTA"
+
+# Opción B — Usuario Privilegiado con Safe Mode 60s (nunca otorgues 'sensitive' ni 'reboot')
+/user/group/add name=mcp-rw policy=rest-api,read,write,policy,test,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff
+/user/add name=mcp_rw group=mcp-rw address=10.255.0.10/32 password="CLAVE_UNICA_ROBUSTA"
+```
+
+> **Nota:** Si tu versión de RouterOS devuelve HTTP `403` al autenticar por REST con solo `rest-api`, agrega `api` a la política del grupo (manteniendo `/ip/service/disable api` para dejar cerrado el puerto binario 8728).
+
+### Paso 2 — Extrae las huellas TLS SHA-256 (TOFU) de los 6 routers en 1 comando
+
+Si tus routers usan certificados HTTPS autofirmados, obtén las 6 huellas de una sola vez (nunca uses `NODE_TLS_REJECT_UNAUTHORIZED=0`):
+
+```bash
+for ip in 10.255.0.1 10.255.0.2 10.255.0.3 10.255.0.4 10.255.0.5 10.255.0.6; do
+  fp=$(openssl s_client -connect "${ip}:443" </dev/null 2>/dev/null \
+    | openssl x509 -noout -fingerprint -sha256 | cut -d= -f2 | tr -d ':' | tr 'A-F' 'a-f')
+  echo "${ip} -> ${fp}"
+done
+```
+
+### Paso 3 — Crea tu inventario de 6 routers (`chmod 600 routers.yaml`)
+
+```bash
+mkdir -p -m 700 ~/.config/mcp-mikrotik-rest
+cat <<'EOF' > ~/.config/mcp-mikrotik-rest/routers.yaml
+routers:
+  - router_id: r1-edge
+    name: Edge BGP 01
+    host: https://10.255.0.1
+    port: 443
+    username: mcp_cis
+    password_env: MIKROTIK_PASS_R1
+    role: EDGE_BGP
+    allow_writes: false
+    tls_fingerprint_sha256: "REEMPLAZAR_64_HEX_FP_R1"
+    tags: [bgp, edge]
+
+  - router_id: r2-core
+    name: Core OSPF 01
+    host: https://10.255.0.2
+    port: 443
+    username: mcp_cis
+    password_env: MIKROTIK_PASS_R2
+    role: CORE
+    allow_writes: false
+    tls_fingerprint_sha256: "REEMPLAZAR_64_HEX_FP_R2"
+    tags: [core, ospf]
+
+  - router_id: r3-bras
+    name: BRAS PPPoE 01
+    host: https://10.255.0.3
+    port: 443
+    username: mcp_cis
+    password_env: MIKROTIK_PASS_R3
+    role: BRAS
+    allow_writes: false
+    tls_fingerprint_sha256: "REEMPLAZAR_64_HEX_FP_R3"
+    tags: [bras, pppoe]
+
+  - router_id: r4-access
+    name: Torre Acceso Norte
+    host: https://10.255.0.4
+    port: 443
+    username: mcp_cis
+    password_env: MIKROTIK_PASS_R4
+    role: ACCESS
+    allow_writes: false
+    tls_fingerprint_sha256: "REEMPLAZAR_64_HEX_FP_R4"
+    tags: [access, pop-norte]
+
+  - router_id: r5-sucursal
+    name: Sucursal Lab
+    host: https://10.255.0.5
+    port: 443
+    username: mcp_rw
+    password_env: MIKROTIK_PASS_R5
+    role: CORP
+    allow_writes: true    # Solo los routers con allow_writes: true aceptan escrituras Safe Mode
+    tls_fingerprint_sha256: "REEMPLAZAR_64_HEX_FP_R5"
+    tags: [sucursal, lab]
+
+  - router_id: r6-capsman
+    name: Controlador CAPsMAN WiFi
+    host: https://10.255.0.6
+    port: 443
+    username: mcp_cis
+    password_env: MIKROTIK_PASS_R6
+    role: CAPSMAN
+    allow_writes: false
+    tls_fingerprint_sha256: "REEMPLAZAR_64_HEX_FP_R6"
+    tags: [wifi, capsman]
+EOF
+chmod 600 ~/.config/mcp-mikrotik-rest/routers.yaml
+```
+
+### Paso 4 — Registra el MCP y la Skill NOC en tu IDE de IA
+
+```bash
+# Inyección automática en Antigravity (o cambia 'antigravity' por cursor, claude-desktop, claude-code, vscode, gemini-cli, auto)
+npx -y @sinfallas/mcp-mikrotik-rest mcp-config --client antigravity --install
+npx -y @sinfallas/mcp-mikrotik-rest install-skill --target antigravity
+```
+
+Luego abre el archivo MCP de tu IDE (en Antigravity: `~/.gemini/config/mcp_config.json` o `~/.gemini/antigravity/mcp_config.json`; tabla completa por IDE en [docs/ROUTEROS_SETUP.es.md](docs/ROUTEROS_SETUP.es.md)) y conecta tu `routers.yaml` + contraseñas:
+
+**Configuración de Flota Solo Lectura (Por Defecto):**
+
+```json
+{
+  "mcpServers": {
+    "mikrotik-rest": {
+      "command": "npx",
+      "args": ["-y", "@sinfallas/mcp-mikrotik-rest", "serve", "--read-only"],
+      "env": {
+        "MIKROTIK_INVENTORY_FILE": "/home/TU_USUARIO/.config/mcp-mikrotik-rest/routers.yaml",
+        "MIKROTIK_PASS_R1": "CLAVE_ROBUSTA_R1",
+        "MIKROTIK_PASS_R2": "CLAVE_ROBUSTA_R2",
+        "MIKROTIK_PASS_R3": "CLAVE_ROBUSTA_R3",
+        "MIKROTIK_PASS_R4": "CLAVE_ROBUSTA_R4",
+        "MIKROTIK_PASS_R5": "CLAVE_ROBUSTA_R5",
+        "MIKROTIK_PASS_R6": "CLAVE_ROBUSTA_R6"
+      }
+    }
+  }
+}
+```
+
+### Paso 5 — Verifica con `doctor`, reinicia el IDE y prueba tu primer prompt
+
+```bash
+MIKROTIK_INVENTORY_FILE="$HOME/.config/mcp-mikrotik-rest/routers.yaml" \
+MIKROTIK_PASS_R1="..." MIKROTIK_PASS_R2="..." MIKROTIK_PASS_R3="..." \
+MIKROTIK_PASS_R4="..." MIKROTIK_PASS_R5="..." MIKROTIK_PASS_R6="..." \
+npx -y @sinfallas/mcp-mikrotik-rest doctor
+```
+
+Reinicia Antigravity / tu IDE y pega este primer prompt de verificación:
+
+> _"Lista los 6 routers MikroTik de mi flota, revisa su versión de RouterOS y salud CPU/RAM, y ejecuta una auditoría CIS base en `r1-edge`."_
+
+---
+
+## Cómo Usar un Usuario Privilegiado (`mcp-rw` + Doble Candado Safe Mode 60s)
+
+Si deseas que el agente IA pueda aplicar cambios (reglas de firewall, address-lists, peers WireGuard, rutas estáticas, DNS) con rollback automático a 60 segundos, solo cambian **3 cosas exactas** (Doble Candado):
+
+1. **En MikroTik:** Crea el grupo y usuario `mcp-rw` (`policy=rest-api,read,write,policy,test,!sensitive,!reboot,...`) — nunca otorgues `sensitive`, `reboot`, `ftp` ni `ssh`.
+2. **En `routers.yaml`:** Cambia `username: mcp_rw` y `allow_writes: true` **únicamente** en los routers donde autorices escrituras (puedes dejar `allow_writes: false` en tus routers Core/Edge de producción dentro del mismo archivo).
+3. **En `mcp_config.json`:** Quita `"--read-only"` de `args` y agrega `"MIKROTIK_ENABLE_MUTATIONS": "true"` en `env`:
+
+```json
+{
+  "mcpServers": {
+    "mikrotik-rest": {
+      "command": "npx",
+      "args": ["-y", "@sinfallas/mcp-mikrotik-rest", "serve"],
+      "env": {
+        "MIKROTIK_INVENTORY_FILE": "/home/TU_USUARIO/.config/mcp-mikrotik-rest/routers.yaml",
+        "MIKROTIK_ENABLE_MUTATIONS": "true",
+        "MIKROTIK_PASS_R1": "CLAVE_ROBUSTA_R1",
+        "MIKROTIK_PASS_R5": "CLAVE_ROBUSTA_R5_RW"
+      }
+    }
+  }
+}
+```
+
+**Protecciones activas incluso con `mcp-rw` habilitado:**
+
+- **Confirmación bifásica:** Toda escritura exige `mikrotik_plan_network_change` (genera `proposal_id` + `confirmation_code` de un solo uso válido 5 min + vista previa del script de rollback) antes de `mikrotik_apply_planned_change`.
+- **Rollback automático en 60s:** Antes de aplicar, el servidor programa un `/system/scheduler` usando el reloj `/system/clock + 60s` del propio router; si se pierde acceso, RouterOS revierte automáticamente.
+- **14 rutas destructivas bloqueadas permanentemente:** Incluso con `mcp-rw` + Doble Candado activos, el MCP bloquea siempre `system/reset-configuration`, `system/license`, `disk/format-drive`, `user`, `certificate`, `system/reboot`, `system/shutdown`, `system/backup`, `system/package`, `file`, `console`, `import`, `system/script` y `system/scheduler`.
+
+---
+
 ## Instalación en IDEs de IA y Agentes CLI
 
 ```bash
