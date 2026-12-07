@@ -158,7 +158,7 @@ function isAllowedOtlpOrigin(parsed: URL): boolean {
 
 export function validateOtlpEndpoint(raw: string): string {
   const trimmed = raw.trim();
-  if (trimmed.length === 0 || hasControlCharacters(trimmed)) {
+  if (hasControlCharacters(raw) || trimmed.length === 0) {
     throw new OtlpConfigError('MCP_OTLP_ENDPOINT must not be empty or have control characters.');
   }
   const parsed = parseOtlpUrl(trimmed);
@@ -346,8 +346,10 @@ function resolveRecorderLimits(options: OtlpRecorderOptions): RecorderLimits {
 }
 
 function resolveOptionalEndpoint(raw: string | undefined): string | undefined {
-  const trimmed = raw?.trim();
-  return trimmed ? validateOtlpEndpoint(trimmed) : undefined;
+  if (raw === undefined || (!hasControlCharacters(raw) && raw.trim().length === 0)) {
+    return undefined;
+  }
+  return validateOtlpEndpoint(raw);
 }
 
 function mergeSpanAttributes(

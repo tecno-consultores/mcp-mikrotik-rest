@@ -229,9 +229,8 @@ describe('security/rbac scoped tokens file', () => {
     // Malformed JSON & schema errors
     const badJson = path.join(dir, 'broken.json');
     writeFileWithMode(badJson, '{not-json', 0o600);
-    expect(() => new HttpRequestAuthenticator({ scopedTokensFile: badJson })).toThrow(
-      /Failed to parse/
-    );
+    const badJsonOpts = { scopedTokensFile: badJson };
+    expect(() => new HttpRequestAuthenticator(badJsonOpts)).toThrow(/Failed to parse/);
 
     const nonObjectYaml = path.join(dir, 'scalar.yaml');
     writeFileWithMode(nonObjectYaml, '- item1\n- item2\n', 0o600);
@@ -257,11 +256,8 @@ describe('security/rbac scoped tokens file', () => {
     expect(() => new HttpRequestAuthenticator(shortEnvOpts)).toThrow(/at least 32 characters/);
 
     const badPrincipal = path.join(dir, 'bad-principal.json');
-    writeFileWithMode(
-      badPrincipal,
-      JSON.stringify({ tokens: [{ principal_id: '   ', token_env: 'S_TOK' }] }),
-      0o600
-    );
+    const badPrinJson = JSON.stringify({ tokens: [{ principal_id: '   ', token_env: 'S_TOK' }] });
+    writeFileWithMode(badPrincipal, badPrinJson, 0o600);
     const badPrinOpts = { scopedTokensFile: badPrincipal, env: { S_TOK: 'S'.repeat(32) } };
     expect(() => new HttpRequestAuthenticator(badPrinOpts)).toThrow(/non-empty string/);
 
@@ -271,11 +267,8 @@ describe('security/rbac scoped tokens file', () => {
     process.env[envVarKey] = procTok;
     try {
       const procPath = path.join(dir, 'proc.yaml');
-      writeFileWithMode(
-        procPath,
-        `tokens:\n  - principal_id: proc.user\n    token_env: ${envVarKey}\n`,
-        0o600
-      );
+      const procYaml = `tokens:\n  - principal_id: proc.user\n    token_env: ${envVarKey}\n`;
+      writeFileWithMode(procPath, procYaml, 0o600);
       const procAuth = new HttpRequestAuthenticator({ scopedTokensFile: procPath });
       expect(procAuth.authenticate(`Bearer ${procTok}`)?.principalId).toBe('proc.user');
     } finally {
@@ -458,10 +451,9 @@ describe('security/rbac local ES256/RS256 JWT verification & RFC 9728', () => {
     const rsaAuth = new HttpRequestAuthenticator({ jwtPubkeyPath: rsaPubPath });
 
     // alg: none attack
-    const algNone = `${b64urlJson({ alg: 'none', typ: 'JWT' })}.${b64urlJson({
-      sub: 'attacker',
-      ...baseClaims,
-    })}.sig`;
+    const algNoneHdr = b64urlJson({ alg: 'none', typ: 'JWT' });
+    const algNonePay = b64urlJson({ sub: 'attacker', ...baseClaims });
+    const algNone = `${algNoneHdr}.${algNonePay}.sig`;
     expect(ecAuth.authenticate(`Bearer ${algNone}`, nowMs)).toBeNull();
 
     // HS256 key-confusion attack signed with public key PEM
@@ -608,43 +600,30 @@ describe('security/rbac local ES256/RS256 JWT verification & RFC 9728', () => {
 
     const ecKeys = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
     const privPath = path.join(dir, 'priv.pem');
-    writeFileWithMode(
-      privPath,
-      ecKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString(),
-      0o600
-    );
+    const privPem = ecKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
+    writeFileWithMode(privPath, privPem, 0o600);
     expect(() => new HttpRequestAuthenticator({ jwtPubkeyPath: privPath })).toThrow(/private key/);
 
     const p384 = crypto.generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
     const p384Path = path.join(dir, 'p384.pem');
-    writeFileWithMode(
-      p384Path,
-      p384.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
-      0o600
-    );
+    const p384Pem = p384.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    writeFileWithMode(p384Path, p384Pem, 0o600);
     expect(() => new HttpRequestAuthenticator({ jwtPubkeyPath: p384Path })).toThrow(/only P-256/);
 
     const ed25519 = crypto.generateKeyPairSync('ed25519');
     const edPath = path.join(dir, 'ed.pem');
-    writeFileWithMode(
-      edPath,
-      ed25519.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
-      0o600
-    );
-    expect(() => new HttpRequestAuthenticator({ jwtPubkeyPath: edPath })).toThrow(
-      /Unsupported JWT key type/
-    );
+    const edPem = ed25519.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    writeFileWithMode(edPath, edPem, 0o600);
+    const edOpts = { jwtPubkeyPath: edPath };
+    expect(() => new HttpRequestAuthenticator(edOpts)).toThrow(/Unsupported JWT key type/);
 
+    // eslint-disable-next-line sonarjs/no-weak-keys
     const weakRsa = crypto.generateKeyPairSync('rsa', { modulusLength: 1024 });
     const weakRsaPath = path.join(dir, 'rsa1024.pem');
-    writeFileWithMode(
-      weakRsaPath,
-      weakRsa.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
-      0o600
-    );
-    expect(() => new HttpRequestAuthenticator({ jwtPubkeyPath: weakRsaPath })).toThrow(
-      /at least 2048 bits/
-    );
+    const weakRsaPem = weakRsa.publicKey.export({ type: 'spki', format: 'pem' }).toString();
+    writeFileWithMode(weakRsaPath, weakRsaPem, 0o600);
+    const weakRsaOpts = { jwtPubkeyPath: weakRsaPath };
+    expect(() => new HttpRequestAuthenticator(weakRsaOpts)).toThrow(/at least 2048 bits/);
   });
 });
 
@@ -684,28 +663,22 @@ describe('config/env v1.3.0, inventory RBAC filtering, and httpAuth audit integr
     expect(configured.otlpEndpoint).toBe('http://127.0.0.1:4318/v1/traces');
 
     expect(parseRuntimeEnv({ MIKROTIK_APPROVAL_MODE: 'code-only' }).approvalMode).toBe('code-only');
-    expect(
-      parseRuntimeEnv({ MCP_OTLP_ENDPOINT: 'https://otel.isp.example/v1/traces' }).otlpEndpoint
-    ).toBe('https://otel.isp.example/v1/traces');
-    expect(
-      parseRuntimeEnv({ MCP_OTLP_ENDPOINT: 'http://localhost:4318/v1/traces' }).otlpEndpoint
-    ).toBe('http://localhost:4318/v1/traces');
-    expect(
-      parseRuntimeEnv({ MCP_OTLP_ENDPOINT: 'http://[::1]:4318/v1/traces' }).otlpEndpoint
-    ).toBe('http://[::1]:4318/v1/traces');
+    const httpsOtlpUrl = 'https://otel.isp.example/v1/traces';
+    const localOtlpUrl = 'http://localhost:4318/v1/traces';
+    const ipv6OtlpUrl = 'http://[::1]:4318/v1/traces';
+    expect(parseRuntimeEnv({ MCP_OTLP_ENDPOINT: httpsOtlpUrl }).otlpEndpoint).toBe(httpsOtlpUrl);
+    expect(parseRuntimeEnv({ MCP_OTLP_ENDPOINT: localOtlpUrl }).otlpEndpoint).toBe(localOtlpUrl);
+    expect(parseRuntimeEnv({ MCP_OTLP_ENDPOINT: ipv6OtlpUrl }).otlpEndpoint).toBe(ipv6OtlpUrl);
 
-    expect(() => parseRuntimeEnv({ MIKROTIK_APPROVAL_MODE: 'yolo' })).toThrow(
-      ConfigValidationError
-    );
-    expect(() => parseRuntimeEnv({ MIKROTIK_TOOLSET_PROFILE: 'unknown' })).toThrow(
-      ConfigValidationError
-    );
-    expect(() => parseRuntimeEnv({ MCP_OTLP_ENDPOINT: 'http://10.0.0.5:4318/v1/traces' })).toThrow(
-      ConfigValidationError
-    );
-    expect(() =>
-      parseRuntimeEnv({ MCP_OTLP_ENDPOINT: 'https://user:pass@otel.example/v1/traces' })
-    ).toThrow(ConfigValidationError);
+    const badMode = { MIKROTIK_APPROVAL_MODE: 'yolo' };
+    const badProfile = { MIKROTIK_TOOLSET_PROFILE: 'unknown' };
+    const badOtlpHost = { MCP_OTLP_ENDPOINT: 'http://10.0.0.5:4318/v1/traces' };
+    const badOtlpCreds = { MCP_OTLP_ENDPOINT: 'https://user:pass@otel.example/v1/traces' };
+    expect(() => parseRuntimeEnv(badMode)).toThrow(ConfigValidationError);
+    expect(() => parseRuntimeEnv(badProfile)).toThrow(ConfigValidationError);
+    expect(() => parseRuntimeEnv(badOtlpHost)).toThrow(ConfigValidationError);
+    expect(() => parseRuntimeEnv(badOtlpCreds)).toThrow(ConfigValidationError);
+    expect(() => parseRuntimeEnv({ MCP_OTLP_ENDPOINT: '\n' })).toThrow(ConfigValidationError);
   });
 
   it('enforces FleetInventory filterVisibleRouters and assertRouterVisible for RBAC', () => {
@@ -747,11 +720,8 @@ describe('config/env v1.3.0, inventory RBAC filtering, and httpAuth audit integr
     };
     const inv = loadFleetInventory(parseRuntimeEnv(env), env);
 
-    expect(inv.filterVisibleRouters().map((r) => r.router_id)).toEqual([
-      'r1-edge',
-      'r2-bras',
-      'r3-corp',
-    ]);
+    const allIds = inv.filterVisibleRouters().map((r) => r.router_id);
+    expect(allIds).toEqual(['r1-edge', 'r2-bras', 'r3-corp']);
     expect(inv.assertRouterVisible('r1-edge').router_id).toBe('r1-edge');
 
     const brasEastPrincipal: ScopedPrincipal = {
@@ -763,19 +733,13 @@ describe('config/env v1.3.0, inventory RBAC filtering, and httpAuth audit integr
       allowedRoles: new Set(['BRAS', 'EDGE_BGP']),
       allowedTags: new Set(['bras']),
     };
-    expect(inv.filterVisibleRouters(brasEastPrincipal).map((r) => r.router_id)).toEqual([
-      'r2-bras',
-    ]);
+    const brasIds = inv.filterVisibleRouters(brasEastPrincipal).map((r) => r.router_id);
+    expect(brasIds).toEqual(['r2-bras']);
     expect(inv.assertRouterVisible('r2-bras', brasEastPrincipal).router_id).toBe('r2-bras');
-    expect(() => inv.assertRouterVisible('r1-edge', brasEastPrincipal)).toThrow(
-      RouterAccessDeniedError
-    );
-    expect(() => inv.assertRouterVisible('r3-corp', brasEastPrincipal)).toThrow(
-      RouterAccessDeniedError
-    );
-    expect(() => inv.assertRouterVisible('nonexistent', brasEastPrincipal)).toThrow(
-      ConfigValidationError
-    );
+    const checkBras = (id: string) => inv.assertRouterVisible(id, brasEastPrincipal);
+    expect(() => checkBras('r1-edge')).toThrow(RouterAccessDeniedError);
+    expect(() => checkBras('r3-corp')).toThrow(RouterAccessDeniedError);
+    expect(() => checkBras('nonexistent')).toThrow(ConfigValidationError);
 
     const roleOnlyPrincipal: ScopedPrincipal = {
       principalId: 'corp.viewer',
@@ -785,9 +749,8 @@ describe('config/env v1.3.0, inventory RBAC filtering, and httpAuth audit integr
       toolsetProfile: 'noc-l1',
       allowedRoles: new Set(['CORP']),
     };
-    expect(inv.filterVisibleRouters(roleOnlyPrincipal).map((r) => r.router_id)).toEqual([
-      'r3-corp',
-    ]);
+    const corpIds = inv.filterVisibleRouters(roleOnlyPrincipal).map((r) => r.router_id);
+    expect(corpIds).toEqual(['r3-corp']);
 
     const unrestrictedPrincipal: ScopedPrincipal = {
       principalId: 'global.admin',
@@ -801,7 +764,7 @@ describe('config/env v1.3.0, inventory RBAC filtering, and httpAuth audit integr
     expect(principalHasScope(undefined, 'mikrotik:mutate')).toBe(true);
     expect(principalHasScope(brasEastPrincipal, 'mikrotik:mutate')).toBe(true);
     expect(principalHasScope(brasEastPrincipal, 'mikrotik:audit')).toBe(false);
-    expect(isRouterVisibleToPrincipal({ role: 'CORP', tags: [] }, undefined)).toBe(true);
+    expect(isRouterVisibleToPrincipal({ role: 'CORP', tags: [] })).toBe(true);
 
     const auditPath = path.join(dir, 'audit.ndjson');
     const audit = new HttpAuditLogger({ filePath: auditPath });

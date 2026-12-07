@@ -232,8 +232,12 @@ function parseToolsetProfile(raw: string | undefined): ToolsetProfileName {
   return parsed.data;
 }
 
+function isNonEmptyOtlpRaw(raw: string | undefined): raw is string {
+  return raw !== undefined && (hasControlCharacters(raw) || raw.trim() !== '');
+}
+
 function parseOptionalOtlpEndpoint(raw: string | undefined): string | undefined {
-  if (raw === undefined || raw.trim() === '') {
+  if (!isNonEmptyOtlpRaw(raw)) {
     return undefined;
   }
   try {

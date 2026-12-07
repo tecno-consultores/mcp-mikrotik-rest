@@ -135,7 +135,7 @@ function sha256Digest(value: string): Buffer {
 
 function assertCleanValue(raw: string, label: string): string {
   const trimmed = raw.trim();
-  if (trimmed.length === 0 || hasControlCharacters(trimmed)) {
+  if (hasControlCharacters(raw) || trimmed.length === 0) {
     throw new RbacConfigError(`${label} must be a non-empty string without control characters.`);
   }
   return trimmed;
@@ -480,11 +480,11 @@ function validateJwtClaimsEnvelope(
 }
 
 function readCleanString(value: unknown): string | null {
-  if (typeof value !== 'string') {
+  if (typeof value !== 'string' || hasControlCharacters(value)) {
     return null;
   }
   const trimmed = value.trim();
-  return trimmed.length > 0 && !hasControlCharacters(trimmed) ? trimmed : null;
+  return trimmed.length > 0 ? trimmed : null;
 }
 
 function extractPrincipalId(payload: Record<string, unknown>): string | null {
@@ -717,11 +717,24 @@ function parseHttpUrlOrNull(trimmed: string): string | null {
 }
 
 function parseValidHttpResourceUrl(resourceUrl: string): string | null {
+  if (hasControlCharacters(resourceUrl)) {
+    return null;
+  }
   const trimmed = resourceUrl.trim();
-  if (trimmed.length === 0 || hasControlCharacters(trimmed)) {
+  if (trimmed.length === 0) {
     return null;
   }
   return parseHttpUrlOrNull(trimmed);
+}
+
+function buildOAuthJwtMetadataFields(verifier: LoadedJwtVerifier | null): Record<string, unknown> {
+  if (!verifier) {
+    return {};
+  }
+  return {
+    ...optionalProp('authorization_servers', verifier.issuer ? [verifier.issuer] : undefined),
+    resource_signing_alg_values_supported: [verifier.expectedAlg],
+  };
 }
 
 function matchesAllowedRoles(
@@ -842,14 +855,11 @@ export class HttpRequestAuthenticator {
     if (!normalizedResource) {
       return null;
     }
-    const issuer = this.jwtVerifier?.issuer;
-    const alg = this.jwtVerifier?.expectedAlg;
     return {
       resource: normalizedResource,
       bearer_methods_supported: ['header'],
       scopes_supported: [...MCP_SCOPES],
-      ...optionalProp('authorization_servers', issuer ? [issuer] : undefined),
-      ...optionalProp('resource_signing_alg_values_supported', alg ? [alg] : undefined),
+      ...buildOAuthJwtMetadataFields(this.jwtVerifier),
     };
   }
 }
