@@ -1,7 +1,7 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Tecno Consultores
 
-name: Publish npmjs (OIDC) & GHCR OCI Container
+name: Publish npmjs (OIDC)
 
 on:
   push:
@@ -17,13 +17,12 @@ concurrency:
 
 env:
   NODE_IMAGE: sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
-  OCI_IMAGE: ghcr.io/tecno-consultores/mcp-mikrotik-rest
 
 jobs:
   publish-npm:
-    name: Build, Verify & Publish @sinfallas/mcp-mikrotik-rest
+    name: Build, Verify & Publish @sinfallas/mcp-mikrotik-rest (npmjs-only)
     runs-on: ubuntu-latest
-    timeout-minutes: 25
+    timeout-minutes: 30
     permissions:
       contents: read
       id-token: write
@@ -34,10 +33,10 @@ jobs:
         with:
           persist-credentials: false
 
-      - name: Run full offline QA gate in ephemeral Docker
-        run: make qa-install && make qa-all
+      - name: Run full offline QA & security gate in ephemeral Docker
+        run: make qa-install && make qa-all && make qa-security
 
-      - name: Verify Docker-built artifacts, 6 manifests, multi-package server.json & tag parity
+      - name: Verify Docker-built artifacts, 6 manifests, npmjs-only server.json & tag parity
         env:
           TAG_NAME: ${{ github.ref_name }}
         run: |
@@ -63,20 +62,18 @@ jobs:
               const market = readJson(".claude-plugin/marketplace.json");
               const gemini = readJson("gemini-extension.json");
               const calm = readJson("architecture/mcp-mikrotik-rest.calm.json");
-              if (!Array.isArray(srv.packages) || srv.packages.length < 2) {
-                console.error("server.json must declare both npm and oci packages");
+              if (!Array.isArray(srv.packages) || srv.packages.length !== 1 || srv.packages[0]?.registryType !== "npm") {
+                console.error("server.json must declare exactly 1 npm registry package (npmjs-only policy)");
                 process.exit(1);
               }
               const checks = [
                 ["server.json version", srv.version],
+                ["server.json packages[0](npm).version", srv.packages[0]?.version],
                 [".claude-plugin/plugin.json version", claude.version],
                 [".claude-plugin/marketplace.json plugins[0].version", market.plugins?.[0]?.version],
                 ["gemini-extension.json version", gemini.version],
                 ["architecture/mcp-mikrotik-rest.calm.json version", calm.metadata?.[0]?.["qa-11x"]?.version],
               ];
-              srv.packages.forEach((entry, idx) => {
-                checks.push([`server.json packages[${idx}](${entry?.registryType ?? "unknown"}).version`, entry?.version]);
-              });
               for (const [label, actual] of checks) {
                 if (actual !== pkg.version) {
                   console.error(`Version mismatch in ${label}: expected ${pkg.version}, got ${actual}`);
@@ -93,7 +90,7 @@ jobs:
                 console.error(`Tag mismatch: expected ${expectedTag}, got ${process.env.TAG_NAME}`);
                 process.exit(1);
               }
-              console.log(`Verified dist/cli.js, 6 manifests, ${srv.packages.length} registry packages, and tag parity for ${pkg.name}@${pkg.version}`);
+              console.log(`Verified dist/cli.js, 6 manifests, npmjs-only package, and tag parity for ${pkg.name}@${pkg.version}`);
             '
 
       - name: Publish verified build to npmjs with OIDC provenance (Rule Zero Docker)
@@ -150,56 +147,3 @@ jobs:
               fi
               npm publish --provenance --access public --ignore-scripts "${TAG_ARGS[@]}"
             '
-
-  publish-oci-ghcr:
-    name: Build, Smoke-Test & Push GHCR OCI Container
-    needs: publish-npm
-    runs-on: ubuntu-latest
-    timeout-minutes: 20
-    permissions:
-      contents: read
-      packages: write
-
-    steps:
-      - name: Checkout tag
-        uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5.1.0
-        with:
-          persist-credentials: false
-
-      - name: Build & smoke-test non-root OCI image (UID 10001, read-only)
-        env:
-          TAG_NAME: ${{ github.ref_name }}
-          COMMIT_SHA: ${{ github.sha }}
-          REPO_SLUG: ${{ github.repository }}
-        run: |
-          set -euo pipefail
-          VERSION="${TAG_NAME#v}"
-          docker build \
-            --label "org.opencontainers.image.source=https://github.com/${REPO_SLUG}" \
-            --label "org.opencontainers.image.version=${VERSION}" \
-            --label "org.opencontainers.image.revision=${COMMIT_SHA}" \
-            -t "${OCI_IMAGE}:${VERSION}" \
-            .
-          docker run --rm --restart=no --network none --read-only \
-            --tmpfs /tmp:size=32M,noexec,nosuid,nodev \
-            --security-opt=no-new-privileges:true --cap-drop=ALL \
-            "${OCI_IMAGE}:${VERSION}" --version | grep -Fx "${VERSION}"
-          docker run --rm --restart=no --network none --read-only \
-            --security-opt=no-new-privileges:true --cap-drop=ALL \
-            --entrypoint sh "${OCI_IMAGE}:${VERSION}" -c 'test "$(id -u)" = "10001"'
-
-      - name: Push verified OCI image to GHCR
-        env:
-          TAG_NAME: ${{ github.ref_name }}
-          GHCR_ACTOR: ${{ github.actor }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
-        run: |
-          set -euo pipefail
-          VERSION="${TAG_NAME#v}"
-          printf '%s\n' "${GHCR_TOKEN}" | docker login ghcr.io -u "${GHCR_ACTOR}" --password-stdin
-          trap 'docker logout ghcr.io >/dev/null 2>&1 || true' EXIT
-          docker push "${OCI_IMAGE}:${VERSION}"
-          if [[ "${VERSION}" != *-* ]]; then
-            docker tag "${OCI_IMAGE}:${VERSION}" "${OCI_IMAGE}:latest"
-            docker push "${OCI_IMAGE}:latest"
-          fi

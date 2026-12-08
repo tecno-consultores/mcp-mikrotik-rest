@@ -6,7 +6,7 @@
         "standard": "QA-11X v3.17",
         "tier": "enterprise",
         "package": "@sinfallas/mcp-mikrotik-rest",
-        "version": "1.3.0",
+        "version": "1.4.0",
         "topology": "zero-infra-standalone",
         "owner": "Tecno Consultores"
       }
@@ -27,7 +27,7 @@
       "unique-id": "mcp-mikrotik-rest-server",
       "node-type": "service",
       "name": "MCP MikroTik REST Server",
-      "description": "Standalone zero-trust Node.js/TypeScript MCP 2026 server exposing 29 tools (24 read-only + 5 opt-in mutation/planning, all with outputSchema & annotations), 10 SOP prompts, 5 mikrotik:// resources (including anti-XSS mikrotik://ui/* widgets), and 9 CLI commands (+ export-compliance) with multi-step Safe Mode 60s, circuit breakers, /console/inspect pre-flight validation, RBAC/JWT, and opt-in zero-secret OTLP.",
+      "description": "Standalone zero-trust Node.js/TypeScript MCP 2026 server exposing 29 tools (25 read-only + 4 opt-in mutation, all with outputSchema & annotations), 10 SOP prompts (9 RO / 10 RW), 6 mikrotik:// resources (5 RO / 6 RW including anti-XSS mikrotik://ui/* widgets and mikrotik://mutation/blueprints), and 9 CLI commands (+ export-compliance) with multi-step Safe Mode 60s, circuit breakers, /console/inspect pre-flight validation, RBAC/JWT, and opt-in zero-secret OTLP.",
       "interfaces": [
         { "unique-id": "mcp-stdio-jsonrpc" },
         { "unique-id": "mcp-http-streamable" },
@@ -159,7 +159,7 @@
   ],
   "controls": {
     "zero-trust-readonly-guard": {
-      "description": "5-barrier universal read-only guard: 3x decodeURIComponent + NFKC, 34-path denylist (keeping /console blocked in generic queries), 35 mutating verbs + 12 prefixes, 9-table anti-OOM cap with compact pagination, 28-substring recursive redaction.",
+      "description": "5-barrier universal read-only guard: 3x decodeURIComponent + NFKC, 34-path denylist (keeping /console blocked in generic queries), 35 mutating verbs + 12 prefixes, 11-table anti-OOM cap with compact pagination, 28-substring recursive redaction.",
       "nodes": ["mcp-mikrotik-rest-server"],
       "relationships": ["rel-server-to-routeros"],
       "requirements": [
@@ -174,7 +174,7 @@
       ]
     },
     "double-lock-safemode-60s": {
-      "description": "Fail-closed single/multi-step (1..10 ops), blueprint (8 typed templates), and CIS remediation mutations gated by MIKROTIK_ENABLE_MUTATIONS=true + per-router allow_writes=true, LIFO :do {} on-error={} rollback scripts, ordered-chain place-before=*NEXT_ID, active REST 4xx compensation, optional verify_ping_target, and /rest/console/inspect pre-flight validation.",
+      "description": "Fail-closed single/multi-step (1..10 ops), blueprint (9 typed templates including remote_syslog_siem), and CIS remediation mutations gated by MIKROTIK_ENABLE_MUTATIONS=true + per-router allow_writes=true, LIFO :do {} on-error={} rollback scripts, ordered-chain place-before=*NEXT_ID, active REST 4xx compensation, optional verify_ping_target, and /rest/console/inspect pre-flight validation.",
       "nodes": ["mcp-mikrotik-rest-server", "routeros-v7-fleet"],
       "relationships": ["rel-server-to-routeros"],
       "requirements": [

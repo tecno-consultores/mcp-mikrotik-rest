@@ -25,7 +25,7 @@ export function getPackageRootDir(): string {
 export function readPackageVersion(): string {
   const pkgPath = path.join(resolvePackageRoot(), 'package.json');
   const raw = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown };
-  return typeof raw.version === 'string' && raw.version.length > 0 ? raw.version : '1.1.1';
+  return typeof raw.version === 'string' && raw.version.length > 0 ? raw.version : '1.4.0';
 }
 
 export const PACKAGE_VERSION = readPackageVersion();

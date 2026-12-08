@@ -1,6 +1,6 @@
 {
   "name": "@sinfallas/mcp-mikrotik-rest",
-  "version": "1.3.0",
+  "version": "1.4.0",
   "mcpName": "io.github.tecno-consultores/mcp-mikrotik-rest",
   "description": "Zero-trust standalone MCP server for MikroTik RouterOS v7.13+ fleets via native HTTPS REST API with multi-step Safe Mode 60s, 36-directive CIS audit, NIST NVD CVE intelligence, RBAC/JWT, and 29 NOC tools.",
   "keywords": [
@@ -69,11 +69,11 @@
   },
   "scripts": {
     "build": "rm -rf dist && tsc -p tsconfig.build.json && chmod +x dist/cli.js",
-    "prepublishOnly": "npm run build",
+    "prepublishOnly": "pnpm run build",
     "typecheck": "tsc -p tsconfig.typecheck.json --noEmit",
     "lint": "eslint \"src/**/*.ts\" \"tests/**/*.ts\" \"scripts/**/*.mjs\" \"test/**/*.mjs\" --max-warnings 0",
-    "format:check": "prettier --check \"src/**/*.ts\" \"tests/**/*.ts\" \"scripts/**/*.mjs\" \"test/**/*.mjs\" \"*.json\" \"*.md\"",
-    "format": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\" \"scripts/**/*.mjs\" \"test/**/*.mjs\" \"*.json\" \"*.md\"",
+    "format:check": "prettier --check \"src/**/*.ts\" \"tests/**/*.ts\" \"scripts/**/*.mjs\" \"test/**/*.mjs\" \"**/*.{json,md,yml,yaml}\"",
+    "format": "prettier --write \"src/**/*.ts\" \"tests/**/*.ts\" \"scripts/**/*.mjs\" \"test/**/*.mjs\" \"**/*.{json,md,yml,yaml}\"",
     "test": "pnpm run build && vitest run",
     "test:unit": "pnpm run build && vitest run --coverage",
     "test:mutation": "stryker run",

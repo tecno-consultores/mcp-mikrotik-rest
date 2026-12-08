@@ -19,7 +19,7 @@ import {
   type CertificatesHealthSummary,
 } from '../services/certLifecycle.js';
 import { getDoctorIdeMcpTargets } from '../utils/ideConfigPaths.js';
-import { PACKAGE_NAME, PACKAGE_VERSION } from '../utils/version.js';
+import { MCP_REGISTRY_NAME, PACKAGE_NAME, PACKAGE_VERSION } from '../utils/version.js';
 import {
   formatCliErrorOutput,
   formatUnknownOptionError,
@@ -67,6 +67,7 @@ export interface DoctorCheckResult {
 
 export interface DoctorReport {
   readonly package: string;
+  readonly mcp_registry_name: string;
   readonly version: string;
   readonly binary_origin: 'npx-cache' | 'global-bin' | 'local-workspace';
   readonly offline: boolean;
@@ -451,6 +452,7 @@ async function buildDoctorReport(
   ]);
   return {
     package: PACKAGE_NAME,
+    mcp_registry_name: MCP_REGISTRY_NAME,
     version: PACKAGE_VERSION,
     binary_origin: detectBinaryOrigin(),
     offline: opts.offline,

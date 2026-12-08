@@ -103,10 +103,48 @@ qa-docker:
 	docker run --rm --restart=no --network none --read-only \
 		--tmpfs /tmp:size=32M,noexec,nosuid,nodev \
 		--security-opt=no-new-privileges:true --cap-drop=ALL \
-		mcp-mikrotik-rest:qa-smoke --version
+		mcp-mikrotik-rest:qa-smoke --version | grep -Fx "1.4.0"
 	docker run --rm --restart=no --network none --read-only \
 		--security-opt=no-new-privileges:true --cap-drop=ALL \
 		--entrypoint sh mcp-mikrotik-rest:qa-smoke -c 'test "$$(id -u)" = "10001"'
+	@set -euo pipefail; \
+		CID=$$(docker run -d --rm --network none --read-only \
+			--tmpfs /tmp:size=32M,noexec,nosuid,nodev \
+			--security-opt=no-new-privileges:true --cap-drop=ALL \
+			-e MIKROTIK_HOST="https://192.0.2.1" \
+			-e MIKROTIK_USERNAME="mcp-ro" \
+			-e MIKROTIK_PASSWORD="fake-docker-smoke-pass-012345" \
+			-e MIKROTIK_TLS_FINGERPRINT_SHA256="0000000000000000000000000000000000000000000000000000000000000000" \
+			-e MCP_HTTP_HOST="127.0.0.1" \
+			-e MCP_HTTP_PORT="3000" \
+			-e MCP_HTTP_BEARER_TOKEN="fake-docker-bearer-token-0123456789abcdef" \
+			-e MCP_HTTP_ALLOWED_CIDRS="127.0.0.1/32,::1/128" \
+			mcp-mikrotik-rest:qa-smoke serve --transport http --port 3000 --read-only); \
+		trap 'docker rm -f "$$CID" >/dev/null 2>&1 || true' EXIT; \
+		docker exec "$$CID" node -e '\
+			(async () => { \
+				const url = "http://127.0.0.1:3000/mcp"; \
+				let ready = false; \
+				for (let i = 0; i < 30; i += 1) { \
+					try { \
+						const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }); \
+						if (r.status === 401) { ready = true; break; } \
+					} catch {} \
+					await new Promise((res) => setTimeout(res, 150)); \
+				} \
+				if (!ready) { console.error("HTTP container never returned 401 on /mcp"); process.exit(1); } \
+				const authed = await fetch(url, { \
+					method: "POST", \
+					headers: { authorization: "Bearer fake-docker-bearer-token-0123456789abcdef", "content-type": "application/json", accept: "application/json, text/event-stream" }, \
+					body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) \
+				}); \
+				const text = await authed.text(); \
+				if (authed.status !== 200 || !text.includes("mikrotik_get_router_health")) { \
+					console.error("Authenticated /mcp probe failed:", authed.status, text.slice(0, 200)); process.exit(1); \
+				} \
+				console.log("Docker live HTTP smoke OK (401 unauth + 200 tools/list + UID 10001 read-only)"); \
+			})().catch((e) => { console.error(e); process.exit(1); });' && \
+		docker exec "$$CID" node -e 'fetch("http://127.0.0.1:3000/mcp",{method:"POST",signal:AbortSignal.timeout(3000)}).then(r=>process.exit([200,401,405].includes(r.status)?0:1)).catch(()=>process.exit(1))'
 
 qa-mutation:
 	$(COMPOSE_RUN) qa-runner sh -c 'if ! command -v ps >/dev/null 2>&1; then mkdir -p /tmp/bin && printf "%s\n" "#!/bin/sh" "ppid=\"\"; while [ \$$# -gt 0 ]; do if [ \"\$$1\" = \"--ppid\" ] && [ -n \"\$$2\" ]; then ppid=\"\$$2\"; shift 2; continue; fi; shift; done" "[ -z \"\$$ppid\" ] && exit 1; found=0" "for f in /proc/[0-9]*/stat; do [ -r \"\$$f\" ] || continue; line=\$$(cat \"\$$f\" 2>/dev/null) || continue; rest=\$${line##*) }; set -- \$$rest; if [ \"\$$2\" = \"\$$ppid\" ]; then pid=\$${f#/proc/}; echo \"\$${pid%/stat}\"; found=1; fi; done" "[ \"\$$found\" -eq 1 ] && exit 0 || exit 1" > /tmp/bin/ps && chmod +x /tmp/bin/ps && export PATH="/tmp/bin:$$PATH"; fi && pnpm run test:mutation'
@@ -161,12 +199,15 @@ sync-governance:
 		const calm = JSON.parse(fs.readFileSync("architecture/mcp-mikrotik-rest.calm.json", "utf8")); \
 		if (pkg.mcpName !== srv.name) { console.error("mcpName mismatch"); process.exit(1); } \
 		const calmVer = calm.metadata?.[0]?.["qa-11x"]?.version; \
-		if (!Array.isArray(srv.packages) || srv.packages.length < 2) { \
-			console.error("server.json must declare both npm and oci packages"); process.exit(1); \
+		if (pkg.version !== "1.4.0") { \
+			console.error("Expected package.json version 1.4.0, got", pkg.version); process.exit(1); \
+		} \
+		if (!Array.isArray(srv.packages) || srv.packages.length !== 1) { \
+			console.error("server.json must declare exactly 1 npm registry package (npmjs-only policy)"); process.exit(1); \
 		} \
 		const regTypes = new Set(srv.packages.map((p) => p?.registryType)); \
-		if (!regTypes.has("npm") || !regTypes.has("oci")) { \
-			console.error("server.json packages must include npm and oci"); process.exit(1); \
+		if (!regTypes.has("npm") || regTypes.has("oci")) { \
+			console.error("server.json packages must include only npm and never oci"); process.exit(1); \
 		} \
 		const versionChecks = [ \
 			["server.json", srv.version], \
@@ -184,7 +225,7 @@ sync-governance:
 		if (!Array.isArray(calm.nodes) || calm.nodes.length < 4 || !Array.isArray(calm.relationships) || calm.relationships.length < 3) { \
 			console.error("Invalid CALM architecture graph"); process.exit(1); \
 		} \
-		console.log("Governance & CALM parity verified OK for", pkg.name, pkg.version, "(" + srv.packages.length + " registry packages)"); \
+		console.log("Governance & CALM parity verified OK for", pkg.name, pkg.version, "(npmjs-only, 1 registry package)"); \
 	'
 
 lint: qa-lint
