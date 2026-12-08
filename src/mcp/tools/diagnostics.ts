@@ -4,6 +4,7 @@
 import { z } from 'zod';
 import { ConsoleSchemaInspector } from '../../mikrotik/consoleInspect.js';
 import {
+  ISP_METADATA_ALLOWLIST,
   detectTrafficAnomalies,
   executeReadonlyQuery,
   getRouterLogs,
@@ -321,7 +322,7 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
         args.scope,
         args.limit
       );
-      return toDualToolResult(data);
+      return toDualToolResult(data, { allowlistKeys: ISP_METADATA_ALLOWLIST });
     },
   },
   {

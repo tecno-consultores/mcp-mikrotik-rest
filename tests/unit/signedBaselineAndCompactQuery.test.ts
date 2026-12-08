@@ -403,14 +403,14 @@ describe('Signed Baselines, Golden Snapshots, Compact Queries & Fleet RBAC', () 
       expect(fs.statSync(saved.path).mode & 0o777).toBe(0o600);
       expect(fs.statSync(saved.sha256_sidecar_path!).mode & 0o777).toBe(0o600);
 
-      // Overwriting a looser-permission existing file tightens it back to 0600
+      // Overwriting a looser-permission existing file tightens it back to 0600 and refreshes existing .sha256
       fs.chmodSync(saved.path, 0o644);
       const overwritten = saveGoldenSnapshot({
         baselinesDir: baseDir,
         targetPath: 'prod/edge-01.rsc',
         content: '/system/identity\nset name=edge-01-v2\n',
       });
-      expect(overwritten.sha256_sidecar_path).toBeUndefined();
+      expect(overwritten.sha256_sidecar_path).toBe(`${overwritten.path}.sha256`);
       expect(fs.statSync(overwritten.path).mode & 0o777).toBe(0o600);
 
       // Path traversal, root, missing root dir, directory target, and symlinks blocked

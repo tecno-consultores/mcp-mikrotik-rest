@@ -233,6 +233,7 @@ describe('Mutation Hardening: redactor.ts & ssrfGuard.ts', () => {
     expect(REDACTED_VALUE).toBe('[REDACTED]');
     expect([...BGP_COMMUNITY_ALLOWLIST].sort((a, b) => a.localeCompare(b))).toEqual([
       'bgp_communities',
+      'bgp_community',
       'communities',
       'ext_communities',
       'large_communities',

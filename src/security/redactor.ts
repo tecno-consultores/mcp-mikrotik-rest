@@ -15,7 +15,6 @@ export const SECRET_KEY_SUBSTRINGS: readonly string[] = Object.freeze([
   'enc_key',
   'encryption_key',
   'static_key',
-  'cak',
   'wpa_pre_shared_key',
   'wpa2_pre_shared_key',
   'wpa_key',
@@ -35,6 +34,7 @@ export const SECRET_KEY_SUBSTRINGS: readonly string[] = Object.freeze([
 ]);
 
 export const BGP_COMMUNITY_ALLOWLIST: ReadonlySet<string> = new Set([
+  'bgp_community',
   'bgp_communities',
   'communities',
   'ext_communities',
@@ -45,15 +45,17 @@ export interface RedactOptions {
   readonly allowlistKeys?: ReadonlySet<string>;
 }
 
-const URL_CREDS_RE = /(https?:\/\/[^/\s:@]+:)[^/\s]+@/gi;
-const BEARER_RE = /\b(Bearer)\s+[a-z0-9._~+/-]+=*/gi;
+const BOUNDED_SECRET_TOKEN_RE = /(?:^|_)(?:cak)(?:$|_)/;
+const URL_CREDS_RE = /(https?:\/\/[^/\s:@]*:)[^/\s]+@/gi;
+const BEARER_RE = /\b(Bearer)\s+[^\s"',;]+/gi;
 const BASIC_RE = /\b(Basic)\s+[a-z0-9+/]+=*/gi;
 const AUTH_SCHEME_KV_RE = /\b(authorization\s*[:=]\s*)(?:Bearer|Basic|Token|ApiKey|Digest)\s+\S+/gi;
 const AUTH_KV_RE = /\b(authorization\s*[:=]\s*)\S+/gi;
-const JSON_STRING_KV_RE = /"([A-Za-z][A-Za-z0-9_-]{1,47})"(\s*:\s*)"(?:[^"\\]|\\.)*"/g;
-const DOUBLE_QUOTED_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,47})(\s*[:=]\s*)"(?:[^"\\]|\\.)*"/g;
-const SINGLE_QUOTED_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,47})(\s*[:=]\s*)'(?:[^'\\]|\\.)*'/g;
-const BARE_KV_RE = /\b([A-Za-z][A-Za-z0-9_-]{1,47})(\s*[:=]\s*)[^\s,;]+/g;
+const JSON_STRING_KV_RE = /"([A-Za-z][A-Za-z0-9_.-]{1,127})"(\s*:\s*)"(?:[^"\\]|\\.)*"/g;
+const JSON_NUMERIC_KV_RE = /"([A-Za-z][A-Za-z0-9_.-]{1,127})"(\s*:\s*)(-?[0-9.]+)(?=\s*[,}\]])/g;
+const DOUBLE_QUOTED_KV_RE = /\b([A-Za-z][A-Za-z0-9_.-]{1,127})(\s*[:=]\s*)"(?:[^"\\]|\\.)*"/g;
+const SINGLE_QUOTED_KV_RE = /\b([A-Za-z][A-Za-z0-9_.-]{1,127})(\s*[:=]\s*)'(?:[^'\\]|\\.)*'/g;
+const BARE_KV_RE = /\b([A-Za-z][A-Za-z0-9_.-]{1,127})(\s*[:=]\s*)[^\s,;]+/g;
 
 export function hasControlCharacters(value: string): boolean {
   for (let i = 0; i < value.length; i += 1) {
@@ -66,7 +68,7 @@ export function hasControlCharacters(value: string): boolean {
 }
 
 export function normalizeSecretKey(key: string): string {
-  return key.normalize('NFKC').replaceAll('-', '_').toLowerCase();
+  return key.normalize('NFKC').replaceAll('-', '_').replaceAll('.', '_').toLowerCase();
 }
 
 export function isSecretKey(key: string, allowlist?: ReadonlySet<string>): boolean {
@@ -74,7 +76,10 @@ export function isSecretKey(key: string, allowlist?: ReadonlySet<string>): boole
   if (allowlist?.has(normalized)) {
     return false;
   }
-  return SECRET_KEY_SUBSTRINGS.some((needle) => normalized.includes(needle));
+  return (
+    BOUNDED_SECRET_TOKEN_RE.test(normalized) ||
+    SECRET_KEY_SUBSTRINGS.some((needle) => normalized.includes(needle))
+  );
 }
 
 function replaceIfSecretKv(fullMatch: string, key: string, sep: string): string {
@@ -83,6 +88,18 @@ function replaceIfSecretKv(fullMatch: string, key: string, sep: string): string 
 
 function replaceIfSecretJsonKv(fullMatch: string, key: string, sep: string): string {
   return isSecretKey(key) ? `"${key}"${sep}"${REDACTED_VALUE}"` : fullMatch;
+}
+
+function replaceIfSecretJsonNumericKv(
+  fullMatch: string,
+  key: string,
+  sep: string,
+  rawNum: string
+): string {
+  if (!Number.isFinite(Number(rawNum))) {
+    return fullMatch;
+  }
+  return replaceIfSecretJsonKv(fullMatch, key, sep);
 }
 
 export function scrubSecretStrings(input: string): string {
@@ -94,6 +111,9 @@ export function scrubSecretStrings(input: string): string {
     .replace(AUTH_KV_RE, `$1${REDACTED_VALUE}`)
     .replace(JSON_STRING_KV_RE, (match, key: string, sep: string) =>
       replaceIfSecretJsonKv(match, key, sep)
+    )
+    .replace(JSON_NUMERIC_KV_RE, (match, key: string, sep: string, rawNum: string) =>
+      replaceIfSecretJsonNumericKv(match, key, sep, rawNum)
     )
     .replace(DOUBLE_QUOTED_KV_RE, (match, key: string, sep: string) =>
       replaceIfSecretKv(match, key, sep)
@@ -138,6 +158,70 @@ function redactErrorObject(err: Error): Record<string, unknown> {
   return record;
 }
 
+function redactSet(
+  input: Set<unknown>,
+  seen: WeakSet<object>,
+  options?: RedactOptions
+): Set<unknown> {
+  const out = new Set<unknown>();
+  for (const item of input) {
+    out.add(redactInner(item, seen, options));
+  }
+  return out;
+}
+
+function isSecretMapKey(key: unknown, allowlist?: ReadonlySet<string>): boolean {
+  return typeof key === 'string' && key.length > 0 && isSecretKey(key, allowlist);
+}
+
+function redactMap(
+  input: Map<unknown, unknown>,
+  seen: WeakSet<object>,
+  options?: RedactOptions
+): Map<unknown, unknown> {
+  const out = new Map<unknown, unknown>();
+  for (const [k, v] of input.entries()) {
+    const redactedVal = isSecretMapKey(k, options?.allowlistKeys)
+      ? REDACTED_VALUE
+      : redactInner(v, seen, options);
+    out.set(k, redactedVal);
+  }
+  return out;
+}
+
+function redactUrlInstance(input: URL, options?: RedactOptions): URL {
+  const clone = new URL(input.href);
+  if (clone.password.length > 0) {
+    clone.password = REDACTED_VALUE;
+  }
+  for (const key of [...clone.searchParams.keys()]) {
+    if (isSecretKey(key, options?.allowlistKeys)) {
+      clone.searchParams.set(key, REDACTED_VALUE);
+    }
+  }
+  return clone;
+}
+
+function dispatchSpecialObject(
+  value: object,
+  seen: WeakSet<object>,
+  options?: RedactOptions
+): unknown {
+  if (value instanceof Set) {
+    return redactSet(value, seen, options);
+  }
+  if (value instanceof Map) {
+    return redactMap(value, seen, options);
+  }
+  if (value instanceof URL) {
+    return redactUrlInstance(value, options);
+  }
+  if (isPreservedNonPlainObject(value)) {
+    return value;
+  }
+  return redactPlainObject(value as Record<string, unknown>, seen, options);
+}
+
 function dispatchRedactObject(
   value: object,
   seen: WeakSet<object>,
@@ -149,10 +233,7 @@ function dispatchRedactObject(
   if (value instanceof Error) {
     return redactErrorObject(value);
   }
-  if (isPreservedNonPlainObject(value)) {
-    return value;
-  }
-  return redactPlainObject(value as Record<string, unknown>, seen, options);
+  return dispatchSpecialObject(value, seen, options);
 }
 
 function redactObject(value: object, seen: WeakSet<object>, options?: RedactOptions): unknown {

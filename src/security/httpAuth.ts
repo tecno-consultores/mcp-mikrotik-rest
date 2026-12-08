@@ -31,8 +31,18 @@ export {
 const DEFAULT_AUDIT_MAX_BYTES = 10 * 1024 * 1024;
 const MAX_TRACKED_RATE_CLIENTS = 10_000;
 const DIGITS_ONLY_RE = /^\d+$/;
+const HEX_GROUP_RE = /^[0-9a-f]{1,4}$/i;
+const SAFE_ZONE_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const IPV4_MAPPED_PREFIX_MASK = 0xffffn << 32n;
 const IPV4_MAPPED_HIGH_MASK = ~0xffffffffn;
+const FE80_LINK_LOCAL_MASK = 0xffc0n << 112n;
+const FE80_LINK_LOCAL_NET = 0xfe80n << 112n;
+
+export interface NormalizedIp {
+  readonly family: 4 | 6;
+  readonly value: bigint;
+  readonly wasMappedV6: boolean;
+}
 
 export interface CidrRule {
   readonly family: 4 | 6;
@@ -73,23 +83,37 @@ function replaceEmbeddedIpv4Tail(ip: string): string {
   return `${ip.slice(0, lastColon + 1)}${hi}:${lo}`;
 }
 
-function expandIpv6Groups(ip: string): string[] {
-  const pureHex = replaceEmbeddedIpv4Tail(ip.toLowerCase());
-  const halves = pureHex.split('::');
-  const left = halves[0] ? halves[0].split(':') : [];
-  const right = halves[1] ? halves[1].split(':') : [];
-  if (halves.length === 1) {
-    return left;
-  }
-  const missing = 8 - (left.length + right.length);
-  return [...left, ...Array<string>(missing).fill('0'), ...right];
+function splitColonGroups(part: string | undefined): string[] {
+  return part ? part.split(':') : [];
 }
 
-function parseIpv6ToBigInt(ip: string): bigint {
+function expandIpv6Groups(ip: string): string[] | null {
+  const pureHex = replaceEmbeddedIpv4Tail(ip.toLowerCase());
+  const halves = pureHex.split('::');
+  if (halves.length > 2) {
+    return null;
+  }
+  const left = splitColonGroups(halves[0]);
+  if (halves.length === 1) {
+    return left.length === 8 ? left : null;
+  }
+  const right = splitColonGroups(halves[1]);
+  const missing = 8 - (left.length + right.length);
+  return missing >= 0 ? [...left, ...Array<string>(missing).fill('0'), ...right] : null;
+}
+
+function parseIpv6ToBigIntSafe(ip: string): bigint | null {
   const groups = expandIpv6Groups(ip);
+  if (!groups) {
+    return null;
+  }
   let result = 0n;
   for (const group of groups) {
-    result = (result << 16n) | BigInt(Number.parseInt(group || '0', 16));
+    const token = group || '0';
+    if (!HEX_GROUP_RE.test(token)) {
+      return null;
+    }
+    result = (result << 16n) | BigInt(Number.parseInt(token, 16));
   }
   return result;
 }
@@ -98,28 +122,57 @@ function isIpv4MappedBigInt(v6: bigint): boolean {
   return (v6 & IPV4_MAPPED_HIGH_MASK) === IPV4_MAPPED_PREFIX_MASK;
 }
 
-function parseNormalizedAddress(rawIp: string): {
-  readonly family: 4 | 6;
-  readonly value: bigint;
-  readonly wasMappedV6: boolean;
-} | null {
+function isLinkLocalIpv6BigInt(v6: bigint): boolean {
+  return (v6 & FE80_LINK_LOCAL_MASK) === FE80_LINK_LOCAL_NET;
+}
+
+function normalizeParsedIpv6(trimmed: string): NormalizedIp | null {
+  const v6 = parseIpv6ToBigIntSafe(trimmed);
+  if (v6 === null) {
+    return null;
+  }
+  return isIpv4MappedBigInt(v6)
+    ? { family: 4, value: v6 & 0xffffffffn, wasMappedV6: true }
+    : { family: 6, value: v6, wasMappedV6: false };
+}
+
+function parseStrictCidrAddress(rawIp: string): NormalizedIp | null {
   const trimmed = rawIp.trim();
+  if (trimmed.includes('%')) {
+    return null;
+  }
   const fam = net.isIP(trimmed);
   if (fam === 4) {
     return { family: 4, value: parseIpv4ToBigInt(trimmed), wasMappedV6: false };
   }
-  if (fam !== 6) {
+  return fam === 6 ? normalizeParsedIpv6(trimmed) : null;
+}
+
+function isValidZoneSplit(addrPart: string, zonePart: string): boolean {
+  return SAFE_ZONE_ID_RE.test(zonePart) && !addrPart.includes('.') && net.isIP(addrPart) === 6;
+}
+
+function parseLinkLocalWithZone(trimmed: string): NormalizedIp | null {
+  const pctIdx = trimmed.indexOf('%');
+  const addrPart = trimmed.slice(0, pctIdx);
+  const zonePart = trimmed.slice(pctIdx + 1);
+  if (!isValidZoneSplit(addrPart, zonePart)) {
     return null;
   }
-  const v6 = parseIpv6ToBigInt(trimmed);
-  if (isIpv4MappedBigInt(v6)) {
-    return { family: 4, value: v6 & 0xffffffffn, wasMappedV6: true };
+  const v6 = parseIpv6ToBigIntSafe(addrPart);
+  if (v6 === null || !isLinkLocalIpv6BigInt(v6)) {
+    return null;
   }
   return { family: 6, value: v6, wasMappedV6: false };
 }
 
+export function parseClientIpForCidr(rawIp: string): NormalizedIp | null {
+  const trimmed = rawIp.trim();
+  return trimmed.includes('%') ? parseLinkLocalWithZone(trimmed) : parseStrictCidrAddress(trimmed);
+}
+
 export function canonicalizeClientIp(rawIp: string): string {
-  const parsed = parseNormalizedAddress(rawIp);
+  const parsed = parseClientIpForCidr(rawIp);
   if (!parsed) {
     return rawIp.trim().toLowerCase();
   }
@@ -180,7 +233,7 @@ function resolveMappedPrefix(
 function parseSingleCidr(token: string): CidrRule {
   const trimmed = token.trim();
   const { rawIp, rawPrefix } = splitCidrToken(trimmed);
-  const parsed = parseNormalizedAddress(rawIp);
+  const parsed = parseStrictCidrAddress(rawIp);
   if (!parsed) {
     throw new Error(`Invalid CIDR IP address: '${trimmed}'`);
   }
@@ -205,7 +258,7 @@ export function parseCidrList(raw: string): CidrRule[] {
 }
 
 export function isIpAllowed(clientIp: string, rules: readonly CidrRule[]): boolean {
-  const parsed = parseNormalizedAddress(clientIp);
+  const parsed = parseClientIpForCidr(clientIp);
   if (!parsed) {
     return false;
   }

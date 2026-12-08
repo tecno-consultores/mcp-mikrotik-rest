@@ -92,8 +92,8 @@ afterEach(() => {
 });
 
 describe('security/redactor', () => {
-  it('redacts all 28 secret key substrings with NFKC and hyphen normalization', () => {
-    expect(SECRET_KEY_SUBSTRINGS).toHaveLength(28);
+  it('redacts all 27 secret key substrings plus token-bounded cak with NFKC and hyphen normalization', () => {
+    expect(SECRET_KEY_SUBSTRINGS).toHaveLength(27);
     expect(normalizeSecretKey('tcp-md5-key')).toBe('tcp_md5_key');
     expect(normalizeSecretKey('ＰＡＳＳＷＯＲＤ')).toBe('password');
     for (const sub of SECRET_KEY_SUBSTRINGS) {

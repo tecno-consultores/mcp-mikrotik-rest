@@ -11,25 +11,37 @@ if [[ "${EUID}" -eq 0 ]] && [ ! -f /.dockerenv ]; then
   exit 1
 fi
 
+if [ "$#" -gt 1 ]; then
+  echo "ERROR: Unknown flag: $2" >&2
+  exit 1
+fi
+
 case "${1:-}" in
+  "") ;;
   -h | --help)
     echo "Usage: ./scripts/verificar-secretos.sh [--help]"
     echo "Scans tracked repository files for accidental plaintext credentials or private keys."
     exit 0
     ;;
+  *)
+    echo "ERROR: Unknown flag: $1" >&2
+    exit 1
+    ;;
 esac
 
 SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-REPO_ROOT="$(cd "${SCRIPT_DIR}/.." && pwd)"
+REPO_ROOT="${MCP_MIKROTIK_REPO_ROOT:-$(cd "${SCRIPT_DIR}/.." && pwd)}"
 TRIVY_IMAGE="aquasec/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f41166f2040499768fb"
 QA_UID="$(id -u)"
 QA_GID="$(id -g)"
 
 if command -v git >/dev/null 2>&1 && git -C "${REPO_ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  if git -C "${REPO_ROOT}" ls-files --error-unmatch .env .env.local .env.deploy >/dev/null 2>&1; then
-    echo "ERROR: Local secret .env file is tracked in git!" >&2
-    exit 1
-  fi
+  for env_candidate in .env .env.local .env.deploy; do
+    if git -C "${REPO_ROOT}" ls-files --error-unmatch "${env_candidate}" >/dev/null 2>&1; then
+      echo "ERROR: Local secret file '${env_candidate}' is tracked in git!" >&2
+      exit 1
+    fi
+  done
 fi
 
 echo "▶ [QA-11X] Running offline Trivy secret scan..."

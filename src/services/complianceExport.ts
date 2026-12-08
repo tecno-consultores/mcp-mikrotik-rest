@@ -185,17 +185,40 @@ function isRealDirectory(stat: fs.Stats | null): boolean {
   return stat !== null && !stat.isSymbolicLink() && stat.isDirectory();
 }
 
+function assertNoSymlinkInsideKnownRoot(rootDir: string, parentDir: string): boolean {
+  const resolvedRoot = path.resolve(rootDir);
+  if (!isPathInsideRoot(resolvedRoot, parentDir)) {
+    return false;
+  }
+  const realRoot = fs.realpathSync(resolvedRoot);
+  const rel = path.relative(resolvedRoot, parentDir);
+  assertNoSymlinkSegments(realRoot, path.join(realRoot, rel));
+  return true;
+}
+
+function isSymlinkedHomeRoot(homeDir: string): boolean {
+  const resolvedHome = path.resolve(homeDir);
+  if (!fs.existsSync(resolvedHome)) {
+    return false;
+  }
+  return fs.realpathSync(resolvedHome) !== resolvedHome;
+}
+
+function isInsideAllowedSymlinkRoot(parentDir: string): boolean {
+  if (assertNoSymlinkInsideKnownRoot(os.tmpdir(), parentDir)) {
+    return true;
+  }
+  const homeDir = os.homedir();
+  return isSymlinkedHomeRoot(homeDir) && assertNoSymlinkInsideKnownRoot(homeDir, parentDir);
+}
+
 function assertNoParentSymlinkPath(parentDir: string): void {
   if (!isRealDirectory(tryLstat(parentDir))) {
     throw new PathGuardError(
       `Parent directory '${parentDir}' must exist and be a real non-symlink directory.`
     );
   }
-  const tmpRoot = path.resolve(os.tmpdir());
-  if (isPathInsideRoot(tmpRoot, parentDir)) {
-    const realTmp = fs.realpathSync(tmpRoot);
-    const rel = path.relative(tmpRoot, parentDir);
-    assertNoSymlinkSegments(realTmp, path.join(realTmp, rel));
+  if (isInsideAllowedSymlinkRoot(parentDir)) {
     return;
   }
   if (fs.realpathSync(parentDir) !== parentDir) {
@@ -256,13 +279,20 @@ function writeTempFileMode0600(tmpPath: string, content: string): void {
   }
 }
 
+function resolveExportTargetPath(filePath: string, baseDir?: string): string {
+  if (baseDir === undefined) {
+    return path.resolve(filePath);
+  }
+  return path.resolve(baseDir, filePath);
+}
+
 export function writeComplianceExportFile(
   filePath: string,
   content: string,
   options: { readonly baseDir?: string } = {}
 ): WrittenComplianceExportFile {
   assertCleanExportPath(filePath);
-  const resolved = path.resolve(filePath);
+  const resolved = resolveExportTargetPath(filePath, options.baseDir);
   assertBaseDirContainment(options.baseDir, resolved);
   assertNoParentSymlinkPath(path.dirname(resolved));
   assertTargetNotSymlinkOrDir(resolved);

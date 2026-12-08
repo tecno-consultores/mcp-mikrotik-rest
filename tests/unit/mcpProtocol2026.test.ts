@@ -178,8 +178,8 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
     const workDir = makeTempDir('mcp-2026-tools-');
     const baselinesDir = path.join(workDir, 'baselines');
     fs.mkdirSync(baselinesDir, { recursive: true });
-    const sarifOut = path.join(workDir, 'fleet.sarif');
-    const bundleOut = path.join(workDir, 'rosgrid.json');
+    const sarifOut = path.join(baselinesDir, 'fleet.sarif');
+    const bundleOut = path.join(baselinesDir, 'rosgrid.json');
 
     // Prepare signed Ed25519 baseline + SHA-256 verification
     const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');

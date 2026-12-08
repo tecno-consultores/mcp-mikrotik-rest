@@ -48,6 +48,7 @@ export interface SavedGoldenSnapshotResult {
   readonly sha256: string;
   readonly mode: '0600';
   readonly sha256_sidecar_path?: string;
+  readonly warnings?: readonly string[];
 }
 
 export interface DiffConfigParams {
@@ -722,6 +723,54 @@ function prepareContainedWriteTarget(
   return { realRoot, resolvedTarget };
 }
 
+function writeAtomicSecureFile0600(targetPath: string, bytes: Buffer): void {
+  const tmpPath = `${targetPath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  try {
+    writeSecureFile0600(tmpPath, bytes);
+    fs.renameSync(tmpPath, targetPath);
+  } catch (err) {
+    try {
+      fs.unlinkSync(tmpPath);
+    } catch {
+      // Best-effort cleanup
+    }
+    throw err;
+  }
+}
+
+function syncGoldenSha256Sidecar(
+  realRoot: string,
+  resolvedTarget: string,
+  sha256: string,
+  writeSha256Sidecar?: boolean
+): string | undefined {
+  const sidecarPath = `${resolvedTarget}.sha256`;
+  const sidecarExists = fs.existsSync(sidecarPath);
+  if (writeSha256Sidecar === false) {
+    if (sidecarExists) {
+      assertNoSymlinkSegments(realRoot, sidecarPath);
+      fs.unlinkSync(sidecarPath);
+    }
+    return undefined;
+  }
+  if (writeSha256Sidecar !== true && !sidecarExists) {
+    return undefined;
+  }
+  assertNoSymlinkSegments(realRoot, sidecarPath);
+  const sidecarLine = `${sha256}  ${path.basename(resolvedTarget)}\n`;
+  writeAtomicSecureFile0600(sidecarPath, Buffer.from(sidecarLine, 'utf8'));
+  return sidecarPath;
+}
+
+function collectGoldenSaveWarnings(resolvedTarget: string): readonly string[] {
+  if (fs.existsSync(`${resolvedTarget}.sig`)) {
+    return [
+      'STALE_DETACHED_SIGNATURE: Existing detached .sig file must be re-signed for the updated golden snapshot.',
+    ];
+  }
+  return [];
+}
+
 export function saveGoldenSnapshot(options: SaveGoldenSnapshotOptions): SavedGoldenSnapshotResult {
   const { realRoot, resolvedTarget } = prepareContainedWriteTarget(
     options.baselinesDir,
@@ -730,14 +779,20 @@ export function saveGoldenSnapshot(options: SaveGoldenSnapshotOptions): SavedGol
   const bytes = Buffer.from(options.content, 'utf8');
   writeSecureFile0600(resolvedTarget, bytes);
   const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
-  if (options.writeSha256Sidecar !== true) {
-    return { path: resolvedTarget, sha256, mode: '0600' };
-  }
-  const sidecarPath = `${resolvedTarget}.sha256`;
-  assertNoSymlinkSegments(realRoot, sidecarPath);
-  const sidecarLine = `${sha256}  ${path.basename(resolvedTarget)}\n`;
-  writeSecureFile0600(sidecarPath, Buffer.from(sidecarLine, 'utf8'));
-  return { path: resolvedTarget, sha256, mode: '0600', sha256_sidecar_path: sidecarPath };
+  const sha256SidecarPath = syncGoldenSha256Sidecar(
+    realRoot,
+    resolvedTarget,
+    sha256,
+    options.writeSha256Sidecar
+  );
+  const warnings = collectGoldenSaveWarnings(resolvedTarget);
+  return {
+    path: resolvedTarget,
+    sha256,
+    mode: '0600',
+    ...(sha256SidecarPath !== undefined ? { sha256_sidecar_path: sha256SidecarPath } : {}),
+    ...(warnings.length > 0 ? { warnings } : {}),
+  };
 }
 
 function resolveBaselineCandidate(
@@ -853,7 +908,7 @@ function buildSavedSnapshotResponse(
     baseline_compared: false,
     has_drift: false,
     diff: null,
-    warnings: captured.warnings,
+    warnings: [...captured.warnings, ...(saved.warnings ?? [])],
     snapshot: captured.snapshot,
     golden_snapshot_saved: true,
     saved_golden_path: saved.path,
