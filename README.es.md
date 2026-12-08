@@ -4,7 +4,7 @@
 
 Servidor **Model Context Protocol (MCP `2025-03-26` + extensiones `2026`)** autónomo y **Zero-Trust** para flotas **MikroTik RouterOS v7.13+** sobre la API REST HTTPS nativa (`/rest/*`) — **cero SSH**, **cero Telnet**, **cero bases de datos ni cachés externos**.
 
-Diseñado para equipos NOC de ISP, WISP, Carrier, Enterprise y SecOps que operan con Claude Code, Claude Desktop, Cursor, Antigravity, Gemini CLI, Windsurf, VS Code Copilot, OpenAI Codex, Hermes Agent y 22 clientes MCP.
+Diseñado para equipos NOC de ISP, WISP, Carrier, Enterprise y SecOps que operan con Claude Code, Claude Desktop, Cursor, Antigravity, Gemini CLI, Windsurf, VS Code Copilot, OpenAI Codex, Hermes Agent y 21 clientes MCP.
 
 [![Licencia: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/LICENSE)
 [![Node.js >=20.19.0](https://img.shields.io/badge/Node.js-%3E%3D20.19.0-green.svg)](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/package.json)
@@ -14,10 +14,10 @@ Diseñado para equipos NOC de ISP, WISP, Carrier, Enterprise y SecOps que operan
 
 ## Capacidades Principales
 
-- **29 Tools MCP** (24 solo-lectura por defecto + 5 mutaciones/planificación opt-in fail-closed) con **`outputSchema`** JSON Schema estricto, `annotations` MCP explícitas (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), salida dual `content` + `structuredContent` y 5 perfiles de herramientas (`MIKROTIK_TOOLSET_PROFILE`: `full`, `noc-l1`, `isp-bras`, `core-routing`, `secops-audit`).
-- **10 Prompts SOP de NOC** (`sop_*`) con saneamiento NFKC y eliminación de caracteres de control en argumentos.
-- **5 Resources `mikrotik://`**: manual operativo embebido `< 20 KB` (`mikrotik://skill/noc-operator`), inventario pasivo (`mikrotik://fleet/inventory`), topología L2/PoE (`mikrotik://fleet/topology/l2`) y 2 widgets HTML/SVG interactivos anti-XSS (`mikrotik://ui/topology-l2`, `mikrotik://ui/cis-scorecard`).
-- **Safe Mode 60s Multi-Paso (`1..10` Ops), 8 Blueprints Tipados y Auto-Remediación CIS**: sincronizado con `/rest/system/clock`, envuelve cada undo LIFO en `:do { ... } on-error={}` + `/system/scheduler remove`, preserva posición en tablas ordenadas con `place-before=*NEXT_ID`, ejecuta compensación activa REST LIFO ante HTTP `4xx`, soporta sonda `verify_ping_target`, valida pre-vuelo con `/rest/console/inspect`, adapta aprobación humana vía `MIKROTIK_APPROVAL_MODE` (`auto` | `elicitation-required` | `code-only`) y planifica remediación CIS con `mikrotik_plan_cis_remediation`.
+- **29 Tools MCP** (25 solo-lectura por defecto + 4 mutaciones opt-in fail-closed) con **`outputSchema`** JSON Schema estricto + **`outputValidator`** en tiempo de ejecución, `annotations` MCP explícitas (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), salida dual `content` + `structuredContent` y 5 perfiles de herramientas (`MIKROTIK_TOOLSET_PROFILE`: `full`, `noc-l1`, `isp-bras`, `core-routing`, `secops-audit`).
+- **9 Prompts SOP Solo-Lectura / 10 Lectura-Escritura** (`sop_*`) con saneamiento NFKC y eliminación de caracteres de control (`sop_safe_change_plan_and_safemode` expuesto únicamente con mutaciones autorizadas).
+- **5 Resources Solo-Lectura / 6 Lectura-Escritura `mikrotik://`**: manual operativo embebido `< 20 KB` (`mikrotik://skill/noc-operator`), inventario pasivo (`mikrotik://fleet/inventory`), topología L2/PoE (`mikrotik://fleet/topology/l2`), 2 widgets HTML/SVG WCAG 2.1 AA con CSP SHA-256 anti-XSS (`mikrotik://ui/topology-l2`, `mikrotik://ui/cis-scorecard`) y `mikrotik://mutation/blueprints` opt-in.
+- **Safe Mode 60s Multi-Paso (`1..10` Ops), 9 Blueprints Tipados y Auto-Remediación CIS**: sincronizado con `/rest/system/clock`, envuelve cada undo LIFO en `:do { ... } on-error={}` + `/system/scheduler remove`, restaura tablas ordenadas con multi-DELETE ascendente e `:if` anidado `place-before=*NEXT_ID`, ejecuta compensación activa REST LIFO ante HTTP `4xx`, soporta `AbortSignal`, detección `SAFE_MODE_ALREADY_REVERTED`, sonda `verify_ping_target`, pre-vuelo `/rest/console/inspect`, `MIKROTIK_APPROVAL_MODE` y `mikrotik_plan_cis_remediation` con scope dual (incluyendo `remote_syslog_siem`).
 - **Benchmark CIS de 36 Directivas, Ciclo de Vida TLS `/certificate` e Inspector Moderno v7**: estrictamente **fail-closed** (`FAIL_CLOSED` en HTTP `403`, exención CHR en `CIS-1.13`), alertas de expiración TLS sin claves privadas en `mikrotik_get_router_health` y `doctor`, y 6 dominios en `mikrotik_inspect_modern_v7` (`certificates`, `wireguard_vpn`, `ipsec_ikev2`, `containers`, `netwatch_v7`, `bgp_evpn_rpki`).
 - **Inteligencia CVE NIST NVD v2.0 y Exportación Local SARIF 2.1.0 / RoSGrid**: consultas paginadas `cpeName` + 5 CVEs RouterOS v7 verificados offline, más `mikrotik_export_compliance_sarif` y subcomando CLI `export-compliance` escribiendo reportes locales `0600` con digest SHA-256 y cero push externo.
 - **Diff de Configuración Firmado (`mikrotik_diff_config`)**: snapshot declarativo puro REST por defecto (preservando orden firewall y filtrando contadores volátiles), verificación `.sha256` / `expected_baseline_sha256` + firma detached **Ed25519** `<baseline>.sig` (`MIKROTIK_BASELINE_PUBKEY_PATH`), captura local `0600` (`save_golden_snapshot`) y `source="export_file"` bajo doble candado.
@@ -335,7 +335,7 @@ Si deseas que el agente IA pueda aplicar cambios (reglas de firewall, address-li
 
 **Protecciones activas incluso con `mcp-rw` habilitado:**
 
-- **Confirmación bifásica y `elicitation` adaptable:** Toda escritura exige `mikrotik_plan_network_change` (clásico, multi-paso `1..10` ops u 8 blueprints tipados) o `mikrotik_plan_cis_remediation` (`proposal_id` + `confirmation_code` de un solo uso válido 5 min + pre-vuelo `/rest/console/inspect` + vista previa de rollback LIFO) antes de `mikrotik_apply_planned_change`. Con `MIKROTIK_APPROVAL_MODE=auto` (defecto), los clientes `stdio` con `capabilities.elicitation` muestran formulario humano en UI; HTTP stateless (`POST /mcp`) degrada limpiamente a `confirmation_code` sin bloquearse.
+- **Confirmación bifásica y `elicitation` adaptable:** Toda escritura exige `mikrotik_plan_network_change` (clásico, multi-paso `1..10` ops o 9 blueprints tipados incluyendo `remote_syslog_siem`) o `mikrotik_plan_cis_remediation` (`proposal_id` + `confirmation_code` de un solo uso válido 5 min + pre-vuelo `/rest/console/inspect` + vista previa de rollback LIFO) antes de `mikrotik_apply_planned_change`. Con `MIKROTIK_APPROVAL_MODE=auto` (defecto), los clientes `stdio` con `capabilities.elicitation` muestran formulario humano en UI; HTTP stateless (`POST /mcp`) degrada limpiamente a `confirmation_code` sin bloquearse.
 - **Rollback automático multi-paso LIFO en 60s:** Antes de aplicar, el servidor programa un `/system/scheduler` según `/system/clock + 60s` envolviendo cada undo en `:do { ... } on-error={}` (preservando orden en tablas firewall vía `place-before=*NEXT_ID`) y verificando opcionalmente `/rest/ping` (`verify_ping_target`) antes de desarmar.
 - **14 rutas destructivas bloqueadas permanentemente:** Incluso con `mcp-rw` + Doble Candado activos, el MCP bloquea siempre `system/reset-configuration`, `system/license`, `disk/format-drive`, `user`, `certificate`, `system/reboot`, `system/shutdown`, `system/backup`, `system/package`, `file`, `console`, `import`, `system/script` y `system/scheduler`.
 
@@ -378,53 +378,53 @@ npx -y @sinfallas/mcp-mikrotik-rest install-skill --target auto
 
 ## Catálogo de Tools MCP (29 Tools — Todas con `outputSchema` y `annotations`)
 
-### Telemetría, Esquemas, RouterOS Moderno v7, Routing, Seguridad y Cumplimiento (24 Tools)
+### Telemetría, Esquemas, RouterOS Moderno v7, Routing, Seguridad y Cumplimiento (25 Tools)
 
-| Tool                                  | Propósito                                                                                                                                                           |
-| ------------------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mikrotik_list_routers`               | Lista metadatos visibles por RBAC, sondeo opcional de conectividad y estado `circuit_breaker` por router (cero secretos).                                           |
-| `mikrotik_get_router_health`          | CPU, RAM, uptime, modelo, versión RouterOS, firmware RouterBOARD, sensores y resumen de expiración TLS `/certificate` sin claves privadas.                          |
-| `mikrotik_check_sfp_optical_ddm`      | Óptica SFP/SFP+/QSFP DOM/DDM (Rx/Tx multilane, temperatura, bias, alarmas, cobre/DAC vs `NO_SIGNAL`).                                                               |
-| `mikrotik_inspect_interfaces_and_l1`  | Contadores Ethernet L1/L2 (flags, velocidad degradada, MTU/L2MTU, link-downs, RX FCS/CRC, errores/drops) y muestreo acotado de tráfico.                             |
-| `mikrotik_get_l2_topology`            | Grafo consolidado MNDP/LLDP/PoE (`/interface/ethernet/poe/monitor`) en uno o varios routers con detección de ciclos y aislamiento ante caídas.                      |
-| `mikrotik_query_readonly`             | Consulta REST genérica protegida (`GET` / `POST .../print` + singletons) con `.proplist`, `.query`, `offset`, `compact: true`, `proplist_hint` y 5 barreras.        |
-| `mikrotik_inspect_menu_schema`        | Descubrimiento dual de esquemas `/rest/console/inspect` (`syntax` \| `child`) cacheado por `(routeros_version, menu_path)` con fallback offline `7.13..7.25+`.      |
-| `mikrotik_inspect_modern_v7`          | Inspección de 6 dominios RouterOS v7 (`certificates`, `wireguard_vpn`, `ipsec_ikev2`, `containers` sin `/container/envs`, `netwatch_v7`, `bgp_evpn_rpki`).          |
-| `mikrotik_inspect_routing_bgp_ospf`   | Sesiones/conexiones BGP (redactando `tcp-md5-key`) y vecinos/instancias OSPF consultados en paralelo.                                                               |
-| `mikrotik_query_bgp_looking_glass`    | Búsqueda exacta de prefijos IPv4/IPv6 sobre `/routing/route` RIB/FIB preservando comunidades BGP (`bgp-communities`, `communities`, `ext/large`).                   |
-| `mikrotik_inspect_routing_deep`       | Sesiones BFD, conexiones BGP, filtros v7, rutas inactivas IPv4/IPv6, MPLS/LDP/VPLS, RADIUS saneado y caché DNS pasivo.                                              |
-| `mikrotik_run_live_diagnostic`        | `ping` acotado (1..5 paquetes) o `traceroute` (1..30 saltos) con resumen RTT/pérdida y validación estricta `ip_version` (`ipv4`/`ipv6`).                            |
-| `mikrotik_run_360_diagnostics`        | Diagnóstico compuesto: pings multi-MTU DF (64/512/1500B trama IPv4), logs correlacionados y Torch acotado sobre egress dinámico (degradación sin `sniff`).          |
-| `mikrotik_profile_router_performance` | Profiler CPU (`/tool/profile` protegido si CPU `>= 95%`), estado FastPath/FastTrack/L3HW switch offload y alertas monocore (`>= 90%`).                              |
-| `mikrotik_detect_traffic_anomalies`   | Utilización Conntrack IPv4/IPv6, top habladores origen/destino (`threshold_packets` / `threshold_pps`) e indicadores SYN/UDP flood.                                 |
-| `mikrotik_inspect_isp_services`       | Subsistemas ISP/Enterprise (`ppp_bras`, `ipam_pools`, `qos_queues`, `switching_rogue_dhcp`, `sdwan_tunnels`, `wifi_rf`).                                            |
-| `mikrotik_get_router_logs`            | Entradas de log filtradas por severidad, tópico y texto con saneamiento de secretos.                                                                                |
-| `mikrotik_run_cis_audit`              | Benchmark CIS RouterOS v7 canónico de 36 directivas (`base`, `isp`, `corp` o `all`), estrictamente fail-closed.                                                     |
-| `mikrotik_check_fleet_cves`           | Correlación de versiones de flota contra NIST NVD v2.0 + 5 CVEs RouterOS v7 verificados offline (CVSS `v4.0 -> v3.1 -> v3.0 -> v2.0`).                              |
-| `mikrotik_export_compliance_sarif`    | Exportación local `0600` de cumplimiento de flota (CIS + CVE NVD + TLS `/certificate`) en **SARIF 2.1.0** o **RoSGrid Federation Bundle v1** (cero push externo).   |
-| `mikrotik_router_triage_snapshot`     | Instantánea rápida NOC de una sola llamada (salud, logs críticos, drops L1, estado routing y alertas sintetizadas).                                                 |
-| `mikrotik_diff_config`                | Snapshot declarativo REST y diff firmado (`SHA-256` + **Ed25519** `<baseline>.sig`, captura local `0600` `save_golden_snapshot`, `export_file` bajo doble candado). |
-| `mikrotik_search_docs`                | Búsqueda sobre documentación oficial MikroTik RouterOS v7 (`manual.mikrotik.com`, lista blanca SSRF).                                                               |
-| `mikrotik_get_doc_topic`              | Recuperación y limpieza HTML de páginas oficiales de documentación MikroTik (`manual.mikrotik.com`).                                                                |
+| Tool                                  | Propósito                                                                                                                                                                         |
+| ------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mikrotik_list_routers`               | Lista metadatos visibles por RBAC, sondeo opcional de conectividad y estado `circuit_breaker` por router (cero secretos).                                                         |
+| `mikrotik_get_router_health`          | CPU, RAM, uptime, modelo, versión RouterOS, firmware RouterBOARD, sensores y resumen de expiración TLS `/certificate` sin claves privadas.                                        |
+| `mikrotik_check_sfp_optical_ddm`      | Óptica SFP/SFP+/QSFP DOM/DDM (Rx/Tx multilane, temperatura, bias, alarmas, cobre/DAC vs `NO_SIGNAL`).                                                                             |
+| `mikrotik_inspect_interfaces_and_l1`  | Contadores Ethernet L1/L2 (flags, velocidad degradada, MTU/L2MTU, link-downs, RX FCS/CRC, errores/drops) y muestreo acotado de tráfico.                                           |
+| `mikrotik_get_l2_topology`            | Grafo consolidado MNDP/LLDP/PoE (`/interface/ethernet/poe/monitor`) en uno o varios routers con detección de ciclos y aislamiento ante caídas.                                    |
+| `mikrotik_plan_poe_aware_upgrade`     | Plan solo-lectura de actualización por oleadas DAG inverso (hojas PoE primero, switches PoE/core al final; promueve `unknown_poe_load_parents` a la oleada final).                |
+| `mikrotik_query_readonly`             | Consulta REST genérica protegida (`GET` / `POST .../print` + singletons) con `.proplist`, `.query`, `offset`, `compact: true`, `proplist_hint` y 5 barreras (11 tablas anti-OOM). |
+| `mikrotik_inspect_menu_schema`        | Descubrimiento dual de esquemas `/rest/console/inspect` (`syntax` \| `child`) cacheado por `(routeros_version, menu_path)` con fallback offline `7.13..7.25+`.                    |
+| `mikrotik_inspect_modern_v7`          | Inspección de 6 dominios RouterOS v7 (`certificates`, `wireguard_vpn`, `ipsec_ikev2`, `containers` sin `/container/envs`, `netwatch_v7`, `bgp_evpn_rpki`).                        |
+| `mikrotik_inspect_routing_bgp_ospf`   | Sesiones/conexiones BGP (redactando `tcp-md5-key`) y vecinos/instancias OSPF consultados en paralelo.                                                                             |
+| `mikrotik_query_bgp_looking_glass`    | Búsqueda exacta de prefijos IPv4/IPv6 sobre `/routing/route` RIB/FIB preservando comunidades BGP (`bgp-communities`, `communities`, `ext/large`).                                 |
+| `mikrotik_inspect_routing_deep`       | Sesiones BFD, conexiones BGP, filtros v7, rutas inactivas IPv4/IPv6, MPLS/LDP/VPLS, RADIUS saneado y caché DNS pasivo.                                                            |
+| `mikrotik_run_live_diagnostic`        | `ping` acotado (1..5 paquetes) o `traceroute` (1..30 saltos) con resumen RTT/pérdida y validación estricta `ip_version` (`ipv4`/`ipv6`).                                          |
+| `mikrotik_run_360_diagnostics`        | Diagnóstico compuesto: pings multi-MTU DF (64/512/1500B trama IPv4), logs correlacionados y Torch acotado sobre egress dinámico (degradación sin `sniff`).                        |
+| `mikrotik_profile_router_performance` | Profiler CPU (`/tool/profile` protegido si CPU `>= 95%`), estado FastPath/FastTrack/L3HW switch offload y alertas monocore (`>= 90%`).                                            |
+| `mikrotik_detect_traffic_anomalies`   | Utilización Conntrack IPv4/IPv6, top habladores origen/destino (`threshold_packets` / `threshold_pps`) e indicadores SYN/UDP flood.                                               |
+| `mikrotik_inspect_isp_services`       | Subsistemas ISP/Enterprise (`ppp_bras`, `ipam_pools`, `qos_queues`, `switching_rogue_dhcp`, `sdwan_tunnels`, `wifi_rf`).                                                          |
+| `mikrotik_get_router_logs`            | Entradas de log filtradas por severidad, tópico y texto con saneamiento de secretos.                                                                                              |
+| `mikrotik_run_cis_audit`              | Benchmark CIS RouterOS v7 canónico de 36 directivas (`base`, `isp`, `corp` o `all`), estrictamente fail-closed.                                                                   |
+| `mikrotik_check_fleet_cves`           | Correlación de versiones de flota contra NIST NVD v2.0 + 5 CVEs RouterOS v7 verificados offline (CVSS `v4.0 -> v3.1 -> v3.0 -> v2.0`).                                            |
+| `mikrotik_export_compliance_sarif`    | Exportación local `0600` de cumplimiento de flota (CIS + CVE NVD + TLS `/certificate`) en **SARIF 2.1.0** o **RoSGrid Federation Bundle v1** (cero push externo).                 |
+| `mikrotik_router_triage_snapshot`     | Instantánea rápida NOC de una sola llamada (salud, logs críticos, drops L1, estado routing y alertas sintetizadas).                                                               |
+| `mikrotik_diff_config`                | Snapshot declarativo REST y diff firmado (`SHA-256` + **Ed25519** `<baseline>.sig`, captura local `0600` `save_golden_snapshot`, `export_file` bajo doble candado).               |
+| `mikrotik_search_docs`                | Búsqueda sobre documentación oficial MikroTik RouterOS v7 (`manual.mikrotik.com`, lista blanca SSRF).                                                                             |
+| `mikrotik_get_doc_topic`              | Recuperación y limpieza HTML de páginas oficiales de documentación MikroTik (`manual.mikrotik.com`).                                                                              |
 
-### Tools de Mutación y Planificación Opt-In Fail-Closed (5 Tools)
+### Tools de Mutación Opt-In Fail-Closed (4 Tools)
 
 Exigen **ambos** candados: `MIKROTIK_ENABLE_MUTATIONS=true` (sin `--read-only`) **y** `allow_writes: true` por router en el inventario.
 
-| Tool                               | Propósito                                                                                                                                                                     |
-| ---------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `mikrotik_plan_network_change`     | Crea una propuesta (`TTL 5 min`) en modo clásico, multi-paso (`1..10` ops LIFO `:do {} on-error={}` + `place-before`) u 8 blueprints tipados con pre-vuelo `console/inspect`. |
-| `mikrotik_apply_planned_change`    | Ejecuta Safe Mode 60s simple/multi-paso (`dry_run: true`, compensación activa REST `4xx`, sonda `verify_ping_target` y `elicitation` adaptable `MIKROTIK_APPROVAL_MODE`).     |
-| `mikrotik_plan_cis_remediation`    | Compila controles CIS fallidos en propuestas Safe Mode multi-paso adaptadas a versión (`7.13–7.23` vs `>= 7.24`), separando menús protegidos en `manual_only_directives`.     |
-| `mikrotik_reconnect_pppoe_session` | Vista previa y reconexión dirigida de un suscriptor PPPoE activo (`pppoe_username`, `reason`, `confirm: true` explícito para desconectar).                                    |
-| `mikrotik_plan_poe_aware_upgrade`  | Plan de actualización por oleadas DAG inverso (hojas PoE primero, switches PoE/core al final); pasivo por defecto (`check_for_updates: false`).                               |
+| Tool                               | Propósito                                                                                                                                                                                                             |
+| ---------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `mikrotik_plan_network_change`     | Crea una propuesta (`TTL 5 min`) en modo clásico, multi-paso (`1..10` ops LIFO `:do {} on-error={}` + `place-before`) o 9 blueprints tipados (`remote_syslog_siem`, etc.) con pre-vuelo `console/inspect`.            |
+| `mikrotik_apply_planned_change`    | Ejecuta Safe Mode 60s simple/multi-paso (`dry_run: true`, compensación activa REST `4xx`, `SAFE_MODE_ALREADY_REVERTED`, sonda `verify_ping_target` y `elicitation` adaptable `MIKROTIK_APPROVAL_MODE`).               |
+| `mikrotik_plan_cis_remediation`    | Compila controles CIS fallidos en propuestas Safe Mode multi-paso adaptadas a versión (`7.13–7.23` vs `>= 7.24`, exige `mikrotik:audit` + `mikrotik:mutate`), separando menús protegidos en `manual_only_directives`. |
+| `mikrotik_reconnect_pppoe_session` | Vista previa y reconexión dirigida de un suscriptor PPPoE activo (`pppoe_username`, `reason`, `confirm: true` explícito para desconectar).                                                                            |
 
 ---
 
-## Prompts SOP (10) y Resources (5)
+## Prompts SOP (9 RO / 10 RW) y Resources (5 RO / 6 RW)
 
-- **Prompts:** `sop_router_health_and_triage`, `sop_wan_routing_bgp_ospf_instability`, `sop_security_cis_audit_and_drift`, `sop_safe_change_plan_and_safemode`, `sop_topology_l2_and_poe_upgrade_plan`, `sop_cve_and_log_incident_response`, `sop_mikrotik_docs_grounding`, `sop_cpu_saturation_triage`, `sop_cgnat_conntrack_exhaustion`, `sop_radius_pppoe_and_mpls_diagnostics`.
-- **Resources:** `mikrotik://skill/noc-operator`, `mikrotik://fleet/inventory`, `mikrotik://fleet/topology/l2`, `mikrotik://ui/topology-l2` (widget interactivo HTML/SVG anti-XSS), `mikrotik://ui/cis-scorecard` (widget interactivo scorecard CIS anti-XSS).
+- **Prompts:** `sop_router_health_and_triage`, `sop_wan_routing_bgp_ospf_instability`, `sop_security_cis_audit_and_drift`, `sop_topology_l2_and_poe_upgrade_plan`, `sop_cve_and_log_incident_response`, `sop_mikrotik_docs_grounding`, `sop_cpu_saturation_triage`, `sop_cgnat_conntrack_exhaustion`, `sop_radius_pppoe_and_mpls_diagnostics`, más opt-in `sop_safe_change_plan_and_safemode` (solo RW).
+- **Resources:** `mikrotik://skill/noc-operator`, `mikrotik://fleet/inventory`, `mikrotik://fleet/topology/l2`, `mikrotik://ui/topology-l2` (widget WCAG 2.1 AA con CSP SHA-256), `mikrotik://ui/cis-scorecard` (widget WCAG 2.1 AA con CSP SHA-256), más opt-in `mikrotik://mutation/blueprints` (solo RW).
 
 ---
 
@@ -445,32 +445,37 @@ export MCP_HTTP_ALLOWED_CIDRS="127.0.0.1/32,10.255.0.0/24"
 export MCP_HTTP_HOST="127.0.0.1"                         # Loopback por defecto
 export MCP_HTTP_TRUST_PROXY="false"                      # Activar solo detrás de proxy inverso confiable
 export MCP_HTTP_TRUSTED_PROXY_HOPS="1"                   # Hops derechos confiables en XFF (1..10)
+export MCP_HTTP_PUBLIC_URL="https://mcp.example.net"     # Origen externo opcional para metadatos RFC 9728
+export MCP_HTTP_REQUEST_TIMEOUT_MS="60000"               # Timeout por solicitud 504 (100..300000 ms)
 export MCP_HTTP_AUDIT_LOG_PATH="/var/log/mcp-mikrotik/audit.ndjson"
+export MCP_HTTP_AUDIT_MAX_BYTES="10485760"               # Umbral de rotación del log (>= 1024 bytes)
+export LOG_LEVEL="info"                                  # error | warn | info | debug
 export MIKROTIK_TOOLSET_PROFILE="full"                   # full | noc-l1 | isp-bras | core-routing | secops-audit
 export MIKROTIK_APPROVAL_MODE="auto"                     # auto | elicitation-required | code-only
 export MIKROTIK_BASELINE_PUBKEY_PATH="$HOME/.config/mcp-mikrotik-rest/baseline-ed25519.pub.pem"
 export MCP_OTLP_ENDPOINT="http://127.0.0.1:4318/v1/traces"
+export MCP_OTLP_HEADERS="x-tenant=noc"                   # Cabeceras OTLP k=v separadas por coma
 
 npx -y @sinfallas/mcp-mikrotik-rest serve --transport http --port 3000
 ```
 
-También disponible como imagen **OCI no-root `UID 10001`** (`ghcr.io/tecno-consultores/mcp-mikrotik-rest:1.3.0`) publicada en `server.json` (`streamable-http`). El modo HTTP evalúa listas CIDR IPv4/IPv6 **antes** de exponer rutas o métodos, resuelve el hop derecho confiable de `X-Forwarded-For` según `MCP_HTTP_TRUSTED_PROXY_HOPS`, soporta RBAC `0600` (`viewer` | `operator` | `secops` | `admin`, `allowed_tags`/`allowed_roles`), verificación local JWT `ES256`/`RS256` (rechazando `alg: "none"` y `HS*`, exponiendo RFC 9728 en `GET /.well-known/oauth-protected-resource`) y Bearer heredado, rechaza `Content-Type` no JSON con `415`, emite cabeceras RFC/OWASP, aplica rate limiting atómico por lote (`60` lecturas/min, `15` mutaciones/min), limita cuerpos a `1 MiB` (`413` + `Connection: close`) y escribe auditoría NDJSON `0600` con atribución `principal_id` y rotación `.1`.
+También puede construirse localmente como contenedor **no-root `UID 10001`** (`docker build -t mcp-mikrotik-rest:local .`, sin imagen pública en GHCR/Docker Hub; la distribución oficial es exclusivamente el paquete `npm` en `npmjs.org` y `server.json`). El modo HTTP evalúa listas CIDR IPv4/IPv6 (incluyendo sufijos `%zone`) **antes** de exponer rutas o métodos, resuelve el hop derecho confiable de `X-Forwarded-For` según `MCP_HTTP_TRUSTED_PROXY_HOPS`, soporta RBAC `0600` (`viewer` | `operator` | `secops` | `admin`, `allowed_tags`/`allowed_roles`), verificación local JWT `ES256`/`RS256` (rechazando `alg: "none"` y `HS*`, exponiendo URLs absolutas RFC 9728 con IPv6 entre corchetes en `GET /.well-known/oauth-protected-resource`) y Bearer heredado, rechaza `Content-Type` no JSON con `415`, emite cabeceras RFC/OWASP, aplica rate limiting compuesto pre/post-auth por lote (`60` lecturas/min, `15` mutaciones/min), limita cuerpos (incluyendo chunked) a `1 MiB` (`413` + `Connection: close`), aplica protección Slowloris + timeout `504` y escribe auditoría NDJSON `0600` con atribución `principal_id` y rotación `.1`.
 
 ---
 
 ## Referencia CLI (9 Subcomandos)
 
-| Comando                                                                                     | Descripción                                                                                                     |
-| ------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------- |
-| `mcp-mikrotik-rest serve [--transport stdio\|http] [--port 3000] [--read-only] [--stdio]`   | Arranca el servidor MCP sobre `stdio` o Streamable HTTP stateless.                                              |
-| `mcp-mikrotik-rest doctor [--offline] [--json]`                                             | Valida inventario, `0600`, HTTPS/TOFU, RouterOS `>= 7.13`, expiración TLS `/certificate`, cachés y drift IDE.   |
-| `mcp-mikrotik-rest init-inventory [--output <file>] [--force]`                              | Crea una plantilla `0600` YAML o JSON de inventario de flota.                                                   |
-| `mcp-mikrotik-rest install-skill [--target auto\|...] [--dry-run] [--json]`                 | Instala idempotentemente `SKILL.md` embebido (`< 20 KB`) con sello de versión.                                  |
-| `mcp-mikrotik-rest mcp-config [--client <name\|auto\|all>] [--print\|--install]`            | Imprime o instala quirúrgicamente la configuración MCP en 22 clientes (alias `print-config`).                   |
-| `mcp-mikrotik-rest upgrade [--cache-only] [--target auto] [--offline] [--dry-run] [--json]` | Purga cachés `~/.npm/_npx` antiguos y resincroniza skills instaladas.                                           |
-| `mcp-mikrotik-rest uninstall [--scope global\|workspace\|all] [--client <name\|all>]`       | Elimina entradas MCP y skills instaladas (jamás borra inventarios de routers).                                  |
-| `mcp-mikrotik-rest completion <bash\|zsh\|fish>`                                            | Genera scripts dinámicos de autocompletado para shell.                                                          |
-| `mcp-mikrotik-rest export-compliance --format sarif\|rosgrid-bundle --output <archivo>`     | Exporta reporte local `0600` **SARIF 2.1.0** o **RoSGrid Federation Bundle v1** con digest SHA-256 (cero push). |
+| Comando                                                                                                | Descripción                                                                                                     |
+| ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
+| `mcp-mikrotik-rest serve [--transport stdio\|http] [--port 3000] [--read-only] [--stdio]`              | Arranca el servidor MCP sobre `stdio` o Streamable HTTP stateless.                                              |
+| `mcp-mikrotik-rest doctor [--offline] [--strict] [--json]`                                             | Valida inventario, `0600`, HTTPS/TOFU, RouterOS `>= 7.13`, expiración TLS `/certificate`, cachés y drift IDE.   |
+| `mcp-mikrotik-rest init-inventory [--output <file>] [--force]`                                         | Crea una plantilla `0600` YAML o JSON de inventario de flota.                                                   |
+| `mcp-mikrotik-rest install-skill [--target auto\|...] [--dry-run] [--json]`                            | Instala idempotentemente `SKILL.md` embebido (`< 20 KB`) con sello de versión y guardia Levenshtein.            |
+| `mcp-mikrotik-rest mcp-config [--client <name\|auto\|all>] [--print\|--install]`                       | Imprime o instala quirúrgicamente configuración preservando JSONC en 21 clientes (alias `print-config`).        |
+| `mcp-mikrotik-rest upgrade [--cache-only] [--target auto] [--offline] [--dry-run] [--json]`            | Actualiza desde npmjs, purga cachés `~/.npm/_npx` antiguos y resincroniza skills instaladas.                    |
+| `mcp-mikrotik-rest uninstall [--scope global\|workspace\|all] [--client <name\|all>]`                  | Elimina entradas MCP (preservando JSONC) y skills instaladas (jamás borra inventarios de routers).              |
+| `mcp-mikrotik-rest completion <bash\|zsh\|fish>`                                                       | Genera scripts dinámicos de autocompletado acotados por subcomando.                                             |
+| `mcp-mikrotik-rest export-compliance --format sarif\|rosgrid-bundle --output <archivo> [--online-cve]` | Exporta reporte local `0600` **SARIF 2.1.0** o **RoSGrid Federation Bundle v1** con digest SHA-256 (cero push). |
 
 ---
 
@@ -479,8 +484,8 @@ También disponible como imagen **OCI no-root `UID 10001`** (`ghcr.io/tecno-cons
 | Guía                                                           | English                                                                                                                                                                                   | Español                                                                                                                                                                                               |
 | -------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | Resumen e Inicio Rápido                                        | [README.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/README.md)                                                                                                   | [README.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/README.es.md)                                                                                                         |
-| Referencia Completa de 29 Tools, 8 Blueprints, 5 Perfiles y UI | [docs/TOOLS_REFERENCE.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/TOOLS_REFERENCE.md)                                                                       | [docs/TOOLS_REFERENCE.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/TOOLS_REFERENCE.es.md)                                                                             |
-| Configuración RouterOS v7, TLS/TOFU y 22 IDEs                  | [docs/ROUTEROS_SETUP.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/ROUTEROS_SETUP.md)                                                                         | [docs/ROUTEROS_SETUP.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/ROUTEROS_SETUP.es.md)                                                                               |
+| Referencia Completa de 29 Tools, 9 Blueprints, 5 Perfiles y UI | [docs/TOOLS_REFERENCE.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/TOOLS_REFERENCE.md)                                                                       | [docs/TOOLS_REFERENCE.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/TOOLS_REFERENCE.es.md)                                                                             |
+| Configuración RouterOS v7, TLS/TOFU y 21 IDEs                  | [docs/ROUTEROS_SETUP.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/ROUTEROS_SETUP.md)                                                                         | [docs/ROUTEROS_SETUP.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/ROUTEROS_SETUP.es.md)                                                                               |
 | Seguridad Zero-Trust, RBAC/JWT, 36 CIS y Safe Mode Multi-Paso  | [docs/SAFE_MODE_AND_SECURITY.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/SAFE_MODE_AND_SECURITY.md)                                                         | [docs/SAFE_MODE_AND_SECURITY.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/SAFE_MODE_AND_SECURITY.es.md)                                                               |
 | Pruebas en Vivo con CHRs (Escenarios 1–35) y Publicación       | [docs/LIVE_CHR_TESTING.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/LIVE_CHR_TESTING.md)                                                                     | [docs/LIVE_CHR_TESTING.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/LIVE_CHR_TESTING.es.md)                                                                           |
 | Política de Seguridad                                          | [SECURITY.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/SECURITY.md)                                                                                               | [SECURITY.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/SECURITY.es.md)                                                                                                     |
@@ -491,13 +496,14 @@ También disponible como imagen **OCI no-root `UID 10001`** (`ghcr.io/tecno-cons
 
 ## Desarrollo y Certificación QA-11X Enterprise
 
-Las 13 capas QA-11X Enterprise — tipado, ESLint (`CC <= 5`), Prettier, Vitest (`>= 95%`), Stryker ampliado (**22** módulos críticos, `MSI >= 80%`), ShellCheck + BATS, Karate 2.1.4 BDD, Carga/Estrés, DAST Activo OWASP, Chaos, Dockerfile producción `UID 10001` `--read-only`, Trivy IaC/secretos, FINOS CALM (7 controles), DAG AST Graphify, CI GitHub Actions fijado por SHA-40 y Escenarios CHR en vivo `1–35` — se ejecutan dentro de contenedores Docker efímeros no-root (Regla Cero). Consulta [TESTING.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/TESTING.es.md) y [SECURITY.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/SECURITY.es.md).
+Las 13 capas QA-11X Enterprise — tipado, ESLint (`CC <= 5`), Prettier, Vitest (`perFile >= 95%/90%`), Stryker en todo el repositorio (**71** archivos `src/`, `80.37%` MSI >= `80%`), ShellCheck + BATS (`bash`/`zsh`/`fish`), Playwright Chromium + `axe-core` E2E (`24/24`), Karate 2.1.4 BDD (`13/13`), Carga/Estrés, DAST Activo OWASP (`12/12`) + ZAP, Chaos (`5/5`), Dockerfile local `UID 10001` `--read-only`, Trivy IaC/secretos, SBOM CycloneDX `1.5` offline, FINOS CALM `1.4.0` (7 controles), DAG AST Graphify, CI GitHub Actions fijado por SHA-40 y 35/35 Escenarios CHR automatizados (`--self-test-mock`) — se ejecutan dentro de contenedores Docker efímeros no-root (Regla Cero). Consulta [TESTING.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/TESTING.es.md) y [SECURITY.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/SECURITY.es.md).
 
 ```bash
-make qa-all        # Offline: lint, format, unit (>=95%), BATS, Karate BDD, perf, DAST, chaos, pack, gobernanza
-make qa-docker     # Build Dockerfile producción + smoke test UID 10001 --read-only
-make qa-mutation   # Stryker offline en 22 módulos críticos (MSI >= 80%)
+make qa-all        # Offline: lint, format, unit (perFile >=95%/90%), BATS, Karate BDD, Playwright E2E, perf, DAST, chaos, pack, gobernanza
+make qa-docker     # Build Dockerfile local + smoke test UID 10001 --read-only + HTTP vivo + HEALTHCHECK
+make qa-mutation   # Stryker offline en los 71 archivos src/ (MSI >= 80%)
 make qa-security   # pnpm audit --prod + Trivy IaC/secretos/CVE
+make qa-sbom       # SBOM CycloneDX 1.5 JSON determinista offline (reports/sbom.cdx.json)
 make certify       # Pipeline completo de certificación Enterprise QA-11X
 make smoke-npm     # Smoke test limpio con npx directo contra registry.npmjs.org
 ```

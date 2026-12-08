@@ -52,7 +52,10 @@ describe('Task 13: Mutation hardening for configDiff LCS, normalization & warnin
       MIKROTIK_ALLOW_WRITES: 'true',
     };
     const inv = loadFleetInventory(parseRuntimeEnv(env), env);
-    const client = new MikrotikRestClient(inv.getRouter('lcs-edge'), inv.getCredentials('lcs-edge'));
+    const client = new MikrotikRestClient(
+      inv.getRouter('lcs-edge'),
+      inv.getCredentials('lcs-edge')
+    );
     closables.push(client);
 
     // 1. Capture without baseline -> has_drift MUST be false, warnings MUST be empty, sorted rows, dynamic boolean excluded, non-string serialized
@@ -94,7 +97,10 @@ describe('Task 13: Mutation hardening for configDiff LCS, normalization & warnin
     // Minimal LCS edit: shared unchanged lines MUST NOT be emitted as +/-
     const changedDiffLines = diffText
       .split('\n')
-      .filter((l) => (l.startsWith('+') && !l.startsWith('+++')) || (l.startsWith('-') && !l.startsWith('---')));
+      .filter(
+        (l) =>
+          (l.startsWith('+') && !l.startsWith('+++')) || (l.startsWith('-') && !l.startsWith('---'))
+      );
     expect(changedDiffLines).toEqual([
       '-removed-line-alpha',
       '-removed-line-beta',

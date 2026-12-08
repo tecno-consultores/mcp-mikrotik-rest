@@ -193,9 +193,7 @@ function edgeMatchesPoePort(edge: L2TopologyEdge, portName: string): boolean {
   if (edge.local_interface === portName) {
     return true;
   }
-  return edge.local_interface
-    .split(',')
-    .some((segment) => segment.trim() === portName);
+  return edge.local_interface.split(',').some((segment) => segment.trim() === portName);
 }
 
 function isActivePoeReading(reading: PoePortReading): boolean {
@@ -435,7 +433,10 @@ function buildUniqueProbeLookups(probes: readonly RouterUpgradeProbe[]): {
 
 function matchDependentRefToRouterId(
   ref: PoeDependentRef,
-  lookups: { readonly byName: ReadonlyMap<string, string>; readonly byAddress: ReadonlyMap<string, string> }
+  lookups: {
+    readonly byName: ReadonlyMap<string, string>;
+    readonly byAddress: ReadonlyMap<string, string>;
+  }
 ): string | undefined {
   const byId = ref.identity.length > 0 ? lookups.byName.get(ref.identity.toLowerCase()) : undefined;
   if (byId !== undefined) {
@@ -446,7 +447,10 @@ function matchDependentRefToRouterId(
 
 function resolveInPlanDeps(
   probe: RouterUpgradeProbe,
-  lookups: { readonly byName: ReadonlyMap<string, string>; readonly byAddress: ReadonlyMap<string, string> }
+  lookups: {
+    readonly byName: ReadonlyMap<string, string>;
+    readonly byAddress: ReadonlyMap<string, string>;
+  }
 ): string[] {
   const deps = new Set<string>();
   for (const ref of probe.poe_dependent_refs) {

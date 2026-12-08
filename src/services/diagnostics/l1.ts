@@ -156,7 +156,10 @@ function parseTrafficRow(row: Record<string, unknown>): InterfaceL1Summary['traf
   };
 }
 
-function resolveRowName(row: Record<string, unknown>, fallback: string | undefined): string | undefined {
+function resolveRowName(
+  row: Record<string, unknown>,
+  fallback: string | undefined
+): string | undefined {
   return typeof row.name === 'string' && row.name.length > 0 ? row.name : fallback;
 }
 

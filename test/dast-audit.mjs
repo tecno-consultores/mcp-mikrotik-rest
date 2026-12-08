@@ -322,7 +322,10 @@ async function main() {
       });
       if (rlResp.status === 429) break;
     }
-    assert(rlResp && rlResp.status === 429, `Expected 429 on RPM exhaustion, got ${rlResp?.status}`);
+    assert(
+      rlResp && rlResp.status === 429,
+      `Expected 429 on RPM exhaustion, got ${rlResp?.status}`
+    );
     assert(Number(rlResp.headers.get('retry-after')) >= 1, 'Missing Retry-After on 429');
 
     // 10. Forged invalid Host header -> 400

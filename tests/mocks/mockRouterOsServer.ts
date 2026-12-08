@@ -266,9 +266,7 @@ function extractBalancedBlock(
   return null;
 }
 
-function parseIfCondition(
-  trimmed: string
-): {
+function parseIfCondition(trimmed: string): {
   readonly menu: string;
   readonly findExpr: string;
   readonly operator: '=' | '>';
@@ -370,7 +368,10 @@ function tokenizeCliArgs(input: string): string[] {
 }
 
 function matchFindExpression(row: MockRow, findExpr: string): boolean {
-  const inner = findExpr.replace(/^\[find\s+/i, '').replace(/\]$/, '').trim();
+  const inner = findExpr
+    .replace(/^\[find\s+/i, '')
+    .replace(/\]$/, '')
+    .trim();
   const tildeMatch = /^([a-zA-Z0-9._-]+)~(.+)$/.exec(inner);
   if (tildeMatch) {
     const key = tildeMatch[1]!;

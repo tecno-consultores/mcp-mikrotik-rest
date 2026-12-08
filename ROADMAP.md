@@ -2,6 +2,15 @@
 
 Strategic roadmap for `@sinfallas/mcp-mikrotik-rest` aligned with QA-11X Enterprise governance.
 
+| Phase / Milestone | Target Version | Status    | Summary                                                                                         |
+| ----------------- | -------------- | --------- | ----------------------------------------------------------------------------------------------- |
+| Foundation        | `v1.0.0`       | Completed | Zero-trust REST HTTPS client, 25 tools, 36 CIS directives, Safe Mode 60s, dual transport        |
+| Live Hardening    | `v1.1.0–1.1.1` | Completed | 7-stage corporate workflow, 6-router fleet guide, clean-room npmjs Docker smoke                 |
+| 13-Layer QA-11X   | `v1.2.0`       | Completed | P0 TLS/HTTP/SSRF hardening, RouterOS v7 semantics, 13-layer QA pyramid, 30 live CHR scenarios   |
+| MCP 2026 & RBAC   | `v1.3.0`       | Completed | Multi-step Safe Mode, 8 blueprints, CIS remediation, RBAC/JWT/RFC 9728, SARIF/RoSGrid, OTLP     |
+| Enterprise 11X    | `v1.4.0`       | Completed | 9th blueprint `remote_syslog_siem`, Playwright+axe E2E, `perFile` 95%/90%, full-repo MSI 80.37% |
+| Future            | `v2.0.0`       | Planned   | Native RouterOS REST mTLS client certs & scheduled multi-router maintenance orchestration       |
+
 ---
 
 ## v1.0.0 — Completed Foundation
@@ -47,6 +56,17 @@ Strategic roadmap for `@sinfallas/mcp-mikrotik-rest` aligned with QA-11X Enterpr
 - [x] Cryptographically signed golden baselines (`SHA-256` + detached **Ed25519** `<baseline>.sig`) and local `0600` snapshot capture in `mikrotik_diff_config`.
 - [x] Batch fleet compliance export (`mikrotik_export_compliance_sarif` + CLI `export-compliance` writing local `0600` **SARIF 2.1.0** or **RoSGrid Federation Bundle v1**, zero external push) and opt-in zero-secret OTLP span export (`MCP_OTLP_ENDPOINT`).
 - [x] Multi-package `server.json` (`npm` `stdio` + GHCR `oci` `streamable-http`), SHA-40 pinned GitHub Actions CI (`qa-11x-pr.yml` + `publish.yml`), expanded 22-module Stryker mutation suite, 7-control FINOS CALM `1.3.0`, and live CHR Scenarios 31–35.
+
+---
+
+## v1.4.0 — Completed Enterprise Hardening, Full-Repo Mutation, Playwright E2E & `npmjs`-Only Parity
+
+- [x] P0 Zero-Trust security hardening: disk-write path gates (`output_file`, `save_golden_snapshot`), IPv6 `%zone` CIDR handling, 9 forbidden CLI secret flags, pre/post-auth composite rate limiting, chunked `413`, `504` request timeout (`MCP_HTTP_REQUEST_TIMEOUT_MS`), Slowloris `connectionsCheckingInterval`, RFC 9728 absolute URLs with bracketed IPv6 (`MCP_HTTP_PUBLIC_URL`), and unified `outputValidator.ts` enforcement.
+- [x] Safe Mode multi-DELETE ascending restoration, idempotent nested `:if` + candidate anchors, `SAFE_MODE_ALREADY_REVERTED`, `AbortSignal`, 9th typed blueprint `remote_syslog_siem`, expanded CIS auto-remediation (`CIS-1.05`/`1.15`/`1.16`/`3.10`), and 6th resource `mikrotik://mutation/blueprints`.
+- [x] Reclassified `mikrotik_plan_poe_aware_upgrade` to read-only (`25` RO + `4` Mut = `29` tools, `5` RO / `6` RW resources, `9` RO / `10` RW prompts) with `unknown_poe_load_parents` wave promotion and 11 anti-OOM high-cardinality tables.
+- [x] WCAG 2.1 AA interactive UI widgets (`mikrotik://ui/topology-l2`, `mikrotik://ui/cis-scorecard`) with SHA-256 CSP, keyboard-focusable tables, filters, pagination, and 24 headless Chromium + `axe-core` E2E assertions (`Dockerfile.qa` `qa-e2e`).
+- [x] JSONC-preserving CLI (`mcp-config`, `uninstall` across 21 IDE clients), `doctor --strict`, live npmjs `upgrade`, `install-skill` Levenshtein typo guard, and subcommand-scoped `bash`/`zsh`/`fish` completions.
+- [x] `npmjs`-only release policy (1 `npm` entry in `server.json`, local-only `Dockerfile` with live HTTP/stdio `HEALTHCHECK`), deterministic offline CycloneDX `1.5` SBOM (`make qa-sbom`), `perFile` coverage `>= 95%/90%`, full-repo 71-file Stryker mutation score `80.37%`, 35/35 automated CHR scenarios (`--self-test-mock`), and 1:1 EN/ES QA-11X Spec 19 governance parity.
 
 ---
 

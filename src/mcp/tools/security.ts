@@ -137,7 +137,10 @@ function assertDiskWriteAuthorized(ctx: ToolRuntimeContext, actionLabel: string)
 
 function assertDiffMutationGates(
   ctx: ToolRuntimeContext,
-  args: { readonly source?: string | undefined; readonly save_golden_snapshot?: boolean | undefined }
+  args: {
+    readonly source?: string | undefined;
+    readonly save_golden_snapshot?: boolean | undefined;
+  }
 ): void {
   if (args.save_golden_snapshot === true) {
     assertDiskWriteAuthorized(ctx, 'mikrotik_diff_config(save_golden_snapshot=true)');

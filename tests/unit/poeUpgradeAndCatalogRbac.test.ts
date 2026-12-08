@@ -9,10 +9,7 @@ import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { parseRuntimeEnv } from '../../src/config/env.js';
 import { loadFleetInventory } from '../../src/config/inventory.js';
-import {
-  TOOL_OUTPUT_SCHEMAS,
-  validateStructuredToolOutput,
-} from '../../src/mcp/outputSchemas.js';
+import { TOOL_OUTPUT_SCHEMAS, validateStructuredToolOutput } from '../../src/mcp/outputSchemas.js';
 import { listSopPrompts, getSopPrompt } from '../../src/mcp/prompts.js';
 import {
   MIKROTIK_RESOURCES,
@@ -20,10 +17,7 @@ import {
   RESOURCE_URI_UI_CIS_SCORECARD,
   listMikrotikResources,
 } from '../../src/mcp/resources.js';
-import {
-  TOOLSET_PROFILES,
-  getRequiredScopesForTool,
-} from '../../src/mcp/toolProfiles.js';
+import { TOOLSET_PROFILES, getRequiredScopesForTool } from '../../src/mcp/toolProfiles.js';
 import {
   ALL_TOOL_SPECS,
   MUTATION_TOOL_NAMES,
@@ -90,7 +84,10 @@ describe('Task 8: PoE Upgrade Unknown Load, 25/5/9 vs 29/6/10 RBAC Surface, 6th 
     await Promise.all([mockLeaf.close(), mockKnownParent.close(), mockCis109Switch.close()]);
   });
 
-  function writeThreeRouterInventory(enableMutations: boolean, extraEnv: NodeJS.ProcessEnv = {}): {
+  function writeThreeRouterInventory(
+    enableMutations: boolean,
+    extraEnv: NodeJS.ProcessEnv = {}
+  ): {
     readonly env: NodeJS.ProcessEnv;
   } {
     const dir = makeTempDir('poe-rbac-');
@@ -202,9 +199,9 @@ describe('Task 8: PoE Upgrade Unknown Load, 25/5/9 vs 29/6/10 RBAC Surface, 6th 
 
       const roPrompts = await roClient.listPrompts();
       expect(roPrompts.prompts).toHaveLength(9);
-      expect(
-        roPrompts.prompts.some((p) => p.name === 'sop_safe_change_plan_and_safemode')
-      ).toBe(false);
+      expect(roPrompts.prompts.some((p) => p.name === 'sop_safe_change_plan_and_safemode')).toBe(
+        false
+      );
       await expect(
         roClient.getPrompt({
           name: 'sop_safe_change_plan_and_safemode',
@@ -248,9 +245,10 @@ describe('Task 8: PoE Upgrade Unknown Load, 25/5/9 vs 29/6/10 RBAC Surface, 6th 
       expect(rwResources.resources.some((r) => r.uri === RESOURCE_URI_BLUEPRINTS)).toBe(true);
 
       const bpRes = await rwClient.readResource({ uri: RESOURCE_URI_BLUEPRINTS });
-      const bpJson = JSON.parse(
-        (bpRes.contents[0] as { text: string }).text
-      ) as { total: number; blueprints: { name: string }[] };
+      const bpJson = JSON.parse((bpRes.contents[0] as { text: string }).text) as {
+        total: number;
+        blueprints: { name: string }[];
+      };
       expect(bpJson.total).toBe(9);
       expect(bpJson.blueprints.some((b) => b.name === 'remote_syslog_siem')).toBe(true);
 
@@ -322,9 +320,9 @@ describe('Task 8: PoE Upgrade Unknown Load, 25/5/9 vs 29/6/10 RBAC Surface, 6th 
         const nocRes = (await nocClient.listResources()).resources.map((r) => r.uri);
         expect(nocRes).not.toContain(RESOURCE_URI_UI_CIS_SCORECARD);
         expect(nocRes).not.toContain(RESOURCE_URI_BLUEPRINTS);
-        await expect(nocClient.readResource({ uri: RESOURCE_URI_UI_CIS_SCORECARD })).rejects.toThrow(
-          /mikrotik:audit|not permitted/i
-        );
+        await expect(
+          nocClient.readResource({ uri: RESOURCE_URI_UI_CIS_SCORECARD })
+        ).rejects.toThrow(/mikrotik:audit|not permitted/i);
 
         const nocPrompts = (await nocClient.listPrompts()).prompts.map((p) => p.name);
         expect(nocPrompts).not.toContain('sop_security_cis_audit_and_drift');

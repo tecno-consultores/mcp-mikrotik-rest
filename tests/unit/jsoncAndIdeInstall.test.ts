@@ -216,11 +216,14 @@ describe('Task 10: JSONC State-Machine Parser (Review Focus #3), IDE Installers 
     expect(fs.existsSync(path.join(cwd, 'cursr'))).toBe(false);
 
     // Explicit relative/tilde paths continue to work
-    const relCustom = runInstallSkillCli(['--target', './my-custom-skills'], { homeDir: home, cwd });
+    const relCustom = runInstallSkillCli(['--target', './my-custom-skills'], {
+      homeDir: home,
+      cwd,
+    });
     expect(relCustom.exitCode).toBe(0);
-    expect(
-      fs.existsSync(path.join(cwd, 'my-custom-skills', SKILL_FOLDER_NAME, 'SKILL.md'))
-    ).toBe(true);
+    expect(fs.existsSync(path.join(cwd, 'my-custom-skills', SKILL_FOLDER_NAME, 'SKILL.md'))).toBe(
+      true
+    );
 
     // Auto-detects antigravity when .gemini/antigravity exists even without .gemini/config
     fs.mkdirSync(path.join(home, '.gemini', 'antigravity'), { recursive: true });

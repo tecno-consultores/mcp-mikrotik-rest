@@ -20,7 +20,7 @@
     "excludedMutations": ["StringLiteral"]
   },
   "incremental": true,
-  "incrementalFile": "reports/stryker-incremental.json",
+  "incrementalFile": ".agents/.cache/stryker/incremental.json",
   "ignoreStatic": true,
   "reporters": ["clear-text", "progress", "json"],
   "jsonReporter": {

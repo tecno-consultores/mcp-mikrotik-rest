@@ -114,7 +114,12 @@ function buildZshSubcommandCase(spec: CliSubcommandSpec): string[] {
     return [`    ${pattern})`, `      _values 'shell' ${SUPPORTED_SHELLS.join(' ')}`, '      ;;'];
   }
   const argLines = spec.flags.flatMap(expandZshFlagSpecs).map((a) => `        ${a}`);
-  return [`    ${pattern})`, '      _arguments \\', ...argLines.map((line, i) => (i < argLines.length - 1 ? `${line} \\` : line)), '      ;;'];
+  return [
+    `    ${pattern})`,
+    '      _arguments \\',
+    ...argLines.map((line, i) => (i < argLines.length - 1 ? `${line} \\` : line)),
+    '      ;;',
+  ];
 }
 
 function buildZshSubcommandListLines(): string[] {

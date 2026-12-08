@@ -18,10 +18,7 @@
       "node-type": "actor",
       "name": "AI IDE / Agent Host",
       "description": "MCP client host (Claude Desktop, Claude Code, Antigravity, Cursor, Windsurf, Codex, Hermes) communicating with @sinfallas/mcp-mikrotik-rest over stdio (with optional UI elicitation) or Stateless Streamable HTTP.",
-      "interfaces": [
-        { "unique-id": "host-stdio-client" },
-        { "unique-id": "host-http-client" }
-      ]
+      "interfaces": [{ "unique-id": "host-stdio-client" }, { "unique-id": "host-http-client" }]
     },
     {
       "unique-id": "mcp-mikrotik-rest-server",
@@ -41,27 +38,21 @@
       "node-type": "database",
       "name": "Local Fleet Inventory, RBAC, Signed Baselines & Compliance Exports",
       "description": "Local 0600 JSON/YAML fleet inventory (password_env only), 0600 HTTP RBAC scoped tokens (token_env only), local ES256/RS256/Ed25519 PEM public keys, MIKROTIK_BASELINES_DIR golden snapshots with SHA-256 + Ed25519 signature verification, and local 0600 SARIF 2.1.0 / RoSGrid Federation Bundle exports (zero external push).",
-      "interfaces": [
-        { "unique-id": "posix-fs-0600" }
-      ]
+      "interfaces": [{ "unique-id": "posix-fs-0600" }]
     },
     {
       "unique-id": "routeros-v7-fleet",
       "node-type": "system",
       "name": "MikroTik RouterOS v7.13+ Fleet",
       "description": "Managed MikroTik RouterOS v7.13–v7.25+ routers accessed exclusively over HTTPS /rest/* with TOFU SHA-256 certificate pinning, per-router circuit breakers, /rest/console/inspect schema validation, TLS /certificate lifecycle audit, and multi-step Safe Mode /system/scheduler LIFO rollback.",
-      "interfaces": [
-        { "unique-id": "routeros-https-rest" }
-      ]
+      "interfaces": [{ "unique-id": "routeros-https-rest" }]
     },
     {
       "unique-id": "mikrotik-docs-and-nvd",
       "node-type": "system",
       "name": "Official MikroTik Docs, NIST NVD v2.0 & npmjs Registry",
       "description": "Read-only external knowledge & version sources (manual.mikrotik.com, services.nvd.nist.gov, and registry.npmjs.org for doctor/upgrade) accessed through strict SSRF allowlists with offline fallbacks, plus strictly opt-in HTTPS/loopback OTLP telemetry (MCP_OTLP_ENDPOINT, zero secrets).",
-      "interfaces": [
-        { "unique-id": "https-readonly-intel" }
-      ]
+      "interfaces": [{ "unique-id": "https-readonly-intel" }]
     }
   ],
   "relationships": [

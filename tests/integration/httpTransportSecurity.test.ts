@@ -13,17 +13,11 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { parseRuntimeEnv } from '../../src/config/env.js';
 import { loadFleetInventory } from '../../src/config/inventory.js';
 import { HttpAuditLogger, HttpRequestAuthenticator } from '../../src/security/httpAuth.js';
-import {
-  createMikrotikRuntimeBundle,
-  startStatelessHttpMcpServer,
-} from '../../src/server.js';
+import { createMikrotikRuntimeBundle, startStatelessHttpMcpServer } from '../../src/server.js';
 import { startOtlpHttpCollector } from '../helpers/realNetworkHarnesses.js';
 import { MockRouterOsServer } from '../mocks/mockRouterOsServer.js';
 
-function signRs256Jwt(
-  privateKey: crypto.KeyObject,
-  payload: Record<string, unknown>
-): string {
+function signRs256Jwt(privateKey: crypto.KeyObject, payload: Record<string, unknown>): string {
   const header = Buffer.from(JSON.stringify({ alg: 'RS256', typ: 'JWT' })).toString('base64url');
   const body = Buffer.from(JSON.stringify(payload)).toString('base64url');
   const sig = crypto.sign('sha256', Buffer.from(`${header}.${body}`, 'ascii'), privateKey);
@@ -36,7 +30,11 @@ function sendRawHttp(opts: {
   readonly path: string;
   readonly headers?: Readonly<Record<string, string>>;
   readonly body?: string;
-}): Promise<{ readonly status: number; readonly headers: http.IncomingHttpHeaders; readonly body: string }> {
+}): Promise<{
+  readonly status: number;
+  readonly headers: http.IncomingHttpHeaders;
+  readonly body: string;
+}> {
   return new Promise((resolve, reject) => {
     const req = http.request(
       {

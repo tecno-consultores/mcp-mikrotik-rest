@@ -2,10 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
-import {
-  validateStructuredPayloadAgainstSchema,
-  type JsonSchemaNode,
-} from './outputValidator.js';
+import { validateStructuredPayloadAgainstSchema, type JsonSchemaNode } from './outputValidator.js';
 
 export type ToolOutputSchema = NonNullable<Tool['outputSchema']>;
 

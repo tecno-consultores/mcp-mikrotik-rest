@@ -16,10 +16,7 @@ import {
 } from '../../src/services/changeBlueprints.js';
 import { computeCisScore, runCisAudit } from '../../src/services/cis/evaluator.js';
 import { buildCisRemediationSteps } from '../../src/services/cis/remediation.js';
-import {
-  captureReadonlyRestSnapshot,
-  diffRouterConfig,
-} from '../../src/services/configDiff.js';
+import { captureReadonlyRestSnapshot, diffRouterConfig } from '../../src/services/configDiff.js';
 import { MutationPlanner } from '../../src/services/mutationPlanner.js';
 import {
   startTcpSyslogCollector,
@@ -81,16 +78,34 @@ describe('Task 7: CIS Round-Trip Auto-Remediation, 9th Blueprint remote_syslog_s
     // Seed failing state across Base, ISP & CORP directives
     mock.state.tables['ip/service'] = [
       { '.id': '*1', name: 'telnet', disabled: 'false', address: '' },
-      { '.id': '*2', name: 'www-ssl', disabled: 'false', address: '', certificate: 'router-tls', 'tls-version': 'only-1.2' },
+      {
+        '.id': '*2',
+        name: 'www-ssl',
+        disabled: 'false',
+        address: '',
+        certificate: 'router-tls',
+        'tls-version': 'only-1.2',
+      },
     ];
     mock.state.tables.certificate = [
-      { '.id': '*C1', name: 'router-tls', expired: 'false', revoked: 'false', 'key-type': 'rsa', 'key-size': '2048' },
+      {
+        '.id': '*C1',
+        name: 'router-tls',
+        expired: 'false',
+        revoked: 'false',
+        'key-type': 'rsa',
+        'key-size': '2048',
+      },
     ];
     mock.state.singletons['ip/neighbor/discovery-settings'] = { 'discover-interface-list': 'all' };
     mock.state.singletons['tool/bandwidth-server'] = { enabled: 'true' };
     mock.state.singletons['ip/dns'] = { servers: '1.1.1.1', 'allow-remote-requests': 'true' };
     mock.state.singletons['ip/cloud'] = { 'ddns-enabled': 'auto' };
-    mock.state.singletons['system/ntp/client'] = { enabled: 'false', servers: '', status: 'stopped' };
+    mock.state.singletons['system/ntp/client'] = {
+      enabled: 'false',
+      servers: '',
+      status: 'stopped',
+    };
     mock.state.tables['system/logging/action'] = [
       { '.id': '*1', name: 'remote', target: 'remote', remote: '127.0.0.1' },
     ];
@@ -103,8 +118,20 @@ describe('Task 7: CIS Round-Trip Auto-Remediation, 9th Blueprint remote_syslog_s
     mock.state.singletons['tool/romon'] = { enabled: 'true' };
     mock.state.singletons['ip/smb'] = { enabled: 'true' };
     mock.state.tables['ip/firewall/filter'] = [
-      { '.id': '*1', chain: 'input', action: 'drop', 'in-interface-list': 'WAN', disabled: 'false' },
-      { '.id': '*2', chain: 'forward', action: 'accept', comment: 'Unscoped forward accept', disabled: 'false' },
+      {
+        '.id': '*1',
+        chain: 'input',
+        action: 'drop',
+        'in-interface-list': 'WAN',
+        disabled: 'false',
+      },
+      {
+        '.id': '*2',
+        chain: 'forward',
+        action: 'accept',
+        comment: 'Unscoped forward accept',
+        disabled: 'false',
+      },
     ];
     // 24-port switch: 12 forced-on PoE ports + 12 unused enabled Ethernet ports
     mock.state.tables['interface/ethernet/poe'] = Array.from({ length: 12 }, (_, i) => ({
@@ -143,7 +170,15 @@ describe('Task 7: CIS Round-Trip Auto-Remediation, 9th Blueprint remote_syslog_s
 
     // 2. Plan & apply Batch A: 1.04 + 1.06 (verifying dedup on *1 telnet!), 1.09, 1.10, 1.14, 1.15, 3.10 (place-before *2)
     const planA = (await planner.planCisRemediation('cis-edge', {
-      control_ids: ['CIS-1.04', 'CIS-1.06', 'CIS-1.09', 'CIS-1.10', 'CIS-1.14', 'CIS-1.15', 'CIS-3.10'],
+      control_ids: [
+        'CIS-1.04',
+        'CIS-1.06',
+        'CIS-1.09',
+        'CIS-1.10',
+        'CIS-1.14',
+        'CIS-1.15',
+        'CIS-3.10',
+      ],
       management_cidr: '10.99.0.0/24',
       mgmt_interface_list: 'MGMT',
       ntp_servers: ['198.51.100.123'],
@@ -153,7 +188,11 @@ describe('Task 7: CIS Round-Trip Auto-Remediation, 9th Blueprint remote_syslog_s
     })) as {
       proposal_id: string;
       confirmation_code: string;
-      steps: Array<{ rest_path: string; http_method: string; planned_payload: Record<string, unknown> }>;
+      steps: Array<{
+        rest_path: string;
+        http_method: string;
+        planned_payload: Record<string, unknown>;
+      }>;
     };
     // *1 (telnet) must be PATCHed ONCE by CIS-1.04 (disabled=true), NOT patched again by CIS-1.06!
     const svc1Steps = planA.steps.filter((s) => s.rest_path === 'ip/service/*1');
@@ -285,10 +324,23 @@ describe('Task 7: CIS Round-Trip Auto-Remediation, 9th Blueprint remote_syslog_s
     // 1. CIS-1.05 certificate cross-check
     const mock = await startMock();
     mock.state.tables['ip/service'] = [
-      { '.id': '*1', name: 'www-ssl', disabled: 'false', certificate: 'expired-cert', 'tls-version': 'only-1.2' },
+      {
+        '.id': '*1',
+        name: 'www-ssl',
+        disabled: 'false',
+        certificate: 'expired-cert',
+        'tls-version': 'only-1.2',
+      },
     ];
     mock.state.tables.certificate = [
-      { '.id': '*C1', name: 'expired-cert', expired: 'true', revoked: 'false', 'key-type': 'rsa', 'key-size': '2048' },
+      {
+        '.id': '*C1',
+        name: 'expired-cert',
+        expired: 'true',
+        revoked: 'false',
+        'key-type': 'rsa',
+        'key-size': '2048',
+      },
     ];
     const { inv, client } = makeWritableSetup(mock, makeTempDir('mcp-rsc-parity-'));
     const expiredAudit = await runCisAudit(client, 'base');
@@ -296,17 +348,56 @@ describe('Task 7: CIS Round-Trip Auto-Remediation, 9th Blueprint remote_syslog_s
 
     // Weak RSA-1024 cert also fails CIS-1.05
     mock.state.tables.certificate = [
-      { '.id': '*C1', name: 'expired-cert', expired: 'false', revoked: 'false', 'key-type': 'rsa', 'key-size': '1024' },
+      {
+        '.id': '*C1',
+        name: 'expired-cert',
+        expired: 'false',
+        revoked: 'false',
+        'key-type': 'rsa',
+        'key-size': '1024',
+      },
     ];
     const weakRsaAudit = await runCisAudit(client, 'base');
     expect(weakRsaAudit.findings.find((f) => f.id === 'CIS-1.05')?.status).toBe('FAIL');
 
     // 2. computeCisScore deduplicates CIS-2.10 overlap with CIS-3.02/3.03 in profile="all"
     const dedupScore = computeCisScore([
-      { id: 'CIS-1.01', category: 'base', title: 't', status: 'PASS', reason: 'ok', remediation: '', evidence: [] },
-      { id: 'CIS-2.10', category: 'isp', title: 't', status: 'FAIL', reason: 'bad', remediation: '', evidence: [] },
-      { id: 'CIS-3.02', category: 'corp', title: 't', status: 'FAIL', reason: 'bad', remediation: '', evidence: [] },
-      { id: 'CIS-3.03', category: 'corp', title: 't', status: 'FAIL', reason: 'bad', remediation: '', evidence: [] },
+      {
+        id: 'CIS-1.01',
+        category: 'base',
+        title: 't',
+        status: 'PASS',
+        reason: 'ok',
+        remediation: '',
+        evidence: [],
+      },
+      {
+        id: 'CIS-2.10',
+        category: 'isp',
+        title: 't',
+        status: 'FAIL',
+        reason: 'bad',
+        remediation: '',
+        evidence: [],
+      },
+      {
+        id: 'CIS-3.02',
+        category: 'corp',
+        title: 't',
+        status: 'FAIL',
+        reason: 'bad',
+        remediation: '',
+        evidence: [],
+      },
+      {
+        id: 'CIS-3.03',
+        category: 'corp',
+        title: 't',
+        status: 'FAIL',
+        reason: 'bad',
+        remediation: '',
+        evidence: [],
+      },
     ]);
     // Without dedup: 1/4 = 25%. With dedup (excluding 3.02 & 3.03 when 2.10 is present): 1/2 = 50%!
     expect(dedupScore.score).toBe(50);
@@ -370,7 +461,11 @@ describe('Task 7: CIS Round-Trip Auto-Remediation, 9th Blueprint remote_syslog_s
     const baseDir = inv.runtimeConfig.baselinesDir!;
     const legacySlashBaseline = snap
       .split('\n')
-      .map((line) => (line.startsWith('/') && !line.includes('=') ? `/${line.slice(1).replaceAll(' ', '/')}` : line))
+      .map((line) =>
+        line.startsWith('/') && !line.includes('=')
+          ? `/${line.slice(1).replaceAll(' ', '/')}`
+          : line
+      )
       .join('\n');
     const baselinePath = path.join(baseDir, 'legacy-slash.rsc');
     fs.writeFileSync(baselinePath, legacySlashBaseline, { mode: 0o600 });

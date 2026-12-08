@@ -173,7 +173,15 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
           routeros_version: '7.24.1',
           profile: 'all',
           score: 92,
-          summary: { total: 1, applicable: 1, passed: 1, failed: 0, warned: 0, skipped: 0, fail_closed: 0 },
+          summary: {
+            total: 1,
+            applicable: 1,
+            passed: 1,
+            failed: 0,
+            warned: 0,
+            skipped: 0,
+            fail_closed: 0,
+          },
           findings: [],
         } as never,
       },
@@ -197,7 +205,15 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
           routeros_version: '7.24.1',
           profile: 'all',
           score: 72,
-          summary: { total: 1, applicable: 1, passed: 1, failed: 0, warned: 0, skipped: 0, fail_closed: 0 },
+          summary: {
+            total: 1,
+            applicable: 1,
+            passed: 1,
+            failed: 0,
+            warned: 0,
+            skipped: 0,
+            fail_closed: 0,
+          },
           findings: [],
         } as never,
       },
@@ -210,7 +226,15 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
           routeros_version: '7.24.1',
           profile: 'all',
           score: 40,
-          summary: { total: 1, applicable: 1, passed: 0, failed: 1, warned: 0, skipped: 0, fail_closed: 0 },
+          summary: {
+            total: 1,
+            applicable: 1,
+            passed: 0,
+            failed: 1,
+            warned: 0,
+            skipped: 0,
+            fail_closed: 0,
+          },
           findings: [],
         } as never,
       },
@@ -243,8 +267,20 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
       },
     ];
     mock.state.tables['ip/neighbor'] = [
-      { '.id': '*1', interface: 'ether1', identity: 'peer-id-only', address: '', 'mac-address': '' },
-      { '.id': '*2', interface: 'ether1', identity: 'peer-id-only', address: '', 'mac-address': '' },
+      {
+        '.id': '*1',
+        interface: 'ether1',
+        identity: 'peer-id-only',
+        address: '',
+        'mac-address': '',
+      },
+      {
+        '.id': '*2',
+        interface: 'ether1',
+        identity: 'peer-id-only',
+        address: '',
+        'mac-address': '',
+      },
     ];
     mock.state.tables['ip/route']!.push(
       { '.id': '*50', 'dst-address': '', gateway: 'ether1', active: 'true' },
@@ -309,7 +345,9 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
 
     const adminCtx = {
       ...bundle.ctx,
-      externalFetchFn: vi.fn(async () => new Response(JSON.stringify({ vulnerabilities: [] }), { status: 200 })),
+      externalFetchFn: vi.fn(
+        async () => new Response(JSON.stringify({ vulnerabilities: [] }), { status: 200 })
+      ),
       principal: {
         principalId: 'admin-1',
         authMethod: 'scoped_token_env' as const,
@@ -339,7 +377,11 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
   });
 
   it('covers exportCompliance.ts critical CVE detection (SARIF & bundle) and tilde expansion', async () => {
-    const mock = new MockRouterOsServer({ identity: 'comp-r1', version: '7.13.0 (stable)', boardName: 'CHR' });
+    const mock = new MockRouterOsServer({
+      identity: 'comp-r1',
+      version: '7.13.0 (stable)',
+      boardName: 'CHR',
+    });
     mock.state.singletons['system/routerboard'] = { routerboard: 'false' };
     mock.state.tables.certificate = [
       {
@@ -436,7 +478,9 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
       homeDir: tmpHome,
       env: { NPM_CONFIG_CACHE: customCache },
       fetchFn: (async () =>
-        new Response(JSON.stringify({ version: '9.9.9' }), { status: 200 })) as unknown as typeof fetch,
+        new Response(JSON.stringify({ version: '9.9.9' }), {
+          status: 200,
+        })) as unknown as typeof fetch,
     });
     expect(okNewer.exitCode).toBe(0);
     expect(JSON.parse(okNewer.output).update_available).toBe(true);
@@ -444,13 +488,16 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
     const okSame = await runUpgradeCli(['--json'], {
       homeDir: tmpHome,
       fetchFn: (async () =>
-        new Response(JSON.stringify({ version: PACKAGE_VERSION }), { status: 200 })) as unknown as typeof fetch,
+        new Response(JSON.stringify({ version: PACKAGE_VERSION }), {
+          status: 200,
+        })) as unknown as typeof fetch,
     });
     expect(JSON.parse(okSame.output).update_available).toBe(false);
 
     const missingVer = await runUpgradeCli(['--json'], {
       homeDir: tmpHome,
-      fetchFn: (async () => new Response(JSON.stringify({}), { status: 200 })) as unknown as typeof fetch,
+      fetchFn: (async () =>
+        new Response(JSON.stringify({}), { status: 200 })) as unknown as typeof fetch,
     });
     expect(JSON.parse(missingVer.output).latest_version).toBe('unavailable');
 
@@ -505,7 +552,9 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
     const started = await startStatelessHttpMcpServer(httpBundle, 0);
     closables.push(started);
 
-    const prmResp = await fetch(`http://127.0.0.1:${started.port}/.well-known/oauth-protected-resource`);
+    const prmResp = await fetch(
+      `http://127.0.0.1:${started.port}/.well-known/oauth-protected-resource`
+    );
     expect(prmResp.status).toBe(200);
     const prmJson = (await prmResp.json()) as { resource: string };
     expect(prmJson.resource).toBe('https://mcp.example.net/mcp');
@@ -562,7 +611,10 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
       MCP_HTTP_ALLOWED_CIDRS: '127.0.0.1/32,::1/128',
     };
     const strictBundle = createMikrotikRuntimeBundle(
-      loadFleetInventory(parseRuntimeEnv(strictLoopEnv, { readOnly: true, httpPort: 0 }), strictLoopEnv)
+      loadFleetInventory(
+        parseRuntimeEnv(strictLoopEnv, { readOnly: true, httpPort: 0 }),
+        strictLoopEnv
+      )
     );
     closables.push(strictBundle);
     const strictSrv = await startStatelessHttpMcpServer(strictBundle);
@@ -652,7 +704,9 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
     expect(isDirectExecution('/nonexistent/path/to/cli.js')).toBe(false);
     const selfPath = path.resolve(process.cwd(), 'src', 'cli.ts');
     expect(isDirectExecution(selfPath, pathToFileURL(selfPath).href)).toBe(true);
-    expect(isDirectExecution('/nonexistent/same.js', pathToFileURL('/nonexistent/same.js').href)).toBe(true);
+    expect(
+      isDirectExecution('/nonexistent/same.js', pathToFileURL('/nonexistent/same.js').href)
+    ).toBe(true);
 
     const shortVer = await runCli(['-v'], { isTTY: true });
     expect(shortVer?.exitCode).toBe(0);

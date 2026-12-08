@@ -103,22 +103,87 @@ describe('Task 13: Pass 2 pure mutation-kill suite for cis/helpers.ts & diagnost
     // 25 distinct source spikes to verify exact .slice(0, 20) cap, tie-break by packets, bracketed IPv6, bare IPv6, IPv4:port, noise filter
     const rows: Record<string, unknown>[] = [
       // Bracketed IPv6 with port (2 conns, 100+200=300 orig packets)
-      { '.id': '*1', 'src-address': '[2001:db8::1]:443', 'dst-address': '[2001:db8::9]:80', protocol: '  TCP  ', 'tcp-state': '  ESTABLISHED  ', 'orig-packets': '100', 'repl-packets': '50' },
-      { '.id': '*2', 'src-address': '[2001:db8::1]:444', 'dst-address': '[2001:db8::9]:80', protocol: '   ', 'tcp-state': '', 'orig-packets': '200', 'repl-packets': '50' },
+      {
+        '.id': '*1',
+        'src-address': '[2001:db8::1]:443',
+        'dst-address': '[2001:db8::9]:80',
+        protocol: '  TCP  ',
+        'tcp-state': '  ESTABLISHED  ',
+        'orig-packets': '100',
+        'repl-packets': '50',
+      },
+      {
+        '.id': '*2',
+        'src-address': '[2001:db8::1]:444',
+        'dst-address': '[2001:db8::9]:80',
+        protocol: '   ',
+        'tcp-state': '',
+        'orig-packets': '200',
+        'repl-packets': '50',
+      },
       // Unclosed bracket fallback & bare IPv6 without brackets (multi-colon stays intact!)
-      { '.id': '*3', 'src-address': '[x', 'dst-address': '2001:db8::2', protocol: 'udp', 'orig-packets': '10', 'repl-packets': '10' },
+      {
+        '.id': '*3',
+        'src-address': '[x',
+        'dst-address': '2001:db8::2',
+        protocol: 'udp',
+        'orig-packets': '10',
+        'repl-packets': '10',
+      },
       // Equal conns (2) to test tie-break by packets: 198.51.100.2 (500 pkts) must sort BEFORE 2001:db8::1 (300 pkts)!
-      { '.id': '*4', 'src-address': '198.51.100.2:1000', 'dst-address': '192.0.2.50:80', protocol: 'tcp', 'orig-packets': '250', 'repl-packets': '0' },
-      { '.id': '*5', 'src-address': '198.51.100.2:1001', 'dst-address': '192.0.2.50:80', protocol: 'tcp', 'orig-packets': '250', 'repl-packets': '0' },
+      {
+        '.id': '*4',
+        'src-address': '198.51.100.2:1000',
+        'dst-address': '192.0.2.50:80',
+        protocol: 'tcp',
+        'orig-packets': '250',
+        'repl-packets': '0',
+      },
+      {
+        '.id': '*5',
+        'src-address': '198.51.100.2:1001',
+        'dst-address': '192.0.2.50:80',
+        protocol: 'tcp',
+        'orig-packets': '250',
+        'repl-packets': '0',
+      },
       // Noise endpoints: broadcast src AND broadcast dst separately (kills || -> && mutant!)
-      { '.id': '*6', 'src-address': '0.0.0.0:68', 'dst-address': '10.0.0.1:67', protocol: 'udp', 'orig-packets': '5', 'repl-packets': '0' },
-      { '.id': '*7', 'src-address': '10.0.0.1:67', 'dst-address': '255.255.255.255:68', protocol: 'udp', 'orig-packets': '5', 'repl-packets': '0' },
+      {
+        '.id': '*6',
+        'src-address': '0.0.0.0:68',
+        'dst-address': '10.0.0.1:67',
+        protocol: 'udp',
+        'orig-packets': '5',
+        'repl-packets': '0',
+      },
+      {
+        '.id': '*7',
+        'src-address': '10.0.0.1:67',
+        'dst-address': '255.255.255.255:68',
+        protocol: 'udp',
+        'orig-packets': '5',
+        'repl-packets': '0',
+      },
     ];
     // Add 22 more unique IPs each meeting exact threshold_conns=2 boundary -> total 24 spikes, capped at 20!
     for (let i = 1; i <= 22; i += 1) {
       const ip = `198.51.101.${i}`;
-      rows.push({ '.id': `*a${i}`, 'src-address': `${ip}:5000`, 'dst-address': '192.0.2.1:80', protocol: 'tcp', 'orig-packets': String(i), 'repl-packets': '0' });
-      rows.push({ '.id': `*b${i}`, 'src-address': `${ip}:5001`, 'dst-address': '192.0.2.1:80', protocol: 'tcp', 'orig-packets': String(i), 'repl-packets': '0' });
+      rows.push({
+        '.id': `*a${i}`,
+        'src-address': `${ip}:5000`,
+        'dst-address': '192.0.2.1:80',
+        protocol: 'tcp',
+        'orig-packets': String(i),
+        'repl-packets': '0',
+      });
+      rows.push({
+        '.id': `*b${i}`,
+        'src-address': `${ip}:5001`,
+        'dst-address': '192.0.2.1:80',
+        protocol: 'tcp',
+        'orig-packets': String(i),
+        'repl-packets': '0',
+      });
     }
     mock.state.tables['ip/firewall/connection'] = rows;
     // Exact 80.00% saturation boundary (80/100) + total-ip6-entries present, total-entries === rows.length -> sampled=false!
@@ -158,7 +223,11 @@ describe('Task 13: Pass 2 pure mutation-kill suite for cis/helpers.ts & diagnost
     expect((res.protocol_breakdown as Record<string, number>)['']).toBeUndefined();
     expect((res.tcp_state_breakdown as Record<string, number>).established).toBe(1);
 
-    const srcSpikes = res.source_spikes as Array<{ ip: string; connections: number; packets: number }>;
+    const srcSpikes = res.source_spikes as Array<{
+      ip: string;
+      connections: number;
+      packets: number;
+    }>;
     expect(srcSpikes).toHaveLength(20);
     expect(srcSpikes[0]).toEqual({ ip: '198.51.100.2', connections: 2, packets: 500 });
     expect(srcSpikes[1]).toEqual({ ip: '2001:db8::1', connections: 2, packets: 300 });
@@ -168,7 +237,10 @@ describe('Task 13: Pass 2 pure mutation-kill suite for cis/helpers.ts & diagnost
       'total-entries': String(rows.length),
       'max-entries': '1000',
     };
-    const exactRes = await detectTrafficAnomalies(client, { threshold_packets: 20, threshold_conns: 999 });
+    const exactRes = await detectTrafficAnomalies(client, {
+      threshold_packets: 20,
+      threshold_conns: 999,
+    });
     const ct2 = exactRes.conntrack as Record<string, unknown>;
     expect(ct2.saturation_alert).toBe(false);
     expect(Object.hasOwn(ct2, 'total_ip6_entries')).toBe(false);

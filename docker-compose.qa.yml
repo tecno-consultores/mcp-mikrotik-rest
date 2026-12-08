@@ -7,27 +7,27 @@ services:
     hostname: mcp_mikrotik_qa
     pull_policy: if_not_present
     mem_limit: 4g
-    restart: "no"
-    cpus: "${QA_CPU_LIMIT:-2.0}"
+    restart: 'no'
+    cpus: '${QA_CPU_LIMIT:-2.0}'
     pids_limit: 512
     network_mode: none
-    user: "${QA_UID:-1000}:${QA_GID:-1000}"
+    user: '${QA_UID:-1000}:${QA_GID:-1000}'
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
     environment:
-      TZ: "${TZ:-UTC}"
+      TZ: '${TZ:-UTC}'
       HOME: /tmp
       NPM_CONFIG_CACHE: /tmp/.npm
       PNPM_HOME: /tmp/.pnpm
       pnpm_config_store_dir: /tmp/.pnpm-store
-      pnpm_config_manage_package_manager_versions: "false"
-      NODE_OPTIONS: "--max-old-space-size=4096"
+      pnpm_config_manage_package_manager_versions: 'false'
+      NODE_OPTIONS: '--max-old-space-size=4096'
     volumes:
       - .:/app
     working_dir: /app
-    command: ["pnpm", "run", "test:unit"]
+    command: ['pnpm', 'run', 'test:unit']
 
   qa-bash:
     image: mcp-mikrotik-rest-qa-bash:local
@@ -36,11 +36,11 @@ services:
       dockerfile: Dockerfile.qa
       target: qa-bash
     mem_limit: 512m
-    restart: "no"
-    cpus: "1.0"
+    restart: 'no'
+    cpus: '1.0'
     pids_limit: 256
     network_mode: none
-    user: "${QA_UID:-1000}:${QA_GID:-1000}"
+    user: '${QA_UID:-1000}:${QA_GID:-1000}'
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -52,30 +52,34 @@ services:
     volumes:
       - .:/app:ro
     working_dir: /app
-    command: ["sh", "-c", "shellcheck scripts/*.sh && bats test/*.bats"]
+    command: ['sh', '-c', 'shellcheck scripts/*.sh && bats test/*.bats']
 
   qa-bdd-sut:
     image: sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
     pull_policy: if_not_present
     mem_limit: 1g
-    restart: "no"
-    cpus: "1.0"
+    restart: 'no'
+    cpus: '1.0'
     pids_limit: 256
-    user: "${QA_UID:-1000}:${QA_GID:-1000}"
+    user: '${QA_UID:-1000}:${QA_GID:-1000}'
     security_opt:
       - no-new-privileges:true
     cap_drop:
       - ALL
     environment:
       HOME: /tmp
-      BDD_HTTP_PORT: "8080"
-      BDD_BEARER_TOKEN: "${BDD_BEARER_TOKEN:-fake-bdd-bearer-token-1234567890}"
+      BDD_HTTP_PORT: '8080'
+      BDD_BEARER_TOKEN: '${BDD_BEARER_TOKEN:-fake-bdd-bearer-token-1234567890}'
     volumes:
       - .:/app:ro
     working_dir: /app
-    command: ["node", "test/start-bdd-fixture.mjs"]
+    command: ['node', 'test/start-bdd-fixture.mjs']
     healthcheck:
-      test: ["CMD-SHELL", "node -e 'fetch(\"http://127.0.0.1:8080/mcp\",{method:\"POST\"}).then(r=>process.exit(r.status===401?0:1)).catch(()=>process.exit(1))'"]
+      test:
+        [
+          'CMD-SHELL',
+          'node -e ''fetch("http://127.0.0.1:8080/mcp",{method:"POST"}).then(r=>process.exit(r.status===401?0:1)).catch(()=>process.exit(1))''',
+        ]
       interval: 2s
       timeout: 3s
       retries: 10
@@ -84,10 +88,10 @@ services:
     image: sinfallas/karatelabs:2.1.4@sha256:f6e88a5936594eb2f64528b177f25a34f55ca21e8b3dac1a7c1d015d7c620465
     pull_policy: missing
     mem_limit: 2g
-    restart: "no"
-    cpus: "2.0"
+    restart: 'no'
+    cpus: '2.0'
     pids_limit: 512
-    user: "${QA_UID:-1000}:${QA_GID:-1000}"
+    user: '${QA_UID:-1000}:${QA_GID:-1000}'
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -97,10 +101,10 @@ services:
         condition: service_healthy
     environment:
       HOME: /tmp
-      API_BASE_URL: "http://qa-bdd-sut:8080"
+      API_BASE_URL: 'http://qa-bdd-sut:8080'
     volumes:
       - ./test/api_test.feature:/app/src/test/java/examples/test/api_test.feature:ro
-    command: ["sh", "-c", "mvn -B test -DbaseUrl=http://qa-bdd-sut:8080"]
+    command: ['sh', '-c', 'mvn -B test -DbaseUrl=http://qa-bdd-sut:8080']
 
   qa-e2e:
     image: mcp-mikrotik-rest-qa-e2e:local
@@ -110,11 +114,11 @@ services:
       target: qa-e2e
     mem_limit: 2g
     shm_size: 512m
-    restart: "no"
-    cpus: "2.0"
+    restart: 'no'
+    cpus: '2.0'
     pids_limit: 512
     network_mode: none
-    user: "${QA_UID:-1000}:${QA_GID:-1000}"
+    user: '${QA_UID:-1000}:${QA_GID:-1000}'
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -126,17 +130,17 @@ services:
     volumes:
       - .:/app:ro
     working_dir: /app
-    command: ["node", "tests/e2e/uiWidgets.playwright.mjs"]
+    command: ['node', 'tests/e2e/uiWidgets.playwright.mjs']
 
   qa-perf:
     image: sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
     pull_policy: if_not_present
     mem_limit: 2g
-    restart: "no"
-    cpus: "2.0"
+    restart: 'no'
+    cpus: '2.0'
     pids_limit: 512
     network_mode: none
-    user: "${QA_UID:-1000}:${QA_GID:-1000}"
+    user: '${QA_UID:-1000}:${QA_GID:-1000}'
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -146,17 +150,17 @@ services:
     volumes:
       - .:/app:ro
     working_dir: /app
-    command: ["node", "test/load-test.mjs"]
+    command: ['node', 'test/load-test.mjs']
 
   qa-dast:
     image: sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
     pull_policy: if_not_present
     mem_limit: 1g
-    restart: "no"
-    cpus: "1.0"
+    restart: 'no'
+    cpus: '1.0'
     pids_limit: 256
     network_mode: none
-    user: "${QA_UID:-1000}:${QA_GID:-1000}"
+    user: '${QA_UID:-1000}:${QA_GID:-1000}'
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -166,17 +170,17 @@ services:
     volumes:
       - .:/app:ro
     working_dir: /app
-    command: ["node", "test/dast-audit.mjs"]
+    command: ['node', 'test/dast-audit.mjs']
 
   qa-chaos:
     image: sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
     pull_policy: if_not_present
     mem_limit: 1g
-    restart: "no"
-    cpus: "1.0"
+    restart: 'no'
+    cpus: '1.0'
     pids_limit: 256
     network_mode: none
-    user: "${QA_UID:-1000}:${QA_GID:-1000}"
+    user: '${QA_UID:-1000}:${QA_GID:-1000}'
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -186,18 +190,18 @@ services:
     volumes:
       - .:/app:ro
     working_dir: /app
-    command: ["node", "test/chaos-test.mjs"]
+    command: ['node', 'test/chaos-test.mjs']
 
   zap:
     image: zaproxy/zap-stable:2.15.0@sha256:8dc78e39fafc3281ac2cf54eab05c3ea02721a1ea58f1c135f981a57f4e218b1
     pull_policy: if_not_present
     mem_limit: 2g
-    restart: "no"
-    cpus: "2.0"
+    restart: 'no'
+    cpus: '2.0'
     pids_limit: 512
     profiles:
       - dast
-    user: "${QA_UID:-1000}:${QA_GID:-1000}"
+    user: '${QA_UID:-1000}:${QA_GID:-1000}'
     security_opt:
       - no-new-privileges:true
     cap_drop:
@@ -211,4 +215,4 @@ services:
     volumes:
       - .:/zap/wrk:ro
       - ./reports:/reports:rw
-    command: ["zap.sh", "-dir", "/tmp/.ZAP", "-cmd", "-autorun", "/zap/wrk/zap.yaml"]
+    command: ['zap.sh', '-dir', '/tmp/.ZAP', '-cmd', '-autorun', '/zap/wrk/zap.yaml']

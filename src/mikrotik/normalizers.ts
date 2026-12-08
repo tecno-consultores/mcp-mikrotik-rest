@@ -111,7 +111,9 @@ function parseColonUptimeSeconds(trimmedLower: string): number {
   if (hms === null) {
     return parseUnitDurationSeconds(trimmedLower);
   }
-  const prefixTotal = tokens.slice(0, -1).reduce((sum, tok) => sum + parseUnitDurationSeconds(tok), 0);
+  const prefixTotal = tokens
+    .slice(0, -1)
+    .reduce((sum, tok) => sum + parseUnitDurationSeconds(tok), 0);
   return prefixTotal + hms;
 }
 

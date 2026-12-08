@@ -569,9 +569,9 @@ describe('Mutation Hardening: normalizers.ts & readonlyGuard.ts', () => {
       effectiveLimit: 10,
       hasFilters: false,
     });
-    expect(evaluateHighCardinalityPolicy('ip/route', {}, 10).defaultProplist?.length).toBeGreaterThan(
-      0
-    );
+    expect(
+      evaluateHighCardinalityPolicy('ip/route', {}, 10).defaultProplist?.length
+    ).toBeGreaterThan(0);
     expect(evaluateHighCardinalityPolicy('ip/route', { dst: '0.0.0.0/0' }, 5)).toMatchObject({
       highCardinality: true,
       effectiveLimit: 5,

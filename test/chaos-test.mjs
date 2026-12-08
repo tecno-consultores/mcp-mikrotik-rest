@@ -163,14 +163,13 @@ async function runFault4MidStreamTcpAbort(MockRouterOsServer) {
   const certPem = fs.readFileSync(mock.caCertPath, 'utf8');
   const keyPem = fs.readFileSync(path.join(path.dirname(mock.caCertPath), 'key.pem'), 'utf8');
   const abortServer = tls.createServer({ key: keyPem, cert: certPem }, (socket) => {
-      socket.once('data', () => {
-        socket.write(
-          'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4096\r\n\r\n{"partial":'
-        );
-        setTimeout(() => socket.destroy(), 25);
-      });
-    }
-  );
+    socket.once('data', () => {
+      socket.write(
+        'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4096\r\n\r\n{"partial":'
+      );
+      setTimeout(() => socket.destroy(), 25);
+    });
+  });
   await new Promise((r) => abortServer.listen(0, '127.0.0.1', r));
   const addr = abortServer.address();
   const env = {

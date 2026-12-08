@@ -185,7 +185,15 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
           routeros_version: '7.24.1',
           profile: 'all',
           score: 85,
-          summary: { total: 50, applicable: 50, passed: 42, failed: 8, warned: 0, skipped: 0, fail_closed: 0 },
+          summary: {
+            total: 50,
+            applicable: 50,
+            passed: 42,
+            failed: 8,
+            warned: 0,
+            skipped: 0,
+            fail_closed: 0,
+          },
           findings: makeFindings(50),
         } as never,
       },
@@ -209,7 +217,15 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
           routeros_version: '7.24.1',
           profile: 'all',
           score: 84,
-          summary: { total: 1, applicable: 1, passed: 0, failed: 1, warned: 0, skipped: 0, fail_closed: 0 },
+          summary: {
+            total: 1,
+            applicable: 1,
+            passed: 0,
+            failed: 1,
+            warned: 0,
+            skipped: 0,
+            fail_closed: 0,
+          },
           findings: [],
         } as never,
       },
@@ -233,7 +249,15 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
           routeros_version: '7.24.1',
           profile: 'all',
           score: 60,
-          summary: { total: 1, applicable: 1, passed: 0, failed: 1, warned: 0, skipped: 0, fail_closed: 0 },
+          summary: {
+            total: 1,
+            applicable: 1,
+            passed: 0,
+            failed: 1,
+            warned: 0,
+            skipped: 0,
+            fail_closed: 0,
+          },
           findings: [],
         } as never,
       },
@@ -246,7 +270,15 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
           routeros_version: '7.24.1',
           profile: 'all',
           score: 59,
-          summary: { total: 1, applicable: 1, passed: 0, failed: 1, warned: 0, skipped: 0, fail_closed: 0 },
+          summary: {
+            total: 1,
+            applicable: 1,
+            passed: 0,
+            failed: 1,
+            warned: 0,
+            skipped: 0,
+            fail_closed: 0,
+          },
           findings: [],
         } as never,
       },
@@ -271,7 +303,15 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
           routeros_version: '7.24.1',
           profile: 'all',
           score: 50,
-          summary: { total: 51, applicable: 51, passed: 0, failed: 51, warned: 0, skipped: 0, fail_closed: 0 },
+          summary: {
+            total: 51,
+            applicable: 51,
+            passed: 0,
+            failed: 51,
+            warned: 0,
+            skipped: 0,
+            fail_closed: 0,
+          },
           findings: makeFindings(51),
         } as never,
       },
@@ -315,8 +355,12 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
     const fish = runCompletionCli(['fish']);
     expect(fish.exitCode).toBe(0);
     expect(fish.output).toContain("-n '__fish_seen_subcommand_from completion' -a 'bash zsh fish'");
-    expect(fish.output).toContain("-n '__fish_seen_subcommand_from serve' -l 'transport' -x -a 'stdio http'");
-    expect(fish.output).toContain("-n '__fish_seen_subcommand_from upgrade' -l 'target' -s 't' -x -a 'auto workspace");
+    expect(fish.output).toContain(
+      "-n '__fish_seen_subcommand_from serve' -l 'transport' -x -a 'stdio http'"
+    );
+    expect(fish.output).toContain(
+      "-n '__fish_seen_subcommand_from upgrade' -l 'target' -s 't' -x -a 'auto workspace"
+    );
     expect(fish.output).toContain("-n '__fish_seen_subcommand_from doctor' -l 'strict'");
     expect(fish.output).toContain("-l 'help' -s 'h'");
   });
@@ -332,10 +376,30 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
     ]);
     parentMock.state.tables['ip/neighbor'] = [
       // Self-loop matching own identity + host
-      { '.id': '*1', interface: 'ether1', identity: 'sw-parent', address: '127.0.0.1', 'mac-address': '00:00:00:00:00:01' },
+      {
+        '.id': '*1',
+        interface: 'ether1',
+        identity: 'sw-parent',
+        address: '127.0.0.1',
+        'mac-address': '00:00:00:00:00:01',
+      },
       // Composite bridge interface + mixed-case duplicate edges to child
-      { '.id': '*2', interface: 'bridge-lan, ether1', identity: 'ap-child', address: '10.0.0.2', 'mac-address': 'AA:BB:CC:DD:EE:02', board: '' },
-      { '.id': '*3', interface: 'BRIDGE-LAN, ETHER1', identity: 'ap-child', address: '10.0.0.2', 'mac-address': 'aa:bb:cc:dd:ee:02', board: 'cAP-ax' },
+      {
+        '.id': '*2',
+        interface: 'bridge-lan, ether1',
+        identity: 'ap-child',
+        address: '10.0.0.2',
+        'mac-address': 'AA:BB:CC:DD:EE:02',
+        board: '',
+      },
+      {
+        '.id': '*3',
+        interface: 'BRIDGE-LAN, ETHER1',
+        identity: 'ap-child',
+        address: '10.0.0.2',
+        'mac-address': 'aa:bb:cc:dd:ee:02',
+        board: 'cAP-ax',
+      },
     ];
     await parentMock.start();
     closables.push(parentMock);
@@ -347,7 +411,13 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
 
     const unknownPoeMock = new MockRouterOsServer({ identity: 'sw-unknown-poe' });
     unknownPoeMock.state.tables['interface/ethernet/poe'] = [
-      { '.id': '*1', name: 'ether4', 'poe-out': 'auto-on', 'poe-out-status': 'waiting-for-load', 'poe-out-power': '4.5' },
+      {
+        '.id': '*1',
+        name: 'ether4',
+        'poe-out': 'auto-on',
+        'poe-out-status': 'waiting-for-load',
+        'poe-out-power': '4.5',
+      },
     ];
     unknownPoeMock.forcedStatusByPath.set('interface/ethernet/poe/monitor', 400);
     unknownPoeMock.state.tables['ip/neighbor'] = [];
@@ -430,7 +500,11 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
   });
 
   it('kills cis/rulesBase.ts and cis/rulesIsp.ts boundary, evidence & mixed-condition mutants', async () => {
-    const mock = new MockRouterOsServer({ identity: 'cis-mut-01', version: '7.24.1 (stable)', boardName: 'CCR2116' });
+    const mock = new MockRouterOsServer({
+      identity: 'cis-mut-01',
+      version: '7.24.1 (stable)',
+      boardName: 'CCR2116',
+    });
     await mock.start();
     closables.push(mock);
 
@@ -449,19 +523,41 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
     mock.state.tables.user = [
       { '.id': '*1', name: 'admin', group: 'full', disabled: 'false', address: '' },
     ];
-    mock.state.singletons['user/settings'] = { 'minimum-password-length': '12', 'minimum-categories': '2' };
+    mock.state.singletons['user/settings'] = {
+      'minimum-password-length': '12',
+      'minimum-categories': '2',
+    };
     mock.state.tables['ip/service'] = [
       { '.id': '*1', name: 'telnet', disabled: 'false', port: '23', address: '' },
-      { '.id': '*2', name: 'www-ssl', disabled: 'false', port: '443', certificate: 'weak-rsa', 'tls-version': 'only-1.2', 'available-from': '10.0.0.0/24' },
+      {
+        '.id': '*2',
+        name: 'www-ssl',
+        disabled: 'false',
+        port: '443',
+        certificate: 'weak-rsa',
+        'tls-version': 'only-1.2',
+        'available-from': '10.0.0.0/24',
+      },
     ];
     mock.state.tables.certificate = [
-      { '.id': '*1', name: 'weak-rsa', 'key-type': '', 'key-size': '1024', expired: 'false', revoked: 'false' },
+      {
+        '.id': '*1',
+        name: 'weak-rsa',
+        'key-type': '',
+        'key-size': '1024',
+        expired: 'false',
+        revoked: 'false',
+      },
     ];
     mock.state.singletons['ip/ssh'] = { 'strong-crypto': 'true', 'forwarding-enabled': 'both' };
     mock.state.singletons['tool/mac-server'] = { 'allowed-interface-list': 'MGMT' };
     mock.state.singletons['tool/mac-server/mac-winbox'] = { 'allowed-interface-list': 'all' };
     mock.state.singletons['tool/mac-server/ping'] = { enabled: 'false' };
-    mock.state.singletons['system/ntp/client'] = { enabled: 'true', status: 'waiting', servers: 'pool.ntp.org' };
+    mock.state.singletons['system/ntp/client'] = {
+      enabled: 'true',
+      status: 'waiting',
+      servers: 'pool.ntp.org',
+    };
     mock.state.tables['system/logging'] = [
       { '.id': '*1', topics: 'critical,!critical,error', action: 'remote-siem', disabled: 'false' },
     ];
@@ -472,16 +568,43 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
       'tcp-syncookies': 'true',
     };
     mock.state.tables['ip/firewall/raw'] = [
-      { '.id': '*1', chain: 'prerouting', action: 'accept', 'src-address-list': 'bogons', disabled: 'false' },
+      {
+        '.id': '*1',
+        chain: 'prerouting',
+        action: 'accept',
+        'src-address-list': 'bogons',
+        disabled: 'false',
+      },
     ];
     mock.state.tables['routing/bgp/connection'] = [
-      { '.id': '*1', name: 'p1', 'use-bfd': 'true', 'input.limit-process-routes-ipv4': '0', 'input.limit-process-routes-ipv6': '0', 'in-filter': 'f-in', 'tcp-md5-key': 'dummy-bgp-md5-key-01234567', disabled: 'false' },
-      { '.id': '*2', name: 'p2', 'use-bfd': 'true', 'input.limit-process-routes-ipv6': '500', 'in-filter': 'f-in', 'out-filter': 'f-out', disabled: 'false' },
+      {
+        '.id': '*1',
+        name: 'p1',
+        'use-bfd': 'true',
+        'input.limit-process-routes-ipv4': '0',
+        'input.limit-process-routes-ipv6': '0',
+        'in-filter': 'f-in',
+        'tcp-md5-key': 'dummy-bgp-md5-key-01234567',
+        disabled: 'false',
+      },
+      {
+        '.id': '*2',
+        name: 'p2',
+        'use-bfd': 'true',
+        'input.limit-process-routes-ipv6': '500',
+        'in-filter': 'f-in',
+        'out-filter': 'f-out',
+        disabled: 'false',
+      },
     ];
     mock.state.tables['routing/ospf/interface-template'] = [
       { '.id': '*1', interfaces: 'ether1', auth: 'simple', disabled: 'false' },
     ];
-    mock.state.singletons.snmp = { enabled: 'true', 'trap-target': '10.0.0.5', 'trap-version': '2' };
+    mock.state.singletons.snmp = {
+      enabled: 'true',
+      'trap-target': '10.0.0.5',
+      'trap-version': '2',
+    };
     mock.state.tables['snmp/community'] = [
       { '.id': '*1', name: 'custom-ro', addresses: '10.0.0.0/24', security: 'private' },
       { '.id': '*2', name: 'public', addresses: '0.0.0.0/0', security: 'none' },
@@ -517,13 +640,34 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
     };
     mock.state.singletons['ip/ssh'] = { 'strong-crypto': 'true', 'forwarding-enabled': 'false' };
     mock.state.tables.certificate = [
-      { '.id': '*1', name: 'ec-cert', 'key-type': 'ecdsa', 'key-size': '256', expired: 'false', revoked: 'false' },
+      {
+        '.id': '*1',
+        name: 'ec-cert',
+        'key-type': 'ecdsa',
+        'key-size': '256',
+        expired: 'false',
+        revoked: 'false',
+      },
     ];
     mock.state.tables['ip/service'] = [
-      { '.id': '*2', name: 'www-ssl', disabled: 'false', port: '443', certificate: 'ec-cert', 'tls-version': 'only-1.2', 'available-from': '10.0.0.0/24' },
+      {
+        '.id': '*2',
+        name: 'www-ssl',
+        disabled: 'false',
+        port: '443',
+        certificate: 'ec-cert',
+        'tls-version': 'only-1.2',
+        'available-from': '10.0.0.0/24',
+      },
     ];
     mock.state.tables['ip/firewall/raw'] = [
-      { '.id': '*1', chain: 'prerouting', action: 'drop', comment: 'Drop martian ingress', disabled: 'false' },
+      {
+        '.id': '*1',
+        chain: 'prerouting',
+        action: 'drop',
+        comment: 'Drop martian ingress',
+        disabled: 'false',
+      },
     ];
     mock.state.tables['routing/bgp/template'] = [
       {
@@ -542,7 +686,11 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
     mock.state.tables['routing/ospf/interface-template'] = [
       { '.id': '*1', interfaces: 'ether1', auth: 'sha256', disabled: 'false' },
     ];
-    mock.state.singletons.snmp = { enabled: 'true', 'trap-target': '10.0.0.5', 'trap-version': '3' };
+    mock.state.singletons.snmp = {
+      enabled: 'true',
+      'trap-target': '10.0.0.5',
+      'trap-version': '3',
+    };
     mock.state.tables['snmp/community'] = [
       { '.id': '*1', name: 'custom-ro', addresses: '10.0.0.0/24', security: 'private' },
     ];
@@ -620,7 +768,9 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
       payload: { name: 'siem-1', target: 'remote', remote: '198.51.100.10' },
       shortId: 'abcd1234',
     });
-    expect(logActNamed.rollbackScript).toContain('/system/logging/action remove [find name="siem-1"]');
+    expect(logActNamed.rollbackScript).toContain(
+      '/system/logging/action remove [find name="siem-1"]'
+    );
 
     await expect(
       prepareRollbackPlan(client, {
@@ -637,7 +787,9 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
       payload: { action: 'siem-1', topics: 'critical,error' },
       shortId: 'abcd1234',
     });
-    expect(logRuleFull.rollbackScript).toContain('/system/logging remove [find prefix~"mcp-sm:abcd1234"]');
+    expect(logRuleFull.rollbackScript).toContain(
+      '/system/logging remove [find prefix~"mcp-sm:abcd1234"]'
+    );
 
     // Leading/trailing slashes normalized + mixed set/unset PATCH generates BOTH set and unset in rollback
     const mixedPatch = await prepareRollbackPlan(client, {
@@ -646,7 +798,9 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
       payload: { disabled: true, comment: 'newly-added-comment', timeout: 300 },
       shortId: 'abcd1234',
     });
-    expect(mixedPatch.rollbackScript).toContain('/ip/firewall/address-list set [find .id="*1"] disabled=no');
+    expect(mixedPatch.rollbackScript).toContain(
+      '/ip/firewall/address-list set [find .id="*1"] disabled=no'
+    );
     expect(mixedPatch.rollbackScript).toContain('unset [find .id="*1"] comment');
     expect(mixedPatch.rollbackScript).toContain('unset [find .id="*1"] timeout');
   });
@@ -669,7 +823,11 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
     expect(recorder.enabled).toBe(true);
 
     // Test all 3 kinds (internal=1, server=2, client=3), ok=1 vs error=2, allowlist filter, secret scrub
-    const s1 = recorder.startSpan('op.internal', { 'mcp.tool.name': 'tool_a', 'forbidden.key': 'drop-me', 'mikrotik.http.status': 200 }, 'internal');
+    const s1 = recorder.startSpan(
+      'op.internal',
+      { 'mcp.tool.name': 'tool_a', 'forbidden.key': 'drop-me', 'mikrotik.http.status': 200 },
+      'internal'
+    );
     s1.end({ status: 'ok' });
 
     const s2 = recorder.startSpan('op.server', { 'mcp.method': 'POST' }, 'server');
@@ -682,7 +840,9 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
     expect(fetchMock).toHaveBeenCalled();
 
     const allSpans = receivedBodies.flatMap((b) => {
-      const rec = b as { resourceSpans?: Array<{ scopeSpans?: Array<{ spans?: Array<Record<string, unknown>> }> }> };
+      const rec = b as {
+        resourceSpans?: Array<{ scopeSpans?: Array<{ spans?: Array<Record<string, unknown>> }> }>;
+      };
       return rec.resourceSpans?.[0]?.scopeSpans?.[0]?.spans ?? [];
     });
     expect(allSpans.length).toBe(3);
@@ -696,7 +856,9 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
     expect(attrs1.some((a) => a.key === 'forbidden.key')).toBe(false);
     expect(byName('op.server').kind).toBe(2);
     expect((byName('op.server').status as { code: number; message?: string }).code).toBe(2);
-    expect((byName('op.server').status as { message?: string }).message).not.toContain('super-secret-token-value-12345');
+    expect((byName('op.server').status as { message?: string }).message).not.toContain(
+      'super-secret-token-value-12345'
+    );
     expect(byName('op.client').kind).toBe(3);
     expect((byName('op.client').status as { code: number }).code).toBe(0);
   });
@@ -815,11 +977,43 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
           routeros_version: '7.24.1',
           profile: 'all',
           score: 70,
-          summary: { total: 10, applicable: 10, passed: 4, failed: 2, warned: 1, skipped: 0, fail_closed: 3 },
+          summary: {
+            total: 10,
+            applicable: 10,
+            passed: 4,
+            failed: 2,
+            warned: 1,
+            skipped: 0,
+            fail_closed: 3,
+          },
           findings: [
-            { id: 'CIS-1.01', title: 'PassRule', category: 'base', severity: 'high', status: 'PASS', details: 'ok', remediation: '' },
-            { id: 'CIS-1.02', title: 'WarnRule', category: 'base', severity: 'medium', status: 'WARN', details: 'w', remediation: 'fix w' },
-            { id: 'CIS-1.03', title: 'FailClosedRule', category: 'base', severity: 'high', status: 'FAIL_CLOSED', details: 'fc', remediation: 'fix fc' },
+            {
+              id: 'CIS-1.01',
+              title: 'PassRule',
+              category: 'base',
+              severity: 'high',
+              status: 'PASS',
+              details: 'ok',
+              remediation: '',
+            },
+            {
+              id: 'CIS-1.02',
+              title: 'WarnRule',
+              category: 'base',
+              severity: 'medium',
+              status: 'WARN',
+              details: 'w',
+              remediation: 'fix w',
+            },
+            {
+              id: 'CIS-1.03',
+              title: 'FailClosedRule',
+              category: 'base',
+              severity: 'high',
+              status: 'FAIL_CLOSED',
+              details: 'fc',
+              remediation: 'fix fc',
+            },
           ],
         } as never,
       },
@@ -838,7 +1032,14 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
   it('kills docsGrounding.ts cache TTLs, parser, ranking weights, HTML extractor & fetch clamping mutants', async () => {
     const cache = new DocsIndexCache();
     expect(cache.get(1000)).toBeNull();
-    const items = [{ title: 'BGP', url: 'https://manual.mikrotik.com/docs/display/ROS/BGP', category: 'routing', summary: 'Border Gateway Protocol' }];
+    const items = [
+      {
+        title: 'BGP',
+        url: 'https://manual.mikrotik.com/docs/display/ROS/BGP',
+        category: 'routing',
+        summary: 'Border Gateway Protocol',
+      },
+    ];
     cache.set(items, 10_000);
     // Exact 24h TTL boundary: 86_400_000ms
     expect(cache.get(10_000 + 86_400_000 - 1)).toEqual(items);
@@ -863,54 +1064,89 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
     expect(calls).toBe(2);
 
     // parseLlmsTxt: categories, balanced parens, invalid lines, external URL rejection, colon summary vs no summary
-    const parsed = parseLlmsTxt([
-      'Plain intro line',
-      '##   ROUTING  ',
-      '- [ Bad unclosed](https://manual.mikrotik.com/docs/unclosed',
-      '- [No paren]https://manual.mikrotik.com/docs/x',
-      '- [External](https://evil.example/docs/x): blocked',
-      '  - [ BGP (v7) ]( https://manual.mikrotik.com/docs/spaces/ROS/pages/BGP_(v7) ) :  Full BGP guide  ',
-      '- [BGP Filter](https://manual.mikrotik.com/docs/spaces/ROS/pages/BGP+Filter) trailing without colon',
-      '- [OSPF](https://manual.mikrotik.com/docs/spaces/ROS/pages/OSPF): mentions bgp redistribution',
-      '## SECURITY',
-      '- [Firewall](https://manual.mikrotik.com/docs/spaces/ROS/pages/Firewall): packet filter',
-    ].join('\r\n'));
+    const parsed = parseLlmsTxt(
+      [
+        'Plain intro line',
+        '##   ROUTING  ',
+        '- [ Bad unclosed](https://manual.mikrotik.com/docs/unclosed',
+        '- [No paren]https://manual.mikrotik.com/docs/x',
+        '- [External](https://evil.example/docs/x): blocked',
+        '  - [ BGP (v7) ]( https://manual.mikrotik.com/docs/spaces/ROS/pages/BGP_(v7) ) :  Full BGP guide  ',
+        '- [BGP Filter](https://manual.mikrotik.com/docs/spaces/ROS/pages/BGP+Filter) trailing without colon',
+        '- [OSPF](https://manual.mikrotik.com/docs/spaces/ROS/pages/OSPF): mentions bgp redistribution',
+        '## SECURITY',
+        '- [Firewall](https://manual.mikrotik.com/docs/spaces/ROS/pages/Firewall): packet filter',
+      ].join('\r\n')
+    );
     expect(parsed).toEqual([
-      { title: 'BGP (v7)', url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/BGP_(v7)', category: 'routing', summary: 'Full BGP guide' },
-      { title: 'BGP Filter', url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/BGP+Filter', category: 'routing', summary: '' },
-      { title: 'OSPF', url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/OSPF', category: 'routing', summary: 'mentions bgp redistribution' },
-      { title: 'Firewall', url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/Firewall', category: 'security', summary: 'packet filter' },
+      {
+        title: 'BGP (v7)',
+        url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/BGP_(v7)',
+        category: 'routing',
+        summary: 'Full BGP guide',
+      },
+      {
+        title: 'BGP Filter',
+        url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/BGP+Filter',
+        category: 'routing',
+        summary: '',
+      },
+      {
+        title: 'OSPF',
+        url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/OSPF',
+        category: 'routing',
+        summary: 'mentions bgp redistribution',
+      },
+      {
+        title: 'Firewall',
+        url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/Firewall',
+        category: 'security',
+        summary: 'packet filter',
+      },
     ]);
 
     // searchMikrotikDocs ranking: exact match > startsWith > token-in-title > token-in-summary; category filter; clamping [1..10]
     const liveCache = new DocsIndexCache();
-    const okFetch = vi.fn(async () => new Response(
-      [
-        '## ROUTING',
-        '- [OSPF](https://manual.mikrotik.com/docs/spaces/ROS/pages/OSPF): bgp summary only',
-        '- [Advanced BGP](https://manual.mikrotik.com/docs/spaces/ROS/pages/Adv): routing',
-        '- [BGP Filters](https://manual.mikrotik.com/docs/spaces/ROS/pages/BGPF): routing',
-        '- [BGP](https://manual.mikrotik.com/docs/spaces/ROS/pages/BGP): exact',
-        '## SECURITY',
-        '- [BGP Sec](https://manual.mikrotik.com/docs/spaces/ROS/pages/BGPSec): sec',
-      ].join('\n'),
-      { status: 200 }
-    )) as unknown as typeof fetch;
+    const okFetch = vi.fn(
+      async () =>
+        new Response(
+          [
+            '## ROUTING',
+            '- [OSPF](https://manual.mikrotik.com/docs/spaces/ROS/pages/OSPF): bgp summary only',
+            '- [Advanced BGP](https://manual.mikrotik.com/docs/spaces/ROS/pages/Adv): routing',
+            '- [BGP Filters](https://manual.mikrotik.com/docs/spaces/ROS/pages/BGPF): routing',
+            '- [BGP](https://manual.mikrotik.com/docs/spaces/ROS/pages/BGP): exact',
+            '## SECURITY',
+            '- [BGP Sec](https://manual.mikrotik.com/docs/spaces/ROS/pages/BGPSec): sec',
+          ].join('\n'),
+          { status: 200 }
+        )
+    ) as unknown as typeof fetch;
 
-    const ranked = await searchMikrotikDocs(liveCache, { query: '  BGP  ', category: 'ROUTING', max_results: 10 }, okFetch);
+    const ranked = await searchMikrotikDocs(
+      liveCache,
+      { query: '  BGP  ', category: 'ROUTING', max_results: 10 },
+      okFetch
+    );
     expect(ranked.source).toBe('live');
     expect(ranked.query).toBe('BGP');
     const titles = (ranked.results as Array<{ title: string }>).map((e) => e.title);
     expect(titles).toEqual(['BGP', 'BGP Filters', 'Advanced BGP', 'OSPF']);
 
     // Second call hits cache & clamps max_results=0 -> 1
-    const cachedRes = await searchMikrotikDocs(liveCache, { query: 'bgp', max_results: 0 }, okFetch);
+    const cachedRes = await searchMikrotikDocs(
+      liveCache,
+      { query: 'bgp', max_results: 0 },
+      okFetch
+    );
     expect(cachedRes.source).toBe('cache');
     expect(cachedRes.total_returned).toBe(1);
 
     // Non-200 status falls back to offline_fallback & triggers negative cooldown
     const failCache = new DocsIndexCache();
-    const errFetch = vi.fn(async () => new Response('down', { status: 503 })) as unknown as typeof fetch;
+    const errFetch = vi.fn(
+      async () => new Response('down', { status: 503 })
+    ) as unknown as typeof fetch;
     const fb1 = await searchMikrotikDocs(failCache, { query: 'wireguard' }, errFetch);
     expect(fb1.source).toBe('offline_fallback');
     const fb2 = await searchMikrotikDocs(failCache, { query: 'wireguard' }, errFetch);
@@ -919,33 +1155,95 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
 
     // extractReadableDocText: plain markdown untouched; HTML stripped, entities decoded, unclosed <script> truncated
     expect(extractReadableDocText('# Markdown Heading\nBody')).toBe('# Markdown Heading\nBody');
-    const htmlDoc = '  <!DOCTYPE html><html><head><title>Hidden</title></head><body><style>.a{}</style><p>Hello&nbsp;&amp;&lt;tag&gt;&quot;q&quot;&#39;s&#39;</p><div>Line\t\t2</div><li>Item 3</li><script>var secret = 1;</body></html>';
+    const htmlDoc =
+      '  <!DOCTYPE html><html><head><title>Hidden</title></head><body><style>.a{}</style><p>Hello&nbsp;&amp;&lt;tag&gt;&quot;q&quot;&#39;s&#39;</p><div>Line\t\t2</div><li>Item 3</li><script>var secret = 1;</body></html>';
     expect(extractReadableDocText(htmlDoc)).toBe('Hello &<tag>"q"\'s\'\nLine 2\nItem 3');
     expect(extractReadableDocText('<HTML><BODY>Keep</BODY></HTML>')).toBe('Keep');
 
     // getMikrotikDocTopic: max_characters clamped to 256 & throws on HTTP error
     const bigBody = 'A'.repeat(400);
-    const topicFetch = vi.fn(async () => new Response(bigBody, { status: 200 })) as unknown as typeof fetch;
+    const topicFetch = vi.fn(
+      async () => new Response(bigBody, { status: 200 })
+    ) as unknown as typeof fetch;
     const topic = await getMikrotikDocTopic(
-      { doc_path_or_url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/BGP', max_characters: 50 },
+      {
+        doc_path_or_url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/BGP',
+        max_characters: 50,
+      },
       topicFetch
     );
     expect(String(topic.content)).toHaveLength(256);
     expect(topic.truncated).toBe(true);
 
-    const badTopicFetch = vi.fn(async () => new Response('missing', { status: 404 })) as unknown as typeof fetch;
+    const badTopicFetch = vi.fn(
+      async () => new Response('missing', { status: 404 })
+    ) as unknown as typeof fetch;
     await expect(
-      getMikrotikDocTopic({ doc_path_or_url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/Missing' }, badTopicFetch)
+      getMikrotikDocTopic(
+        { doc_path_or_url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/Missing' },
+        badTopicFetch
+      )
     ).rejects.toThrow(/HTTP 404/);
   });
 
   it('kills diagnostics/l1.ts flags, degraded speeds, fallback stats, traffic/rate batching & 32-item truncation mutants', async () => {
     const mock = new MockRouterOsServer({ identity: 'l1-mut-01' });
     mock.state.tables.interface = [
-      { '.id': '*1', name: 'ether1', running: 'true', dynamic: 'true', disabled: 'false', invalid: 'false', mtu: '1500', l2mtu: '1598', 'rx-error': '2', 'tx-error': '0', 'rx-drop': '0', 'tx-drop': '3', 'link-downs': '1' },
-      { '.id': '*2', name: 'ether2', running: 'false', dynamic: 'false', disabled: 'true', invalid: 'true', mtu: '1500', l2mtu: '1598', 'rx-error': '0', 'tx-error': '0', 'rx-drop': '0', 'tx-drop': '0', 'link-downs': '0' },
-      { '.id': '*3', name: 'ether3', running: 'true', dynamic: 'false', disabled: 'false', invalid: 'false', mtu: '1500', l2mtu: '1598', 'rx-error': '0', 'tx-error': '0', 'rx-drop': '0', 'tx-drop': '0', 'link-downs': '0' },
-      { '.id': '*4', name: '', running: 'false', dynamic: 'false', disabled: 'false', invalid: 'false', mtu: '1500', l2mtu: '1598' },
+      {
+        '.id': '*1',
+        name: 'ether1',
+        running: 'true',
+        dynamic: 'true',
+        disabled: 'false',
+        invalid: 'false',
+        mtu: '1500',
+        l2mtu: '1598',
+        'rx-error': '2',
+        'tx-error': '0',
+        'rx-drop': '0',
+        'tx-drop': '3',
+        'link-downs': '1',
+      },
+      {
+        '.id': '*2',
+        name: 'ether2',
+        running: 'false',
+        dynamic: 'false',
+        disabled: 'true',
+        invalid: 'true',
+        mtu: '1500',
+        l2mtu: '1598',
+        'rx-error': '0',
+        'tx-error': '0',
+        'rx-drop': '0',
+        'tx-drop': '0',
+        'link-downs': '0',
+      },
+      {
+        '.id': '*3',
+        name: 'ether3',
+        running: 'true',
+        dynamic: 'false',
+        disabled: 'false',
+        invalid: 'false',
+        mtu: '1500',
+        l2mtu: '1598',
+        'rx-error': '0',
+        'tx-error': '0',
+        'rx-drop': '0',
+        'tx-drop': '0',
+        'link-downs': '0',
+      },
+      {
+        '.id': '*4',
+        name: '',
+        running: 'false',
+        dynamic: 'false',
+        disabled: 'false',
+        invalid: 'false',
+        mtu: '1500',
+        l2mtu: '1598',
+      },
     ];
     mock.state.tables['interface/ethernet'] = [
       { '.id': '*1', name: 'ether1', 'auto-negotiation': 'yes', 'rx-fcs-error': '4' },
@@ -957,8 +1255,19 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
       { rate: '100Mbps' },
     ]);
     mock.customPostHandlers.set('interface/monitor-traffic', () => [
-      { 'rx-bits-per-second': '12000', 'tx-bits-per-second': '34000', 'rx-packets-per-second': '10', 'tx-packets-per-second': '20' },
-      { name: 'ether3', 'rx-bits-per-second': '500', 'tx-bits-per-second': '600', 'rx-packets-per-second': '1', 'tx-packets-per-second': '2' },
+      {
+        'rx-bits-per-second': '12000',
+        'tx-bits-per-second': '34000',
+        'rx-packets-per-second': '10',
+        'tx-packets-per-second': '20',
+      },
+      {
+        name: 'ether3',
+        'rx-bits-per-second': '500',
+        'tx-bits-per-second': '600',
+        'rx-packets-per-second': '1',
+        'tx-packets-per-second': '2',
+      },
     ]);
     await mock.start();
     closables.push(mock);

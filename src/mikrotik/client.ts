@@ -494,7 +494,10 @@ export class MikrotikRestClient {
     this.circuitBreaker.recordNonTrippingResponse();
   }
 
-  private startRestClientSpan(method: Dispatcher.HttpMethod, restPath: string): ActiveOtlpSpan | undefined {
+  private startRestClientSpan(
+    method: Dispatcher.HttpMethod,
+    restPath: string
+  ): ActiveOtlpSpan | undefined {
     return this.otlpRecorder?.startSpan(
       'mikrotik.rest.request',
       {
@@ -576,7 +579,10 @@ export class MikrotikRestClient {
     }
   }
 
-  private unwrapSendError(err: unknown, signal: AbortSignal): MikrotikRestError | ResponseTooLargeError {
+  private unwrapSendError(
+    err: unknown,
+    signal: AbortSignal
+  ): MikrotikRestError | ResponseTooLargeError {
     if (err instanceof ResponseTooLargeError) {
       return err;
     }

@@ -6,9 +6,9 @@
 
 Esta guía documenta tres flujos operativos clave:
 
-1. Ejecutar la **suite automatizada en vivo de 30 escenarios** (`scripts/live-chr-suite.mjs`) más los **Escenarios manuales `v1.3.0` 31–35** contra dispositivos de laboratorio MikroTik Cloud Hosted Router (CHR), incluyendo rollback `place-before` en tablas ordenadas, transacciones multi-paso `:do {} on-error={}` + `verify_ping_target`, `/rest/console/inspect`, auto-remediación CIS y exportación CLI SARIF 2.1.0.
+1. Ejecutar la **suite automatizada de 35 escenarios** (`scripts/live-chr-suite.mjs`, incluyendo el modo offline `--self-test-mock` y laboratorio MikroTik CHR real cubriendo rollback `place-before`, transacciones multi-paso `:do {} on-error={}` + `verify_ping_target`, `/rest/console/inspect`, `remote_syslog_siem` UDP syslog, auto-remediación CIS, spans OTLP, widgets UI y exportación CLI SARIF 2.1.0).
 2. Ejecutar la **prueba limpia de instalación desde `npmjs.org`** (`scripts/smoke-npmjs-install.sh`) sin montar ningún archivo local ni `node_modules`.
-3. Publicar una versión certificada `v1.3.0` en **npmjs**, en el **Official MCP Registry** y como imagen **OCI en GHCR** (`ghcr.io/tecno-consultores/mcp-mikrotik-rest`).
+3. Publicar una versión certificada `v1.4.0` en **npmjs** y en el **Official MCP Registry** (política exclusiva `npmjs`; `Dockerfile` es solo para compilación local).
 
 ---
 
@@ -21,24 +21,34 @@ mkdir -p -m 0700 .local-lab
 chmod 600 .local-lab/routers.csv
 ```
 
-Columnas esperadas del CSV:
+Columnas esperadas del CSV — se admiten automáticamente ambos formatos **6 columnas** (compacto) y **10 columnas** (flota extendida):
 
 ```csv
+# Formato de 6 columnas
 router_id,role,host,port,ros_user,ros_password
 r1,EDGE_BGP,10.250.3.41,443,rosgrid_agent,<lab-password>
 r5,ACCESS,10.250.3.45,443,rosgrid_agent,<lab-password>
 r6,ACCESS,10.250.3.46,443,rosgrid_agent,<lab-password>
+
+# Formato de 10 columnas (metadatos de flota extendidos)
+router_id,name,role,host,port,ros_user,ros_password,allow_writes,tags,tls_fingerprint_sha256
+r1,Edge BGP 01,EDGE_BGP,10.250.3.41,443,rosgrid_agent,<lab-password>,false,"edge,lab",
 ```
 
 > **Advertencia:** Incluye únicamente routers CHR dedicados de laboratorio en `--write-routers`. Nunca ejecutes pruebas de mutación en vivo contra routers en producción.
 
 ---
 
-## 2. Ejecución de la Suite de 30 Escenarios en Vivo (Regla Cero Docker)
+## 2. Ejecución de la Suite Automatizada de 35 Escenarios (Regla Cero Docker)
 
-Ejecuta el servidor MCP compilado dentro de un contenedor Docker efímero no-root con red de host (para alcanzar la subred del laboratorio) y cero escrituras en el host:
+Ejecuta el servidor MCP compilado dentro de un contenedor Docker efímero no-root — ya sea contra tu laboratorio real (`--network host`) o 100% offline contra la flota mock hermética integrada (`--self-test-mock`, verificada en `tests/integration/liveChrSelfTest.test.ts`):
 
 ```bash
+# Auto-prueba hermética offline (35/35 escenarios contra MockRouterOsServer + syslog UDP/OTLP local)
+QA_UID="$(id -u)" QA_GID="$(id -g)" docker compose -f docker-compose.qa.yml run --rm -T qa-runner \
+  sh -c "pnpm run build && node scripts/live-chr-suite.mjs --self-test-mock"
+
+# Verificación en vivo contra laboratorio CHR
 docker run --rm --restart=no \
   --cap-drop=ALL --security-opt=no-new-privileges:true \
   --user "$(id -u):$(id -g)" \
@@ -52,7 +62,7 @@ docker run --rm --restart=no \
 
 Agrega `--offline-external` si el entorno del laboratorio no tiene salida a Internet (omite las consultas en vivo a NIST NVD y `manual.mikrotik.com`, manteniendo activas todas las pruebas contra RouterOS).
 
-### Cobertura de los 30 Escenarios Automatizados
+### Cobertura de los 35 Escenarios Automatizados
 
 | Categoría                      | Escenarios Verificados                                                                                                                                                                                                                                                                                    |
 | ------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -74,9 +84,9 @@ Agrega `--offline-external` si el entorno del laboratorio no tiene salida a Inte
 
 ---
 
-## 3. Escenarios Manuales de Verificación en CHR Vivo 31–35 (`v1.3.0`)
+## 3. Escenarios Automatizados y en CHR Vivo 31–35 (`v1.4.0`)
 
-Ejecuta estos 5 escenarios manuales cuando tu laboratorio dedicado de 6 CHRs (`r1..r6` / `r5-branch`) esté en línea para verificar de punta a punta las capacidades `v1.3.0` sobre RouterOS `v7.x` real:
+Los escenarios **31–35** están ahora automatizados dentro de `scripts/live-chr-suite.mjs` (tanto en modo `--self-test-mock` como contra tu laboratorio real de 6 CHRs `r1..r6` / `r5-branch`), verificando rollback `place-before`, transacciones multi-paso LIFO con `verify_ping_target`, `/rest/console/inspect`, auto-remediación CIS + `remote_syslog_siem` UDP syslog, exportación SARIF 2.1.0/RoSGrid, trazas OTLP y widgets UI WCAG 2.1 AA:
 
 ### Escenario 31 — Borrado de Regla Intermedia en `/ip/firewall/filter` con Auto-Rollback 30s y `place-before` (`r5-branch`)
 
@@ -124,16 +134,16 @@ Ejecuta estos 5 escenarios manuales cuando tu laboratorio dedicado de 6 CHRs (`r
 Valida que cualquier máquina nueva que instale directamente desde `registry.npmjs.org` funciona de punta a punta (contenedor Docker no-root en `/tmp` sin código local ni `node_modules` montados):
 
 ```bash
-./scripts/smoke-npmjs-install.sh        # Prueba @latest desde registry.npmjs.org (o pasa una versión ej. 1.3.0)
+./scripts/smoke-npmjs-install.sh        # Prueba @latest desde registry.npmjs.org (o pasa una versión ej. 1.4.0)
 # O vía Makefile:
 make smoke-npm
 ```
 
 ---
 
-## 5. Publicación de `v1.3.0` en npmjs, Official MCP Registry y GHCR OCI
+## 5. Publicación de `v1.4.0` en npmjs y Official MCP Registry (Política `npmjs`-Only)
 
-Las publicaciones pueden ejecutarse **100% en Docker local efímero no-root** (`./scripts/publicar-mcp.sh --registry`) hacia **npmjs.org** + **Official MCP Registry** (`https://registry.modelcontextprotocol.io`), o mediante el workflow de GitHub Actions fijado por SHA-40 (`.github/workflows/publish.yml`, disparado en tags `v*`) que publica en **npmjs con OIDC provenance** y construye/sube la imagen **OCI no-root `UID 10001` en GHCR** (`ghcr.io/tecno-consultores/mcp-mikrotik-rest:1.3.0`).
+Las publicaciones se distribuyen exclusivamente como paquete npm firmado `@sinfallas/mcp-mikrotik-rest` en `npmjs.org` + **Official MCP Registry** (`https://registry.modelcontextprotocol.io`; no se publica ninguna imagen Docker/OCI en GHCR ni Docker Hub, mientras `Dockerfile` permanece disponible para compilación local). Puedes publicar **100% en Docker local efímero no-root** (`./scripts/publicar-mcp.sh --registry`) o mediante el workflow de GitHub Actions fijado por SHA-40 (`.github/workflows/publish.yml`, disparado en tags `v*`) con OIDC provenance en npmjs.
 
 ### Prerrequisitos para Publicación en Docker Local
 
@@ -144,7 +154,7 @@ Las publicaciones pueden ejecutarse **100% en Docker local efímero no-root** (`
 2. **Completa los dos tokens requeridos en `.env`:**
    - `NPM_TOKEN`: Granular Access Token en `https://www.npmjs.com/settings/<usuario>/tokens` con permiso **Read and write** sobre `@sinfallas` y la casilla **[x] Bypass two-factor authentication (2FA)** marcada.
    - `MCP_GITHUB_TOKEN`: GitHub Classic PAT en `https://github.com/settings/tokens` con el scope exclusivo `read:org` (autoriza el namespace `io.github.tecno-consultores/mcp-mikrotik-rest` en `registry.modelcontextprotocol.io`).
-3. **Árbol Git Limpio y Paridad de 6 Manifiestos:** Confirma que `make sync-governance` aprueba en `package.json`, `server.json` (entradas `npm` y `oci`), `.claude-plugin/{plugin,marketplace}.json`, `gemini-extension.json` y `architecture/mcp-mikrotik-rest.calm.json` con versión `1.3.0`.
+3. **Árbol Git Limpio y Paridad de 6 Manifiestos:** Confirma que `make sync-governance` aprueba en `package.json`, `server.json` (paquete único `npm`, política `npmjs`-only), `.claude-plugin/{plugin,marketplace}.json`, `gemini-extension.json` y `architecture/mcp-mikrotik-rest.calm.json` con versión `1.4.0`.
 
 ### Comandos de Publicación (Regla Cero Docker Local)
 
@@ -162,7 +172,7 @@ Las publicaciones pueden ejecutarse **100% en Docker local efímero no-root** (`
 ### Verificación Post-Publicación
 
 ```bash
-npx -y @sinfallas/mcp-mikrotik-rest@1.3.0 --version
-npx -y @sinfallas/mcp-mikrotik-rest@1.3.0 mcp-config --client claude-desktop
+npx -y @sinfallas/mcp-mikrotik-rest@1.4.0 --version
+npx -y @sinfallas/mcp-mikrotik-rest@1.4.0 mcp-config --client claude-desktop
 curl -fsSL "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.tecno-consultores/mcp-mikrotik-rest"
 ```

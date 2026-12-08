@@ -68,7 +68,10 @@ function normalizeTopicQueryTokens(topics: string | readonly string[] | undefine
   return list.map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0);
 }
 
-function matchesTopicsFilter(topicsText: string, topics: string | readonly string[] | undefined): boolean {
+function matchesTopicsFilter(
+  topicsText: string,
+  topics: string | readonly string[] | undefined
+): boolean {
   const wanted = normalizeTopicQueryTokens(topics);
   if (wanted.length === 0) {
     return true;
@@ -91,7 +94,10 @@ function matchesLogText(
 
 function matchesLogRow(row: Record<string, unknown>, filter: RouterLogsFilter): boolean {
   const topicsText = normalizeTopicsString(row.topics);
-  if (filter.severity_min && inferLogSeverityRank(topicsText) < SEVERITY_RANK[filter.severity_min]) {
+  if (
+    filter.severity_min &&
+    inferLogSeverityRank(topicsText) < SEVERITY_RANK[filter.severity_min]
+  ) {
     return false;
   }
   return matchesLogText(row, topicsText, filter);

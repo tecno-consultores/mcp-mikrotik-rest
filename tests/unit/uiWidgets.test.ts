@@ -14,7 +14,10 @@ import {
 } from '../../src/mcp/uiWidgets.js';
 import type { CisDirectiveFinding } from '../../src/services/cis/types.js';
 
-function makeFinding(idx: number, status: 'FAIL' | 'FAIL_CLOSED' | 'WARN' | 'PASS'): CisDirectiveFinding {
+function makeFinding(
+  idx: number,
+  status: 'FAIL' | 'FAIL_CLOSED' | 'WARN' | 'PASS'
+): CisDirectiveFinding {
   return {
     id: `CIS-1.${String(idx).padStart(2, '0')}`,
     category: 'base',
@@ -82,7 +85,9 @@ describe('Task 9: Interactive L2 SVG & CIS Scorecard Widgets with SHA-256 CSP', 
             edges: [],
           },
         ],
-        unreachable_routers: [{ router_id: 'branch-off', error: 'timeout bearer-secret-1234567890' }],
+        unreachable_routers: [
+          { router_id: 'branch-off', error: 'timeout bearer-secret-1234567890' },
+        ],
       },
       { generatedAt: '2026-12-08T15:00:00.000Z' }
     );

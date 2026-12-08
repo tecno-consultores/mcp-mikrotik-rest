@@ -39,7 +39,11 @@ TRIVY_IMAGE="aquasec/trivy@sha256:8f6bb947dbc528902e11f2f5be52f7b519f6a39d5d148f
 QA_UID="$(id -u)"
 QA_GID="$(id -g)"
 TRIVY_CACHE="${HOME}/.cache/trivy"
-mkdir -p "${TRIVY_CACHE}"
+mkdir -p "${TRIVY_CACHE}" 2>/dev/null || true
+if [ ! -w "${TRIVY_CACHE}" ]; then
+  TRIVY_CACHE="${HOME}/.cache/trivy-qa-${QA_UID}"
+  mkdir -p "${TRIVY_CACHE}"
+fi
 
 if command -v git >/dev/null 2>&1 && git -C "${REPO_ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
   for env_candidate in .env .env.local .env.deploy; do

@@ -572,7 +572,8 @@ function remediateCis114(
         makeManualDirective(finding, {
           category: 'manual_configuration',
           affected_menu: 'system/ntp/client',
-          reason: 'Provide ntp_servers (1..4 IPs or hostnames) because router has no NTP servers configured.',
+          reason:
+            'Provide ntp_servers (1..4 IPs or hostnames) because router has no NTP servers configured.',
         }),
       ],
     };
@@ -600,7 +601,8 @@ function remediateCis115(
         makeManualDirective(finding, {
           category: 'manual_configuration',
           affected_menu: 'system/logging/action',
-          reason: 'Provide syslog_server (non-loopback SIEM address) to auto-configure remote syslog.',
+          reason:
+            'Provide syslog_server (non-loopback SIEM address) to auto-configure remote syslog.',
         }),
       ],
     };
@@ -774,11 +776,9 @@ const AUTO_TRANSLATORS: Readonly<Record<string, AutoTranslator>> = Object.freeze
   'CIS-1.06': remediateCis106,
   'CIS-1.08': remediateCis108,
   'CIS-1.09': remediateCis109,
-  'CIS-1.10': singletonTranslator(
-    'Disable /tool/bandwidth-server.',
-    'tool/bandwidth-server/set',
-    { enabled: 'false' }
-  ),
+  'CIS-1.10': singletonTranslator('Disable /tool/bandwidth-server.', 'tool/bandwidth-server/set', {
+    enabled: 'false',
+  }),
   'CIS-1.11': singletonTranslator('Disable DNS allow-remote-requests.', 'ip/dns/set', {
     'allow-remote-requests': 'false',
   }),
@@ -858,7 +858,10 @@ function isRedundantCis106OnDisabledService(
   return acc.disabledServicePaths.has(normalizeStepPath(proposal.step.rosPath));
 }
 
-function trackDisabledServiceIfCis104(proposal: CisRemediationProposal, acc: BatchAccumulator): void {
+function trackDisabledServiceIfCis104(
+  proposal: CisRemediationProposal,
+  acc: BatchAccumulator
+): void {
   if (proposal.control_id === 'CIS-1.04' && proposal.step.payload.disabled === 'true') {
     acc.disabledServicePaths.add(normalizeStepPath(proposal.step.rosPath));
   }

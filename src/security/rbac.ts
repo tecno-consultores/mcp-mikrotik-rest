@@ -355,7 +355,11 @@ function resolveSupportedJwtAlg(key: crypto.KeyObject, filePath: string): JwtSup
 
 function loadJwtVerifier(
   pubkeyPath: string,
-  options: { readonly issuer?: string; readonly audience?: string; readonly skipPermsCheck: boolean }
+  options: {
+    readonly issuer?: string;
+    readonly audience?: string;
+    readonly skipPermsCheck: boolean;
+  }
 ): LoadedJwtVerifier {
   assertRegularFileForRbac(pubkeyPath, 'JWT public key', options.skipPermsCheck);
   const pemText = fs.readFileSync(pubkeyPath, 'utf8');

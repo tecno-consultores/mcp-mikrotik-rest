@@ -318,18 +318,41 @@ export interface DirectCliIo {
 
 function writeDirectCliResult(result: CliCommandOutput, io: DirectCliIo): void {
   if (result.isError) {
-    (io.stderr ?? ((s: string): void => { process.stderr.write(s); }))(result.output);
+    (
+      io.stderr ??
+      ((s: string): void => {
+        process.stderr.write(s);
+      })
+    )(result.output);
   } else {
-    (io.stdout ?? ((s: string): void => { process.stdout.write(s); }))(result.output);
+    (
+      io.stdout ??
+      ((s: string): void => {
+        process.stdout.write(s);
+      })
+    )(result.output);
   }
-  (io.exit ?? ((code: number): void => { process.exit(code); }))(result.exitCode);
+  (
+    io.exit ??
+    ((code: number): void => {
+      process.exit(code);
+    })
+  )(result.exitCode);
 }
 
 function handleDirectCliFatal(err: unknown, io: DirectCliIo): void {
-  (io.stderr ?? ((s: string): void => { process.stderr.write(s); }))(
-    `Fatal error: ${redactErrorMessage(err)}\n`
-  );
-  (io.exit ?? ((code: number): void => { process.exit(code); }))(1);
+  (
+    io.stderr ??
+    ((s: string): void => {
+      process.stderr.write(s);
+    })
+  )(`Fatal error: ${redactErrorMessage(err)}\n`);
+  (
+    io.exit ??
+    ((code: number): void => {
+      process.exit(code);
+    })
+  )(1);
 }
 
 export async function runDirectCliEntrypoint(

@@ -931,11 +931,13 @@ async function runTransportWithTimeout(
     }, timeoutMs);
     timer.unref();
   });
-  const handlePromise = transport.handleRequest(ctx.req, ctx.res, parsedBody).catch((err: unknown) => {
-    if (!ctx.res.headersSent) {
-      throw err;
-    }
-  });
+  const handlePromise = transport
+    .handleRequest(ctx.req, ctx.res, parsedBody)
+    .catch((err: unknown) => {
+      if (!ctx.res.headersSent) {
+        throw err;
+      }
+    });
   try {
     await Promise.race([handlePromise, timeoutPromise]);
   } finally {
@@ -1099,7 +1101,10 @@ function checkPreAuthGuards(
   }
   const origin = resolveValidatedOrigin(req, sec);
   if (origin === null) {
-    return { ok: false, denial: { status: 400, error: 'Bad Request: invalid or untrusted Host header.' } };
+    return {
+      ok: false,
+      denial: { status: 400, error: 'Bad Request: invalid or untrusted Host header.' },
+    };
   }
   return { ok: true, origin };
 }

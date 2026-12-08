@@ -286,9 +286,7 @@ function assertNoForbiddenScriptAttrs(
   }
 }
 
-function redactScriptAttrsInBeforeState(
-  before: Record<string, unknown>
-): Record<string, unknown> {
+function redactScriptAttrsInBeforeState(before: Record<string, unknown>): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(before)) {
     out[key] = isForbiddenScriptAttr(key) ? REDACTED_VALUE : value;
@@ -572,7 +570,10 @@ function tryBuildLoggingRuleRollback(
   payload: Record<string, unknown>,
   shortId: string
 ): { readonly rollbackScript: string; readonly enrichedPayload: Record<string, unknown> } | null {
-  if (readTrimmedStr(payload, 'action').length === 0 || readTrimmedStr(payload, 'topics').length === 0) {
+  if (
+    readTrimmedStr(payload, 'action').length === 0 ||
+    readTrimmedStr(payload, 'topics').length === 0
+  ) {
     return null;
   }
   const mergedPrefix = mergeSafeModeMarker(readTrimmedStr(payload, 'prefix'), shortId);
@@ -737,7 +738,10 @@ async function resolveOrderedDeleteAnchor(
   );
 }
 
-function buildBaseDeleteAddCli(target: ParsedMutationTarget, before: Record<string, unknown>): string {
+function buildBaseDeleteAddCli(
+  target: ParsedMutationTarget,
+  before: Record<string, unknown>
+): string {
   const writableEntries = Object.entries(before).filter(([k, v]) =>
     isWritableDeleteAttr(target.menuPath, k, v)
   );

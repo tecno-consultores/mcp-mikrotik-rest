@@ -284,7 +284,10 @@ describe('Wave 1 P0 Real-World Security, Timeout, CLI & CVE Hardening', () => {
       path.join(sharedHash, 'package.json'),
       JSON.stringify({ dependencies: { [PACKAGE_NAME]: '1.0.0', other: '1.0.0' } })
     );
-    const upg = await runUpgradeCli(['--cache-only', '--offline', '--json'], { homeDir: home, cwd });
+    const upg = await runUpgradeCli(['--cache-only', '--offline', '--json'], {
+      homeDir: home,
+      cwd,
+    });
     expect(upg.exitCode).toBe(0);
     expect(fs.existsSync(path.join(binDir, 'mcp-mikrotik-rest'))).toBe(false);
 

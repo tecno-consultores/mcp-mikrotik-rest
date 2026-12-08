@@ -4,10 +4,7 @@
 import { afterEach, describe, expect, it } from 'vitest';
 import { parseRuntimeEnv } from '../../src/config/env.js';
 import { loadFleetInventory } from '../../src/config/inventory.js';
-import {
-  createMikrotikRuntimeBundle,
-  startStatelessHttpMcpServer,
-} from '../../src/server.js';
+import { createMikrotikRuntimeBundle, startStatelessHttpMcpServer } from '../../src/server.js';
 import {
   OtlpConfigError,
   OtlpSpanRecorder,

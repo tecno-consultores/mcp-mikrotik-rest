@@ -129,7 +129,9 @@ function checkAnyOfBranches(
   if (!branches || branches.length === 0) {
     return [];
   }
-  const matched = branches.some((branch) => collectNodeErrors(value, branch, pathLabel).length === 0);
+  const matched = branches.some(
+    (branch) => collectNodeErrors(value, branch, pathLabel).length === 0
+  );
   return matched ? [] : [`${pathLabel}: did not satisfy any anyOf schema branch`];
 }
 

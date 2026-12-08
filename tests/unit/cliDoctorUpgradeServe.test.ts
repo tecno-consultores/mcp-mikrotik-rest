@@ -54,7 +54,11 @@ describe('Task 10: CLI serve, doctor --strict, and Live/Offline upgrade Semantic
     const cwd = makeTempDir('doc-strict-cwd-');
 
     // 1. Empty inventory: exit 0 default, exit 1 under --strict
-    const emptyDefault = await runDoctorCli(['--offline', '--json'], { homeDir: home, cwd, env: {} });
+    const emptyDefault = await runDoctorCli(['--offline', '--json'], {
+      homeDir: home,
+      cwd,
+      env: {},
+    });
     expect(emptyDefault.exitCode).toBe(0);
     const emptyStrict = await runDoctorCli(['--offline', '--strict', '--json'], {
       homeDir: home,
@@ -116,7 +120,13 @@ describe('Task 10: CLI serve, doctor --strict, and Live/Offline upgrade Semantic
 
     // 5. Respects NPM_CONFIG_CACHE, inspects workspace .agents/skills stamp, reports drift in text, fails under --strict
     const customCache = path.join(home, 'custom-npm-cache');
-    const hashPkgDir = path.join(customCache, '_npx', 'deadbeef', 'node_modules', ...PACKAGE_NAME.split('/'));
+    const hashPkgDir = path.join(
+      customCache,
+      '_npx',
+      'deadbeef',
+      'node_modules',
+      ...PACKAGE_NAME.split('/')
+    );
     fs.mkdirSync(hashPkgDir, { recursive: true });
     fs.writeFileSync(
       path.join(customCache, '_npx', 'deadbeef', 'package.json'),

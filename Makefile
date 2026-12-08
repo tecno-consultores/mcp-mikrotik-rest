@@ -93,7 +93,9 @@ qa-chaos: qa-build
 
 qa-zap: qa-build
 	mkdir -p reports
-	BDD_BEARER_TOKEN="fake-bdd-fixture-bearer-token-0123456789abcdef" $(COMPOSE_QA) up -d --wait qa-bdd-sut && $(COMPOSE_QA) --profile dast run --rm -T zap; \
+	@set -eu; \
+		export BDD_BEARER_TOKEN="fake-bdd-fixture-bearer-token-0123456789abcdef"; \
+		$(COMPOSE_QA) up -d --wait qa-bdd-sut && $(COMPOSE_QA) --profile dast run --rm -T zap; \
 		rc=$$?; \
 		$(COMPOSE_QA) --profile dast down --remove-orphans >/dev/null 2>&1 || true; \
 		exit $$rc
@@ -184,7 +186,9 @@ sync-governance:
 			".qa-11x.json", "AGENTS.md", ".agents/boundaries.json", \
 			"architecture/mcp-mikrotik-rest.calm.json", "server.json", \
 			".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", \
-			"gemini-extension.json", "README.md", "README.es.md", \
+			"gemini-extension.json", "GEMINI_EXTENSION.md", "GEMINI_EXTENSION.es.md", \
+			".github/CODEOWNERS", ".agents/scripts/certify_task_completion.sh", \
+			"scripts/generar-sbom-cyclonedx.sh", "README.md", "README.es.md", \
 			"CHANGELOG.md", "CHANGELOG.es.md", "TESTING.md", "TESTING.es.md", \
 			"SECURITY.md", "SECURITY.es.md", "ROADMAP.md", "ROADMAP.es.md" \
 		]; \

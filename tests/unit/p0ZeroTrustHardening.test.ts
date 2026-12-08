@@ -12,11 +12,7 @@ import { detectForbiddenSecretFlag, formatCliErrorOutput } from '../../src/cli/a
 import { runExportComplianceCli } from '../../src/cli/exportCompliance.js';
 import { parseRuntimeEnv } from '../../src/config/env.js';
 import { loadFleetInventory } from '../../src/config/inventory.js';
-import {
-  isIpAllowed,
-  parseCidrList,
-  parseClientIpForCidr,
-} from '../../src/security/httpAuth.js';
+import { isIpAllowed, parseCidrList, parseClientIpForCidr } from '../../src/security/httpAuth.js';
 import {
   BGP_COMMUNITY_ALLOWLIST,
   REDACTED_VALUE,
@@ -129,8 +125,18 @@ describe('Task 3: P0 Zero-Trust security, IPv6 %zone CIDR, redactor precision & 
     it('blocks output_file & save_golden_snapshot in read-only mode, requires baselinesDir containment, and preserves ppp_bras configured_secrets_count', async () => {
       const mock = new MockRouterOsServer();
       mock.state.tables['ppp/secret'] = [
-        { '.id': '*1', name: 'cust-01', password: 'fake-pppoe-password-0001', profile: 'plan-100m' },
-        { '.id': '*2', name: 'cust-02', password: 'fake-pppoe-password-0002', profile: 'plan-200m' },
+        {
+          '.id': '*1',
+          name: 'cust-01',
+          password: 'fake-pppoe-password-0001',
+          profile: 'plan-100m',
+        },
+        {
+          '.id': '*2',
+          name: 'cust-02',
+          password: 'fake-pppoe-password-0002',
+          profile: 'plan-200m',
+        },
       ];
       await mock.start();
       closables.push(mock);

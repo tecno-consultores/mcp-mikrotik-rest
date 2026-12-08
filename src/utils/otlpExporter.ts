@@ -35,7 +35,12 @@ export const OTLP_ALLOWED_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   'service.version',
 ]);
 
-const OTLP_LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
+const OTLP_LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
+  '127.0.0.1',
+  'localhost',
+  '[::1]',
+  '::1',
+]);
 const HEX_ID_RE = /^[0-9a-f]+$/i;
 const ALL_ZERO_RE = /^0+$/;
 const DEFAULT_MAX_QUEUE_SIZE = 256;
@@ -293,7 +298,10 @@ function msToUnixNanoString(ms: number): string {
   return (BigInt(safeMs) * 1_000_000n).toString();
 }
 
-function isNonZeroHexId(candidate: string | undefined, expectedLength: number): candidate is string {
+function isNonZeroHexId(
+  candidate: string | undefined,
+  expectedLength: number
+): candidate is string {
   return (
     typeof candidate === 'string' &&
     candidate.length === expectedLength &&

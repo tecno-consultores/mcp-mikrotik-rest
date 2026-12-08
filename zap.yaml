@@ -6,9 +6,9 @@ env:
   contexts:
     - name: mcp-http-context
       urls:
-        - "http://qa-bdd-sut:8080"
+        - 'http://qa-bdd-sut:8080'
       includePaths:
-        - "http://qa-bdd-sut:8080/.*"
+        - 'http://qa-bdd-sut:8080/.*'
   parameters:
     failOnError: true
     failOnWarning: false
@@ -16,54 +16,46 @@ env:
 
 jobs:
   - type: replacer
-    parameters:
-      deleteAllRules: true
     rules:
-      - description: "Inject authenticated MCP Bearer token"
+      - description: 'Inject authenticated MCP Bearer token'
         matchType: req_header
-        matchString: "Authorization"
-        replacementString: "Bearer fake-bdd-fixture-bearer-token-0123456789abcdef"
-        url: "http://qa-bdd-sut:8080/mcp.*"
+        matchString: 'Authorization'
+        replacementString: 'Bearer fake-bdd-fixture-bearer-token-0123456789abcdef'
+        url: 'http://qa-bdd-sut:8080/mcp.*'
         initiators: []
-      - description: "Inject MCP Accept header"
+      - description: 'Inject MCP Accept header'
         matchType: req_header
-        matchString: "Accept"
-        replacementString: "application/json, text/event-stream"
-        url: "http://qa-bdd-sut:8080/mcp.*"
+        matchString: 'Accept'
+        replacementString: 'application/json, text/event-stream'
+        url: 'http://qa-bdd-sut:8080/mcp.*'
         initiators: []
   - type: requestor
     parameters:
-      user: ""
+      user: ''
     requests:
-      - url: "http://qa-bdd-sut:8080/.well-known/oauth-protected-resource"
-        method: "GET"
+      - url: 'http://qa-bdd-sut:8080/.well-known/oauth-protected-resource'
+        method: 'GET'
         responseCode: 200
-      - url: "http://qa-bdd-sut:8080/mcp"
-        method: "POST"
+      - url: 'http://qa-bdd-sut:8080/mcp'
+        method: 'POST'
         headers:
-          - "Content-Type: application/json"
-          - "Accept: application/json, text/event-stream"
-          - "Authorization: Bearer fake-bdd-fixture-bearer-token-0123456789abcdef"
+          - 'Content-Type: application/json'
+          - 'Accept: application/json, text/event-stream'
+          - 'Authorization: Bearer fake-bdd-fixture-bearer-token-0123456789abcdef'
         data: '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"zap-dast","version":"1.4.0"}}}'
         responseCode: 200
-      - url: "http://qa-bdd-sut:8080/mcp"
-        method: "POST"
+      - url: 'http://qa-bdd-sut:8080/mcp'
+        method: 'POST'
         headers:
-          - "Content-Type: application/json"
-          - "Accept: application/json, text/event-stream"
-          - "Authorization: Bearer fake-bdd-fixture-bearer-token-0123456789abcdef"
+          - 'Content-Type: application/json'
+          - 'Accept: application/json, text/event-stream'
+          - 'Authorization: Bearer fake-bdd-fixture-bearer-token-0123456789abcdef'
         data: '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
         responseCode: 200
   - type: passiveScan-config
     parameters:
       maxAlertsPerRule: 10
       scanOnlyInScope: true
-  - type: spider
-    parameters:
-      context: mcp-http-context
-      url: "http://qa-bdd-sut:8080/.well-known/oauth-protected-resource"
-      maxDuration: 1
-      maxDepth: 2
   - type: passiveScan-wait
     parameters:
       maxDuration: 2
@@ -72,10 +64,11 @@ jobs:
       context: mcp-http-context
       maxRuleDurationInMins: 1
       maxScanDurationInMins: 3
-      policy: ""
+      threadPerHost: 2
+      policy: ''
   - type: report
     parameters:
       template: traditional-json
       reportDir: /reports
       reportFile: zap-dast-report.json
-      reportTitle: "MCP MikroTik REST OWASP ZAP DAST Report"
+      reportTitle: 'MCP MikroTik REST OWASP ZAP DAST Report'

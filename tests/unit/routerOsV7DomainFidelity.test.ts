@@ -181,8 +181,22 @@ describe('Task 6: RouterOS v7 Domain Fidelity (Normalizers, Probes, L1/QSFP, Hig
   it('batches L1 ethernet monitor before only_anomalies (RB5009 auto-neg) + traffic in 1 call, and reports QSFP worst-lane overload, max bias & empty SFP cage', async () => {
     const mock = await startMock();
     mock.state.tables.interface = [
-      { '.id': '*1', name: 'ether1', running: 'true', disabled: 'false', mtu: '1500', l2mtu: '1598' },
-      { '.id': '*2', name: 'ether2', running: 'true', disabled: 'false', mtu: '1500', l2mtu: '1598' },
+      {
+        '.id': '*1',
+        name: 'ether1',
+        running: 'true',
+        disabled: 'false',
+        mtu: '1500',
+        l2mtu: '1598',
+      },
+      {
+        '.id': '*2',
+        name: 'ether2',
+        running: 'true',
+        disabled: 'false',
+        mtu: '1500',
+        l2mtu: '1598',
+      },
     ];
     mock.state.tables['interface/ethernet'] = [
       {
@@ -235,15 +249,13 @@ describe('Task 6: RouterOS v7 Domain Fidelity (Normalizers, Probes, L1/QSFP, Hig
 
     mock.customPostHandlers.set('interface/monitor-traffic', (body) => {
       trafficMonitorCalls += 1;
-      return (typeof body.interface === 'string' ? body.interface : '')
-        .split(',')
-        .map((name) => ({
-          name,
-          'rx-bits-per-second': '1250000',
-          'tx-bits-per-second': '2500000',
-          'rx-packets-per-second': '120',
-          'tx-packets-per-second': '240',
-        }));
+      return (typeof body.interface === 'string' ? body.interface : '').split(',').map((name) => ({
+        name,
+        'rx-bits-per-second': '1250000',
+        'tx-bits-per-second': '2500000',
+        'rx-packets-per-second': '120',
+        'tx-packets-per-second': '240',
+      }));
     });
 
     const { client } = makeSingleClient(mock);
@@ -424,7 +436,13 @@ describe('Task 6: RouterOS v7 Domain Fidelity (Normalizers, Probes, L1/QSFP, Hig
       },
     ];
     mock1.state.tables['interface/ethernet/poe'] = [
-      { '.id': '*1', name: 'ether2', 'poe-out': 'auto-on', 'poe-out-status': 'powered-on', 'poe-out-power': '12.5' },
+      {
+        '.id': '*1',
+        name: 'ether2',
+        'poe-out': 'auto-on',
+        'poe-out-status': 'powered-on',
+        'poe-out-power': '12.5',
+      },
     ];
     mock2.state.tables['ip/neighbor'] = [];
     mock2.state.tables['interface/ethernet/poe'] = [];
@@ -477,7 +495,11 @@ describe('Task 6: RouterOS v7 Domain Fidelity (Normalizers, Probes, L1/QSFP, Hig
           cve: {
             id: 'CVE-2026-90001',
             descriptions: [{ lang: 'en', value: 'Exact long-term channel match' }],
-            metrics: { cvssMetricV31: [{ type: 'Primary', cvssData: { baseScore: 8.1, baseSeverity: 'HIGH' } }] },
+            metrics: {
+              cvssMetricV31: [
+                { type: 'Primary', cvssData: { baseScore: 8.1, baseSeverity: 'HIGH' } },
+              ],
+            },
             configurations: [
               {
                 nodes: [
@@ -498,7 +520,11 @@ describe('Task 6: RouterOS v7 Domain Fidelity (Normalizers, Probes, L1/QSFP, Hig
           cve: {
             id: 'CVE-2026-90002',
             descriptions: [{ lang: 'en', value: 'Unbounded min v7 range must not match v6' }],
-            metrics: { cvssMetricV31: [{ type: 'Primary', cvssData: { baseScore: 7.5, baseSeverity: 'HIGH' } }] },
+            metrics: {
+              cvssMetricV31: [
+                { type: 'Primary', cvssData: { baseScore: 7.5, baseSeverity: 'HIGH' } },
+              ],
+            },
             configurations: [
               {
                 nodes: [
@@ -570,7 +596,9 @@ describe('Task 6: RouterOS v7 Domain Fidelity (Normalizers, Probes, L1/QSFP, Hig
       nvd_fetch_fn: delayedNvdFetch,
     });
     expect(res.routers_evaluated).toBe(1);
-    const sysResGets = mock.requests.filter((r) => r.method === 'GET' && r.path === 'system/resource');
+    const sysResGets = mock.requests.filter(
+      (r) => r.method === 'GET' && r.path === 'system/resource'
+    );
     expect(sysResGets).toHaveLength(1);
   });
 });
