@@ -24,6 +24,7 @@ export interface CisDirectiveFinding {
   readonly reason: string;
   readonly remediation: string;
   readonly evidence: readonly Record<string, unknown>[];
+  readonly rawEvidence?: readonly Record<string, unknown>[];
 }
 
 export interface CisAuditContext {

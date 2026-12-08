@@ -543,30 +543,83 @@ function assertValidShortId(shortId: string): void {
   }
 }
 
+function readTrimmedStr(payload: Record<string, unknown>, key: string): string {
+  const val = payload[key];
+  return typeof val === 'string' ? val.trim() : '';
+}
+
+function mergeSafeModeMarker(existing: string, shortId: string): string {
+  const marker = `[mcp-sm:${shortId}]`;
+  const merged = existing ? `${existing} ${marker}` : marker;
+  escapeRouterOsCliValue(merged);
+  return merged;
+}
+
+function tryBuildLoggingActionRollback(
+  payload: Record<string, unknown>
+): { readonly rollbackScript: string; readonly enrichedPayload: Record<string, unknown> } | null {
+  const name = readTrimmedStr(payload, 'name');
+  if (name.length === 0) {
+    return null;
+  }
+  return {
+    rollbackScript: `/system/logging/action remove [find name="${escapeRouterOsCliValue(name)}"]`,
+    enrichedPayload: { ...payload },
+  };
+}
+
+function tryBuildLoggingRuleRollback(
+  payload: Record<string, unknown>,
+  shortId: string
+): { readonly rollbackScript: string; readonly enrichedPayload: Record<string, unknown> } | null {
+  if (readTrimmedStr(payload, 'action').length === 0 || readTrimmedStr(payload, 'topics').length === 0) {
+    return null;
+  }
+  const mergedPrefix = mergeSafeModeMarker(readTrimmedStr(payload, 'prefix'), shortId);
+  const token = escapeRouterOsCliValue(`mcp-sm:${shortId}`);
+  return {
+    rollbackScript: `/system/logging remove [find prefix~"${token}"]`,
+    enrichedPayload: { ...payload, prefix: mergedPrefix },
+  };
+}
+
+function tryBuildSpecialCreateRollback(
+  menuPath: string,
+  payload: Record<string, unknown>,
+  shortId: string
+): { readonly rollbackScript: string; readonly enrichedPayload: Record<string, unknown> } | null {
+  if (menuPath === 'system/logging/action') {
+    return tryBuildLoggingActionRollback(payload);
+  }
+  return menuPath === 'system/logging' ? tryBuildLoggingRuleRollback(payload, shortId) : null;
+}
+
+function assertCommentCreateSupported(menuPath: string): void {
+  if (CANONICAL_SINGLETON_MENUS.has(menuPath) || COMMENT_UNSUPPORTED_TABLES.has(menuPath)) {
+    throw new SafeModeError(
+      'COMMENT_MARKER_UNSUPPORTED',
+      `Menu '${menuPath}' does not support comment-based Safe Mode create rollback.`
+    );
+  }
+}
+
 function buildCreateRollbackCli(
   target: ParsedMutationTarget,
   payload: Record<string, unknown>,
   shortId: string
 ): { readonly rollbackScript: string; readonly enrichedPayload: Record<string, unknown> } {
   assertValidShortId(shortId);
-  if (
-    CANONICAL_SINGLETON_MENUS.has(target.menuPath) ||
-    COMMENT_UNSUPPORTED_TABLES.has(target.menuPath)
-  ) {
-    throw new SafeModeError(
-      'COMMENT_MARKER_UNSUPPORTED',
-      `Menu '${target.menuPath}' does not support comment-based Safe Mode create rollback.`
-    );
+  const special = tryBuildSpecialCreateRollback(target.menuPath, payload, shortId);
+  if (special !== null) {
+    return special;
   }
-  const marker = `[mcp-sm:${shortId}]`;
-  const regexToken = `mcp-sm:${shortId}`;
-  const existingComment = typeof payload.comment === 'string' ? payload.comment.trim() : '';
-  const mergedComment = existingComment ? `${existingComment} ${marker}` : marker;
-  escapeRouterOsCliValue(mergedComment);
-  const enrichedPayload = { ...payload, comment: mergedComment };
-  // Use regex-safe token without brackets so RouterOS POSIX ERE never parses [...] as a character class
-  const rollbackScript = `/${target.menuPath} remove [find comment~"${escapeRouterOsCliValue(regexToken)}"]`;
-  return { rollbackScript, enrichedPayload };
+  assertCommentCreateSupported(target.menuPath);
+  const mergedComment = mergeSafeModeMarker(readTrimmedStr(payload, 'comment'), shortId);
+  const token = escapeRouterOsCliValue(`mcp-sm:${shortId}`);
+  return {
+    rollbackScript: `/${target.menuPath} remove [find comment~"${token}"]`,
+    enrichedPayload: { ...payload, comment: mergedComment },
+  };
 }
 
 function isNonEmptyAttrValue(value: unknown): boolean {

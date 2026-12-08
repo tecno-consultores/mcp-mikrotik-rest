@@ -325,7 +325,26 @@ function isUnscopedForwardAccept(rule: Record<string, unknown>): boolean {
 }
 
 function isForwardDropShadowed(dropIdx: number, acceptAllIdx: number): boolean {
-  return acceptAllIdx !== -1 && (dropIdx === -1 || acceptAllIdx < dropIdx);
+  return dropIdx !== -1 && acceptAllIdx !== -1 && acceptAllIdx < dropIdx;
+}
+
+function isActiveForwardAccept(rule: Record<string, unknown>): boolean {
+  return (
+    isNonDynamicActive(rule) &&
+    readStr(rule, 'chain') === 'forward' &&
+    readStr(rule, 'action') === 'accept'
+  );
+}
+
+function buildCis310FailEvidence(
+  rules: readonly Record<string, unknown>[],
+  dropIdx: number
+): Record<string, unknown>[] {
+  if (dropIdx !== -1) {
+    return [];
+  }
+  const firstForwardAccept = rules.find(isActiveForwardAccept);
+  return firstForwardAccept ? [firstForwardAccept] : [];
 }
 
 async function evalCis310(
@@ -349,7 +368,8 @@ async function evalCis310(
     'FAIL',
     shadowed
       ? 'Forward invalid drop rule is shadowed by an earlier unscoped accept rule.'
-      : 'Missing non-dynamic forward chain rule dropping connection-state=invalid.'
+      : 'Missing non-dynamic forward chain rule dropping connection-state=invalid.',
+    buildCis310FailEvidence(rules, dropIdx)
   );
 }
 

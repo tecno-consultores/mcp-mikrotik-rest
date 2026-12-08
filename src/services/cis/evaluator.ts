@@ -71,6 +71,32 @@ async function evaluateSingleDirective(
   }
 }
 
+const OVERLAPPING_CORP_IDS_WHEN_210_PRESENT: ReadonlySet<string> = new Set([
+  'CIS-3.02',
+  'CIS-3.03',
+]);
+
+function deduplicateScoreFindings(
+  findings: readonly CisDirectiveFinding[]
+): readonly CisDirectiveFinding[] {
+  const hasCis210 = findings.some((f) => f.id === 'CIS-2.10');
+  if (!hasCis210) {
+    return findings;
+  }
+  return findings.filter((f) => !OVERLAPPING_CORP_IDS_WHEN_210_PRESENT.has(f.id));
+}
+
+function calculateEarnedPercentage(findings: readonly CisDirectiveFinding[]): number {
+  const passed = findings.filter((f) => f.status === 'PASS').length;
+  const warned = findings.filter((f) => f.status === 'WARN').length;
+  const exemptOrNa = findings.filter(
+    (f) => f.status === 'EXEMPT_CHR' || f.status === 'NOT_APPLICABLE'
+  ).length;
+  const applicable = findings.length - exemptOrNa;
+  const earned = passed + warned * 0.5;
+  return applicable > 0 ? Math.round((earned / applicable) * 100) : 100;
+}
+
 export function computeCisScore(findings: readonly CisDirectiveFinding[]): {
   readonly score: number;
   readonly summary: CisAuditReport['summary'];
@@ -83,8 +109,7 @@ export function computeCisScore(findings: readonly CisDirectiveFinding[]): {
     (f) => f.status === 'EXEMPT_CHR' || f.status === 'NOT_APPLICABLE'
   ).length;
   const applicable = findings.length - exemptOrNa;
-  const earned = passed + warned * 0.5;
-  const score = applicable > 0 ? Math.round((earned / applicable) * 100) : 100;
+  const score = calculateEarnedPercentage(deduplicateScoreFindings(findings));
   return {
     score,
     summary: {

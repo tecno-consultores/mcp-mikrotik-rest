@@ -129,8 +129,12 @@ function formatSingleRow(row: Record<string, unknown>): string {
   return entries.join(' ');
 }
 
+function formatRouterOsSectionHeader(menu: string): string {
+  return `/${menu.replaceAll('/', ' ')}`;
+}
+
 function renderSection(title: string, data: unknown): string {
-  const lines = [`/${title}`];
+  const lines = [formatRouterOsSectionHeader(title)];
   if (Array.isArray(data)) {
     const renderedRows = data.filter(isStaticSnapshotRow).map((r) => `add ${formatSingleRow(r)}`);
     const orderedRows = ORDERED_SNAPSHOT_MENUS.has(title)
@@ -172,7 +176,7 @@ async function fetchSnapshotSection(
         : await client.print<Record<string, unknown>>(spec.menu);
     return { ok: true, text: renderSection(spec.menu, data) };
   } catch {
-    return { ok: false, text: `/${spec.menu}\n# unavailable` };
+    return { ok: false, text: `${formatRouterOsSectionHeader(spec.menu)}\n# unavailable` };
   }
 }
 
@@ -417,14 +421,22 @@ function computeMidDiffOps(midA: readonly string[], midB: readonly string[]): Di
   return ops;
 }
 
+function normalizeRscSectionHeaderLine(line: string): string {
+  const trimmed = line.trim();
+  if (!trimmed.startsWith('/') || trimmed.includes('=')) {
+    return line;
+  }
+  return `/${trimmed.slice(1).replaceAll('/', ' ').replace(/\s+/g, ' ').trim()}`;
+}
+
 export function buildUnifiedDiff(
   baselineName: string,
   currentName: string,
   baselineText: string,
   currentText: string
 ): { readonly has_drift: boolean; readonly unified_diff: string } {
-  const baseLines = baselineText.split(/\r?\n/);
-  const currLines = currentText.split(/\r?\n/);
+  const baseLines = baselineText.split(/\r?\n/).map(normalizeRscSectionHeaderLine);
+  const currLines = currentText.split(/\r?\n/).map(normalizeRscSectionHeaderLine);
   const prefixLen = findCommonPrefixLen(baseLines, currLines);
   const suffixLen = findCommonSuffixLen(baseLines, currLines, prefixLen);
   const midA = baseLines.slice(prefixLen, baseLines.length - suffixLen);

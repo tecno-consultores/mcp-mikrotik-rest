@@ -129,6 +129,8 @@ export interface PlanCisRemediationOptions {
   readonly management_cidr?: string;
   readonly mgmt_interface_list?: string;
   readonly ntp_servers?: readonly string[];
+  readonly syslog_server?: string;
+  readonly syslog_port?: number;
   readonly justification?: string;
   readonly verify_ping_target?: string;
   readonly strict_schema_validation?: boolean;
@@ -524,14 +526,27 @@ function buildCisVersionAndFilterOpts(
   };
 }
 
+function buildCisSyslogOpts(
+  options: PlanCisRemediationOptions
+): Pick<CisRemediationOptions, 'syslogServer' | 'syslogPort'> {
+  return {
+    ...(options.syslog_server !== undefined ? { syslogServer: options.syslog_server } : {}),
+    ...(options.syslog_port !== undefined ? { syslogPort: options.syslog_port } : {}),
+  };
+}
+
 function buildCisNetworkOpts(
   options: PlanCisRemediationOptions
-): Pick<CisRemediationOptions, 'managementCidr' | 'mgmtInterfaceList' | 'ntpServers'> {
+): Pick<
+  CisRemediationOptions,
+  'managementCidr' | 'mgmtInterfaceList' | 'ntpServers' | 'syslogServer' | 'syslogPort'
+> {
   const { management_cidr: cidr, mgmt_interface_list: list, ntp_servers: ntp } = options;
   return {
     ...(cidr !== undefined ? { managementCidr: cidr } : {}),
     ...(list !== undefined ? { mgmtInterfaceList: list } : {}),
     ...(ntp !== undefined ? { ntpServers: ntp } : {}),
+    ...buildCisSyslogOpts(options),
   };
 }
 

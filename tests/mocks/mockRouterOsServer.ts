@@ -3,9 +3,11 @@
 
 import { execFileSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
+import * as dgram from 'node:dgram';
 import * as fs from 'node:fs';
 import * as https from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
@@ -463,11 +465,44 @@ function generateSelfSignedCert(): {
   return { certDir, certPath, keyPath, certPem, keyPem, fingerprintSha256 };
 }
 
+export interface SyslogSinkOverride {
+  readonly host: string;
+  readonly port: number;
+  readonly protocol: 'udp' | 'tcp';
+}
+
+function sendUdpSyslogPacket(host: string, port: number, payload: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const socket = dgram.createSocket('udp4');
+    socket.send(Buffer.from(payload, 'utf8'), port, host, (err) => {
+      socket.close();
+      if (err) {
+        reject(err);
+      } else {
+        resolve();
+      }
+    });
+  });
+}
+
+function sendTcpSyslogPacket(host: string, port: number, payload: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const sock = net.createConnection({ host, port }, () => {
+      sock.end(`${payload}\n`, 'utf8', () => resolve());
+    });
+    sock.once('error', (err) => {
+      sock.destroy();
+      reject(err);
+    });
+  });
+}
+
 export class MockRouterOsServer {
   readonly state: MockRouterState;
   readonly requests: RecordedRequest[] = [];
   readonly username: string;
   readonly password: string;
+  private syslogSinkOverride: SyslogSinkOverride | null = null;
   chrMode: boolean;
   strictSingletonUnset = true;
   simulateBlackoutOnPath: string | null = null;
@@ -571,6 +606,54 @@ export class MockRouterOsServer {
       this.applyCliRemove(menu, rest);
     } else if (verb === 'unset') {
       this.applyCliUnset(menu, rest);
+    }
+  }
+
+  setSyslogSinkOverride(sink: SyslogSinkOverride | null): void {
+    this.syslogSinkOverride = sink;
+  }
+
+  async emitSyslogEvent(topics: string, message: string): Promise<void> {
+    const actions = this.state.tables['system/logging/action'] ?? [];
+    const rules = this.state.tables['system/logging'] ?? [];
+    const incomingTopics = topics
+      .split(',')
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+    const matchingRule = rules.find((r) => {
+      if (asStr(r.disabled) === 'true') {
+        return false;
+      }
+      const ruleTopics = asStr(r.topics)
+        .split(',')
+        .map((t) => t.trim().toLowerCase());
+      return incomingTopics.some((t) => ruleTopics.includes(t));
+    });
+    if (!matchingRule) {
+      return;
+    }
+    const actionName = asStr(matchingRule.action);
+    const remoteAction = actions.find(
+      (a) => asStr(a.name) === actionName && asStr(a.target) === 'remote'
+    );
+    if (!remoteAction) {
+      return;
+    }
+    const host = this.syslogSinkOverride?.host ?? asStr(remoteAction.remote);
+    const port = this.syslogSinkOverride?.port ?? Number(asStr(remoteAction['remote-port'], '514'));
+    const protocol = this.syslogSinkOverride?.protocol ?? 'udp';
+    if (host !== '127.0.0.1' && host !== '::1') {
+      return;
+    }
+    const identity = asStr(this.state.singletons['system/identity']?.name, 'MikroTik');
+    const bsd = asStr(remoteAction['bsd-syslog'], 'true') === 'true';
+    const packet = bsd
+      ? `<134>${new Date().toISOString()} ${identity} ${topics}: ${message}`
+      : `<134>1 ${new Date().toISOString()} ${identity} routeros - - [${topics}] ${message}`;
+    if (protocol === 'tcp') {
+      await sendTcpSyslogPacket(host, port, packet);
+    } else {
+      await sendUdpSyslogPacket(host, port, packet);
     }
   }
 
@@ -1085,7 +1168,15 @@ export class MockRouterOsServer {
     if (restPath.endsWith('/set')) {
       const menu = restPath.slice(0, -'/set'.length);
       if (Object.hasOwn(this.state.singletons, menu)) {
-        this.state.singletons[menu] = { ...this.state.singletons[menu], ...body };
+        const merged = { ...this.state.singletons[menu], ...body };
+        if (
+          menu === 'system/ntp/client' &&
+          asStr(merged.enabled) === 'true' &&
+          asStr(merged.servers).trim().length > 0
+        ) {
+          merged.status = 'synchronized';
+        }
+        this.state.singletons[menu] = merged;
         // Real RouterOS v7 POST /<menu>/set returns HTTP 200 []
         this.sendJson(res, 200, []);
         return;
