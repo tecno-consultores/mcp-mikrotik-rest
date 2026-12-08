@@ -28,6 +28,7 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { stringify as stringifyYaml } from 'yaml';
 import { runDoctorCli } from '../dist/cli/doctor.js';
+import { runExportComplianceCli } from '../dist/cli/exportCompliance.js';
 import { parseRuntimeEnv } from '../dist/config/env.js';
 import { loadFleetInventory } from '../dist/config/inventory.js';
 import { addSecondsToRouterOsClock, parseRouterOsClock } from '../dist/mikrotik/normalizers.js';
@@ -233,17 +234,87 @@ function configureSelfTestMockFixtures(mock, routerSpec) {
   mock.state.tables['routing/rpki'] = [];
   mock.state.tables['routing/bgp/evpn'] = [];
 
-  if (routerSpec.id === 'r1') {
-    mock.customPostHandlers.set('console/inspect', () => [
-      { type: 'arg', name: 'chain' },
-      { type: 'arg', name: 'action' },
-      { type: 'arg', name: 'src-address-list' },
-      { type: 'arg', name: 'comment' },
-      { type: 'child', name: 'add' },
-      { type: 'child', name: 'print' },
-      { type: 'child', name: 'set' },
-      { type: 'child', name: 'remove' },
-    ]);
+  mock.customPostHandlers.set('console/inspect', (body) => {
+    const reqType = String(body.request ?? '');
+    const p = String(body.path ?? '');
+    if (reqType === 'syntax' && p === 'ip,firewall,filter') {
+      return [
+        { nested: '0', nonorm: 'true', symbol: '', 'symbol-type': 'collection', type: 'syntax' },
+        {
+          nested: '1',
+          nonorm: 'false',
+          symbol: 'add',
+          'symbol-type': 'explanation',
+          type: 'syntax',
+        },
+      ];
+    }
+    if (reqType === 'child' && p === 'ip,firewall,filter') {
+      return [
+        { name: 'filter', 'node-type': 'dir', type: 'self' },
+        { name: 'add', 'node-type': 'cmd', type: 'child' },
+        { name: 'print', 'node-type': 'cmd', type: 'child' },
+        { name: 'remove', 'node-type': 'cmd', type: 'child' },
+        { name: 'set', 'node-type': 'cmd', type: 'child' },
+      ];
+    }
+    if (reqType === 'child' && (p === 'ip,firewall,filter,set' || p === 'ip,firewall,filter,add')) {
+      return [
+        { name: p.endsWith(',add') ? 'add' : 'set', 'node-type': 'cmd', type: 'self' },
+        { name: 'action', 'node-type': 'arg', type: 'child' },
+        { name: 'chain', 'node-type': 'arg', type: 'child' },
+        { name: 'comment', 'node-type': 'arg', type: 'child' },
+        { name: 'disabled', 'node-type': 'arg', type: 'child' },
+        { name: 'src-address-list', 'node-type': 'arg', type: 'child' },
+        ...(p.endsWith(',add')
+          ? [{ name: 'place-before', 'node-type': 'arg', type: 'child' }]
+          : []),
+      ];
+    }
+    if (reqType === 'child' && p === 'ip,service') {
+      return [
+        { name: 'service', 'node-type': 'dir', type: 'self' },
+        { name: 'print', 'node-type': 'cmd', type: 'child' },
+        { name: 'set', 'node-type': 'cmd', type: 'child' },
+      ];
+    }
+    if (reqType === 'child' && p === 'ip,service,set') {
+      const is724Plus =
+        String(routerSpec.version).startsWith('7.24') ||
+        String(routerSpec.version).startsWith('7.25');
+      return [
+        { name: 'set', 'node-type': 'cmd', type: 'self' },
+        { name: 'address', 'node-type': 'arg', type: 'child' },
+        ...(is724Plus ? [{ name: 'available-from', 'node-type': 'arg', type: 'child' }] : []),
+        { name: 'certificate', 'node-type': 'arg', type: 'child' },
+        { name: 'disabled', 'node-type': 'arg', type: 'child' },
+        { name: 'port', 'node-type': 'arg', type: 'child' },
+      ];
+    }
+    return [];
+  });
+  if (routerSpec.id === 'r6') {
+    mock.customPostHandlers.set('ping', (body) => {
+      const addr = String(body.address ?? '');
+      const cnt = Math.max(1, Number(body.count ?? 3));
+      if (addr === '198.51.100.254') {
+        return Array.from({ length: cnt }, (_, seq) => ({
+          seq: String(seq),
+          host: addr,
+          status: 'timeout',
+        }));
+      }
+      return Array.from({ length: cnt }, (_, seq) => ({
+        seq: String(seq),
+        host: addr,
+        size: String(body.size ?? 56),
+        ttl: '64',
+        time: '1ms250us',
+        sent: String(seq + 1),
+        received: String(seq + 1),
+        'packet-loss': '0',
+      }));
+    });
   }
   if (routerSpec.role === 'CAPSMAN') {
     mock.state.singletons['interface/wifi/capsman'] = {
@@ -297,7 +368,7 @@ async function startSelfTestMockFleet(tmpDir) {
       role: 'EDGE_BGP',
       user: 'mcp-ro',
       pass: 'fake-mock-r1-pass-0123456789',
-      version: '7.24.1 (stable)',
+      version: '7.21.5 (long-term)',
       tags: 'edge',
     },
     {
@@ -305,7 +376,7 @@ async function startSelfTestMockFleet(tmpDir) {
       role: 'CAPSMAN',
       user: 'mcp-ro',
       pass: 'fake-mock-caps1-pass-01234567',
-      version: '7.24.1 (stable)',
+      version: '7.25.2 (stable)',
       tags: 'wifi',
     },
     {
@@ -1207,10 +1278,14 @@ async function main() {
         'Live Probes',
         'Ping (microsecond RTT), Traceroute, ip_version -32602 & 360° multi-MTU',
         async () => {
+          const pingTargetIp =
+            rows.find((r) => r.router_id !== primaryRoId)?.ip_address ?? rows[0].ip_address;
+          const traceTargetIp =
+            rows.find((r) => r.router_id === capsmanId)?.ip_address ?? pingTargetIp;
           const ping = await callTool(roClient, 'mikrotik_run_live_diagnostic', {
-            router_id: 'r1',
+            router_id: primaryRoId,
             tool: 'ping',
-            target: '10.250.3.42',
+            target: pingTargetIp,
             count: 3,
             size: 512,
             do_not_fragment: true,
@@ -1227,9 +1302,9 @@ async function main() {
           );
 
           const mismatch = await callTool(roClient, 'mikrotik_run_live_diagnostic', {
-            router_id: 'r1',
+            router_id: primaryRoId,
             tool: 'ping',
-            target: '10.250.3.42',
+            target: pingTargetIp,
             ip_version: 'ipv6',
           });
           suite.assert(
@@ -1238,17 +1313,17 @@ async function main() {
           );
 
           const trace = await callTool(roClient, 'mikrotik_run_live_diagnostic', {
-            router_id: 'r1',
+            router_id: primaryRoId,
             tool: 'traceroute',
-            target: '10.250.3.40',
+            target: traceTargetIp,
             count: 1,
             max_hops: 5,
           });
           suite.assert(trace.ok && trace.data.hop_count >= 1, 'traceroute failed');
 
           const d360 = await callTool(roClient, 'mikrotik_run_360_diagnostics', {
-            router_id: 'r1',
-            target_ip: '10.250.3.42',
+            router_id: primaryRoId,
+            target_ip: pingTargetIp,
           });
           suite.assert(d360.ok, '360 diagnostics failed');
           suite.assert(
@@ -1498,7 +1573,7 @@ async function main() {
 
       await suite.test(
         'Modern v7',
-        'Scenario 31: mikrotik_inspect_menu_schema + mikrotik_inspect_modern_v7 across all 6 domains',
+        'Scenario 31: Live /rest/console/inspect (type=self filtered, 7.21 vs 7.25+ schema, denylist) + modern_v7 all 6 domains',
         async () => {
           const schemaRes = await callTool(roClient, 'mikrotik_inspect_menu_schema', {
             router_id: primaryRoId,
@@ -1506,10 +1581,57 @@ async function main() {
           });
           suite.assert(
             schemaRes.ok &&
+              schemaRes.data.source === 'live_console_inspect' &&
               Array.isArray(schemaRes.data.attributes) &&
-              schemaRes.data.attributes.length > 0,
+              schemaRes.data.attributes.includes('action') &&
+              schemaRes.data.attributes.includes('chain') &&
+              schemaRes.data.attributes.includes('place-before') &&
+              !schemaRes.data.child_commands.includes('filter'),
             `menu schema inspection failed: ${JSON.stringify(schemaRes.data)}`
           );
+
+          const svcRo = await callTool(roClient, 'mikrotik_inspect_menu_schema', {
+            router_id: primaryRoId,
+            menu_path: 'ip/service',
+          });
+          suite.assert(
+            svcRo.ok &&
+              Array.isArray(svcRo.data.attributes) &&
+              svcRo.data.attributes.includes('address'),
+            `ip/service schema missing address on ${primaryRoId}: ${JSON.stringify(svcRo.data)}`
+          );
+
+          let capsAvailableFrom = null;
+          if (capsmanId) {
+            const svcCaps = await callTool(roClient, 'mikrotik_inspect_menu_schema', {
+              router_id: capsmanId,
+              menu_path: 'ip/service',
+            });
+            suite.assert(
+              svcCaps.ok &&
+                Array.isArray(svcCaps.data.attributes) &&
+                svcCaps.data.attributes.length > 0,
+              `ip/service schema failed on ${capsmanId}: ${JSON.stringify(svcCaps.data)}`
+            );
+            capsAvailableFrom = svcCaps.data.attributes.includes('available-from');
+            if (/^7\.(2[4-9]|[3-9]\d)/.test(String(svcCaps.data.routeros_version))) {
+              suite.assert(
+                capsAvailableFrom === true,
+                `Expected available-from on RouterOS >= 7.24 (${svcCaps.data.routeros_version})`
+              );
+            }
+          }
+
+          // console/inspect must remain permanently blocked from raw mikrotik_query_readonly
+          const inspectBlocked = await callTool(roClient, 'mikrotik_query_readonly', {
+            router_id: primaryRoId,
+            ros_path: 'console/inspect',
+          });
+          suite.assert(
+            !inspectBlocked.ok,
+            'console/inspect must remain blocked by mikrotik_query_readonly denylist'
+          );
+
           const domains = [
             'certificates',
             'wireguard_vpn',
@@ -1530,13 +1652,19 @@ async function main() {
             );
             statuses[domain] = mod.data.status;
           }
-          return { schema_source: schemaRes.data.source, domains: statuses };
+          return {
+            schema_source: schemaRes.data.source,
+            filter_attr_count: schemaRes.data.attributes.length,
+            caps1_available_from: capsAvailableFrom,
+            console_inspect_ro_blocked: true,
+            domains: statuses,
+          };
         }
       );
 
       await suite.test(
         'Compliance Export',
-        'Scenario 32: mikrotik_export_compliance_sarif (sarif + rosgrid-bundle) & RO output_file block',
+        'Scenario 32: MCP & CLI export-compliance (sarif 2.1.0 + rosgrid-bundle, 0600 perms, SHA-256) & RO output_file block',
         async () => {
           const sarifRes = await callTool(roClient, 'mikrotik_export_compliance_sarif', {
             format: 'sarif',
@@ -1570,9 +1698,55 @@ async function main() {
             output_file: 'blocked-in-ro.sarif.json',
           });
           suite.assert(!roWriteBlock.ok, 'output_file must fail closed in RO mode');
+
+          // 9th CLI subcommand: export-compliance --format sarif & rosgrid-bundle with strict 0600 + SHA-256 verification
+          const sarifOut = path.join(tmpDir, 'fleet-live.sarif.json');
+          const bundleOut = path.join(tmpDir, 'fleet-live.rosgrid.json');
+          const cliSarif = await runExportComplianceCli(
+            ['--format', 'sarif', '--output', sarifOut],
+            { env: labEnv }
+          );
+          suite.assert(
+            cliSarif.exitCode === 0 && fs.existsSync(sarifOut),
+            `CLI export-compliance sarif failed: ${cliSarif.output}`
+          );
+          const sarifMode = fs.statSync(sarifOut).mode & 0o777;
+          suite.assert(
+            sarifMode === 0o600,
+            `Expected 0600 on ${sarifOut}, got ${sarifMode.toString(8)}`
+          );
+          const sarifRaw = fs.readFileSync(sarifOut, 'utf8');
+          suite.captureForLeakScan(sarifRaw);
+          const sarifCliMeta = JSON.parse(cliSarif.output);
+          const actualSarifSha = crypto.createHash('sha256').update(sarifRaw, 'utf8').digest('hex');
+          suite.assert(
+            sarifCliMeta.sha256_digest === actualSarifSha &&
+              JSON.parse(sarifRaw).version === '2.1.0',
+            'CLI SARIF SHA-256 or version mismatch'
+          );
+
+          const cliBundle = await runExportComplianceCli(
+            ['--format', 'rosgrid-bundle', '--output', bundleOut],
+            { env: labEnv }
+          );
+          suite.assert(
+            cliBundle.exitCode === 0 && fs.existsSync(bundleOut),
+            `CLI export-compliance rosgrid-bundle failed: ${cliBundle.output}`
+          );
+          const bundleRaw = fs.readFileSync(bundleOut, 'utf8');
+          suite.captureForLeakScan(bundleRaw);
+          const parsedBundle = JSON.parse(bundleRaw);
+          suite.assert(
+            parsedBundle.schema_version === 'rosgrid-federation-bundle/v1' &&
+              parsedBundle.routers.length === expectedRouterCount,
+            `CLI rosgrid-bundle invalid: routers=${parsedBundle.routers?.length}`
+          );
+
           return {
             sarif_runs: sarifRes.data.document.runs.length,
-            bundle_routers: bundleRes.data.document.routers.length,
+            bundle_routers: parsedBundle.routers.length,
+            cli_sarif_mode: '0600',
+            cli_sha256_verified: true,
             ro_output_file_blocked: true,
           };
         }
@@ -2775,7 +2949,7 @@ async function main() {
           'CIS Remediation & Syslog SIEM',
           'Scenario 33: mikrotik_plan_cis_remediation + 9th blueprint remote_syslog_siem + ephemeral UDP syslog receiver',
           async () => {
-            const actionName = 'mcp-suite-siem';
+            const actionName = 'mcpsuitesiem';
             const udpReceiver = await startEphemeralUdpSyslogReceiver();
             try {
               // 1) Automated CIS remediation planner on writable router
@@ -2820,6 +2994,43 @@ async function main() {
               suite.assert(
                 applySyslog.ok && applySyslog.data.status === 'APPLIED_AND_VERIFIED',
                 `remote_syslog_siem apply failed: ${JSON.stringify(applySyslog.data)}`
+              );
+
+              // Verify real RouterOS >= 7.18 remote-log-format + syslog-time-format created on r5
+              const createdActions = (
+                await r5Client.print('system/logging/action').catch(() => [])
+              ).filter((a) => String(a.name ?? '') === actionName);
+              suite.assert(
+                createdActions.length === 1 &&
+                  createdActions[0].target === 'remote' &&
+                  createdActions[0].remote === '198.51.100.50' &&
+                  String(createdActions[0]['remote-port']) === '5514' &&
+                  createdActions[0]['remote-log-format'] === 'syslog' &&
+                  createdActions[0]['syslog-time-format'] === 'bsd-syslog',
+                `Unexpected live system/logging/action on ${r5Id}: ${JSON.stringify(createdActions)}`
+              );
+              const createdRules = (await r5Client.print('system/logging').catch(() => [])).filter(
+                (r) => String(r.action ?? '') === actionName
+              );
+              suite.assert(
+                createdRules.length >= 1,
+                `Expected live /system/logging rule bound to ${actionName}`
+              );
+
+              // Pre-flight typo detection via live /rest/console/inspect (act -> suggests action)
+              const typoPlan = await callTool(rwClient, 'mikrotik_plan_network_change', {
+                router_id: r5Id,
+                ros_path: 'ip/firewall/filter',
+                http_method: 'PUT',
+                payload: { chain: 'forward', act: 'passthrough', comment: 'typo-preflight' },
+                justification: 'Verify pre-flight console/inspect typo suggestion',
+              });
+              suite.assert(
+                typoPlan.ok &&
+                  typoPlan.data.schema_validation?.valid === false &&
+                  typoPlan.data.schema_validation?.unknown_keys?.includes('act') &&
+                  typoPlan.data.schema_validation?.suggestions?.some((s) => s.includes('action')),
+                `Pre-flight typo detection failed: ${JSON.stringify(typoPlan.data?.schema_validation)}`
               );
 
               // 3) Verify real UDP syslog packet receipt on ephemeral receiver
@@ -2873,6 +3084,304 @@ async function main() {
               for (const a of actions) {
                 if (a['.id'])
                   await r5Client.delete(`system/logging/action/${a['.id']}`).catch(() => {});
+              }
+            }
+          }
+        );
+
+        await suite.test(
+          'Ordered Chain & Idempotent Rollback',
+          'Scenario 36: Middle firewall rule DELETE restores exact place-before order & stays idempotent across 2 scheduler runs on r5',
+          async () => {
+            const tagPrefix = 'mcp-ord-v140-';
+            const comments = [`${tagPrefix}top`, `${tagPrefix}mid`, `${tagPrefix}bot`];
+            try {
+              for (const comment of comments) {
+                const p = await callTool(rwClient, 'mikrotik_plan_network_change', {
+                  router_id: r5Id,
+                  ros_path: 'ip/firewall/filter',
+                  http_method: 'PUT',
+                  payload: { chain: 'forward', action: 'passthrough', comment },
+                  justification: `Seed ordered firewall rule ${comment}`,
+                });
+                suite.assert(
+                  p.ok,
+                  `Seed rule plan failed for ${comment}: ${JSON.stringify(p.data)}`
+                );
+                const a = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+                  proposal_id: p.data.proposal_id,
+                  confirmation_code: p.data.confirmation_code,
+                  safemode_seconds: 30,
+                });
+                suite.assert(
+                  a.ok && a.data.status === 'APPLIED_AND_VERIFIED',
+                  `Seed rule apply failed for ${comment}`
+                );
+              }
+
+              const beforeAll = await r5Client.print('ip/firewall/filter');
+              const seededBefore = beforeAll.filter((r) =>
+                String(r.comment ?? '').startsWith(tagPrefix)
+              );
+              suite.assert(
+                seededBefore.length === 3,
+                `Expected 3 seeded rules on ${r5Id}, got ${seededBefore.length}`
+              );
+              const midRule = seededBefore.find((r) =>
+                String(r.comment ?? '').includes(`${tagPrefix}mid`)
+              );
+              suite.assert(midRule && midRule['.id'], 'Middle ordered rule not found');
+
+              const planMidDel = await callTool(rwClient, 'mikrotik_plan_network_change', {
+                router_id: r5Id,
+                ros_path: `ip/firewall/filter/${midRule['.id']}`,
+                http_method: 'DELETE',
+                payload: {},
+                justification: 'Scenario 36 place-before & idempotent DELETE rollback check',
+              });
+              suite.assert(
+                planMidDel.ok,
+                `plan middle DELETE failed: ${JSON.stringify(planMidDel.data)}`
+              );
+              const midRb = String(planMidDel.data.rollback_script_preview);
+              suite.assert(
+                midRb.includes(':if ([:len [/ip/firewall/filter find .id=') &&
+                  midRb.includes('place-before='),
+                `Middle DELETE rollback missing idempotent guard or place-before: ${midRb}`
+              );
+
+              const applyMidDel = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+                proposal_id: planMidDel.data.proposal_id,
+                confirmation_code: planMidDel.data.confirmation_code,
+                safemode_seconds: 30,
+              });
+              suite.assert(
+                applyMidDel.ok && applyMidDel.data.status === 'APPLIED_AND_VERIFIED',
+                'apply middle DELETE failed'
+              );
+
+              // Run exact rollback script TWICE on real RouterOS scheduler -> proves order + idempotency
+              await scheduleAndRunRollback(r5Client, 'mcp-safemode-ord-rb1', midRb, r5Mock);
+              await scheduleAndRunRollback(r5Client, 'mcp-safemode-ord-rb2', midRb, r5Mock);
+
+              const afterAll = await r5Client.print('ip/firewall/filter');
+              const seededAfter = afterAll.filter((r) =>
+                String(r.comment ?? '').startsWith(tagPrefix)
+              );
+              suite.assert(
+                seededAfter.length === 3,
+                `Idempotent rollback expected exactly 3 rules, got ${seededAfter.length}: ${JSON.stringify(seededAfter)}`
+              );
+              const idxTop = afterAll.findIndex((r) =>
+                String(r.comment ?? '').includes(`${tagPrefix}top`)
+              );
+              const idxMid = afterAll.findIndex((r) =>
+                String(r.comment ?? '').includes(`${tagPrefix}mid`)
+              );
+              const idxBot = afterAll.findIndex((r) =>
+                String(r.comment ?? '').includes(`${tagPrefix}bot`)
+              );
+              suite.assert(
+                idxTop >= 0 && idxTop < idxMid && idxMid < idxBot,
+                `Restored rule order mismatch: top=${idxTop}, mid=${idxMid}, bot=${idxBot}`
+              );
+              return { restored_order: [idxTop, idxMid, idxBot], idempotent_after_2_runs: true };
+            } finally {
+              const leftover = (await r5Client.print('ip/firewall/filter').catch(() => [])).filter(
+                (r) => String(r.comment ?? '').startsWith(tagPrefix)
+              );
+              for (const r of leftover) {
+                if (r['.id'])
+                  await r5Client.delete(`ip/firewall/filter/${r['.id']}`).catch(() => {});
+              }
+              const sc = (await r5Client.print('system/scheduler').catch(() => [])).filter((s) =>
+                String(s.name ?? '').startsWith('mcp-safemode-')
+              );
+              for (const s of sc) {
+                if (s['.id']) await r5Client.delete(`system/scheduler/${s['.id']}`).catch(() => {});
+              }
+            }
+          }
+        );
+
+        await suite.test(
+          'Multi-Step LIFO & Ping Verify',
+          'Scenario 37: 3-op LIFO transaction (:do {} on-error={}) with reachable & unreachable verify_ping_target auto-rollback on r6',
+          async () => {
+            const listName = 'mcp-multistep-v140';
+            const dnsNameOk = 'mcp-multi-ok.invalid';
+            const dnsNameFail = 'mcp-multi-fail.invalid';
+            const reachableIp =
+              rows.find((r) => r.router_id === primaryRoId)?.ip_address ?? rows[0].ip_address;
+            try {
+              // Part A: Reachable verify_ping_target -> APPLIED_AND_VERIFIED + disarmed scheduler
+              const planOk = await callTool(rwClient, 'mikrotik_plan_network_change', {
+                router_id: r6Id,
+                steps: [
+                  {
+                    ros_path: 'ip/firewall/address-list',
+                    http_method: 'PUT',
+                    payload: { list: listName, address: '198.51.100.11', comment: 'ms-ok-1' },
+                  },
+                  {
+                    ros_path: 'ip/firewall/address-list',
+                    http_method: 'PUT',
+                    payload: { list: listName, address: '198.51.100.12', comment: 'ms-ok-2' },
+                  },
+                  {
+                    ros_path: 'ip/dns/static',
+                    http_method: 'PUT',
+                    payload: { name: dnsNameOk, address: '198.51.100.13', comment: 'ms-ok-3' },
+                  },
+                ],
+                verify_ping_target: reachableIp,
+                justification:
+                  'Scenario 37A 3-step LIFO transaction with reachable verify_ping_target',
+              });
+              suite.assert(
+                planOk.ok &&
+                  planOk.data.plan_mode === 'multi_step' &&
+                  planOk.data.steps_count === 3,
+                `Multi-step plan failed: ${JSON.stringify(planOk.data)}`
+              );
+              const rbPreview = String(planOk.data.rollback_script_preview);
+              suite.assert(
+                rbPreview.includes(':do {') &&
+                  rbPreview.includes('on-error={}') &&
+                  rbPreview.indexOf('/ip/dns/static') <
+                    rbPreview.indexOf('/ip/firewall/address-list'),
+                `Expected LIFO :do {} on-error={} rollback preview: ${rbPreview}`
+              );
+
+              const dryOk = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+                proposal_id: planOk.data.proposal_id,
+                confirmation_code: planOk.data.confirmation_code,
+                dry_run: true,
+              });
+              suite.assert(
+                dryOk.ok && dryOk.data.proposal_consumed === false,
+                'Multi-step dry_run must not consume proposal'
+              );
+
+              const applyOk = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+                proposal_id: planOk.data.proposal_id,
+                confirmation_code: planOk.data.confirmation_code,
+                safemode_seconds: 30,
+              });
+              suite.assert(
+                applyOk.ok && applyOk.data.status === 'APPLIED_AND_VERIFIED',
+                `Multi-step live apply failed: ${JSON.stringify(applyOk.data)}`
+              );
+
+              const aclAfterOk = await r6Client.print('ip/firewall/address-list', {
+                query: [`=list=${listName}`],
+              });
+              const dnsAfterOk = await r6Client.print('ip/dns/static', {
+                query: [`=name=${dnsNameOk}`],
+              });
+              suite.assert(
+                aclAfterOk.length === 2 && dnsAfterOk.length === 1,
+                `Expected 2 ACL + 1 DNS rows after 3-step apply, got ${aclAfterOk.length}/${dnsAfterOk.length}`
+              );
+
+              // Part B: Unreachable RFC 5737 verify_ping_target -> keeps scheduler armed & auto-reverts all 3 ops in LIFO
+              const listFail = 'mcp-multistep-revert';
+              const planFail = await callTool(rwClient, 'mikrotik_plan_network_change', {
+                router_id: r6Id,
+                steps: [
+                  {
+                    ros_path: 'ip/firewall/address-list',
+                    http_method: 'PUT',
+                    payload: { list: listFail, address: '198.51.100.21', comment: 'ms-rb-1' },
+                  },
+                  {
+                    ros_path: 'ip/firewall/address-list',
+                    http_method: 'PUT',
+                    payload: { list: listFail, address: '198.51.100.22', comment: 'ms-rb-2' },
+                  },
+                  {
+                    ros_path: 'ip/dns/static',
+                    http_method: 'PUT',
+                    payload: { name: dnsNameFail, address: '198.51.100.23', comment: 'ms-rb-3' },
+                  },
+                ],
+                verify_ping_target: '198.51.100.254',
+                justification: 'Scenario 37B unreachable verify_ping_target auto-rollback check',
+              });
+              suite.assert(
+                planFail.ok,
+                `Multi-step fail-plan failed: ${JSON.stringify(planFail.data)}`
+              );
+
+              const applyFail = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+                proposal_id: planFail.data.proposal_id,
+                confirmation_code: planFail.data.confirmation_code,
+                safemode_seconds: 12,
+              });
+              suite.assert(
+                !applyFail.ok,
+                `Expected unreachable verify_ping_target to fail verification, got: ${JSON.stringify(applyFail.data)}`
+              );
+
+              if (r6Mock) {
+                r6Mock.triggerDueSchedulers();
+              } else {
+                const deadline = Date.now() + 25_000;
+                while (Date.now() < deadline) {
+                  await new Promise((r) => setTimeout(r, 1500));
+                  const remAcl = await r6Client.print('ip/firewall/address-list', {
+                    query: [`=list=${listFail}`],
+                  });
+                  const remDns = await r6Client.print('ip/dns/static', {
+                    query: [`=name=${dnsNameFail}`],
+                  });
+                  const remSched = (await r6Client.print('system/scheduler')).filter((s) =>
+                    String(s.name ?? '').startsWith('mcp-safemode-')
+                  );
+                  if (remAcl.length === 0 && remDns.length === 0 && remSched.length === 0) {
+                    break;
+                  }
+                }
+              }
+
+              const finalAclFail = await r6Client.print('ip/firewall/address-list', {
+                query: [`=list=${listFail}`],
+              });
+              const finalDnsFail = await r6Client.print('ip/dns/static', {
+                query: [`=name=${dnsNameFail}`],
+              });
+              suite.assert(
+                finalAclFail.length === 0 && finalDnsFail.length === 0,
+                `Unreachable ping auto-rollback left entries behind: acl=${finalAclFail.length}, dns=${finalDnsFail.length}`
+              );
+              return {
+                reachable_ping_verified: true,
+                unreachable_ping_auto_reverted_lifo: true,
+              };
+            } finally {
+              for (const l of [listName, 'mcp-multistep-revert']) {
+                const rowsAcl = await r6Client
+                  .print('ip/firewall/address-list', { query: [`=list=${l}`] })
+                  .catch(() => []);
+                for (const row of rowsAcl) {
+                  if (row['.id'])
+                    await r6Client.delete(`ip/firewall/address-list/${row['.id']}`).catch(() => {});
+                }
+              }
+              for (const d of [dnsNameOk, dnsNameFail]) {
+                const rowsDns = await r6Client
+                  .print('ip/dns/static', { query: [`=name=${d}`] })
+                  .catch(() => []);
+                for (const row of rowsDns) {
+                  if (row['.id'])
+                    await r6Client.delete(`ip/dns/static/${row['.id']}`).catch(() => {});
+                }
+              }
+              const sc = (await r6Client.print('system/scheduler').catch(() => [])).filter((s) =>
+                String(s.name ?? '').startsWith('mcp-safemode-')
+              );
+              for (const s of sc) {
+                if (s['.id']) await r6Client.delete(`system/scheduler/${s['.id']}`).catch(() => {});
               }
             }
           }
@@ -3196,6 +3705,184 @@ async function main() {
         } finally {
           await corpClient.close();
           await corpBundle.close();
+        }
+      }
+    );
+
+    await suite.test(
+      'RBAC, Compact & Signed Baseline',
+      'Scenario 38: HTTP RBAC scoped tokens (viewer/noc-l1 vs admin), compact query & Ed25519 signed baseline tamper block',
+      async () => {
+        // 1) Compact query mode on primaryRoId
+        const { bundle: qBundle, client: qClient } = await connectInMemory(
+          loadFleetInventory(parseRuntimeEnv(labEnv, { readOnly: true }), labEnv)
+        );
+        try {
+          const compactRes = await callTool(qClient, 'mikrotik_query_readonly', {
+            router_id: primaryRoId,
+            ros_path: 'interface',
+            compact: true,
+            limit: 5,
+          });
+          suite.assert(
+            compactRes.ok && compactRes.data.compact === true && compactRes.data.items.length > 0,
+            `Compact query failed: ${JSON.stringify(compactRes.data)}`
+          );
+        } finally {
+          await qClient.close();
+          await qBundle.close();
+        }
+
+        // 2) Ed25519 detached baseline signature: valid passes, tampered fails closed
+        const { privateKey, publicKey } = crypto.generateKeyPairSync('ed25519');
+        const pubkeyPath = path.join(tmpDir, 'baseline-ed25519.pub.pem');
+        fs.writeFileSync(pubkeyPath, publicKey.export({ type: 'spki', format: 'pem' }), {
+          mode: 0o600,
+        });
+        const signedEnv = { ...labEnv, MIKROTIK_BASELINE_PUBKEY_PATH: pubkeyPath };
+        const signedInv = loadFleetInventory(
+          parseRuntimeEnv(signedEnv, { readOnly: true }),
+          signedEnv
+        );
+        const { bundle: sBundle, client: sClient } = await connectInMemory(signedInv);
+        try {
+          const snap = await callTool(sClient, 'mikrotik_diff_config', {
+            router_id: primaryRoId,
+            source: 'rest_snapshot',
+          });
+          suite.assert(snap.ok, 'snapshot capture for signed baseline failed');
+          const signedBaseFile = path.join(baselinesDir, 'signed-r1.rsc');
+          const snapBuf = Buffer.from(snap.data.snapshot, 'utf8');
+          fs.writeFileSync(signedBaseFile, snapBuf, { mode: 0o600 });
+          const sigB64 = crypto.sign(null, snapBuf, privateKey).toString('base64');
+          fs.writeFileSync(`${signedBaseFile}.sig`, `${sigB64}\n`, { mode: 0o600 });
+
+          const diffOk = await callTool(sClient, 'mikrotik_diff_config', {
+            router_id: primaryRoId,
+            baseline_file_path: 'signed-r1.rsc',
+            source: 'rest_snapshot',
+          });
+          suite.assert(
+            diffOk.ok && diffOk.data.has_drift === false,
+            `Valid Ed25519 signed baseline failed: ${JSON.stringify(diffOk.data)}`
+          );
+
+          // Tamper with baseline file -> MUST fail closed with BASELINE_SIGNATURE_INVALID
+          fs.writeFileSync(signedBaseFile, `${snap.data.snapshot}\n# tampered\n`, { mode: 0o600 });
+          const diffTampered = await callTool(sClient, 'mikrotik_diff_config', {
+            router_id: primaryRoId,
+            baseline_file_path: 'signed-r1.rsc',
+            source: 'rest_snapshot',
+          });
+          suite.assert(
+            !diffTampered.ok && diffTampered.data?.code === 'BASELINE_SIGNATURE_INVALID',
+            `Expected BASELINE_SIGNATURE_INVALID on tampered baseline, got: ${JSON.stringify(diffTampered.data)}`
+          );
+        } finally {
+          await sClient.close();
+          await sBundle.close();
+        }
+
+        // 3) Scoped RBAC HTTP tokens: viewer (noc-l1) restricted vs admin (full)
+        const viewerTok = crypto.randomBytes(24).toString('hex');
+        const adminTok = crypto.randomBytes(24).toString('hex');
+        const tokensFile = path.join(tmpDir, 'rbac-tokens.yaml');
+        fs.writeFileSync(
+          tokensFile,
+          stringifyYaml({
+            tokens: [
+              {
+                principal_id: 'noc.viewer',
+                token_env: 'SUITE_RBAC_VIEWER_TOK',
+                role: 'viewer',
+                toolset_profile: 'noc-l1',
+              },
+              {
+                principal_id: 'sec.admin',
+                token_env: 'SUITE_RBAC_ADMIN_TOK',
+                role: 'admin',
+                toolset_profile: 'full',
+              },
+            ],
+          }),
+          { mode: 0o600 }
+        );
+        const rbacEnv = {
+          ...labEnv,
+          MIKROTIK_ENABLE_MUTATIONS: 'true',
+          MCP_HTTP_HOST: '127.0.0.1',
+          MCP_HTTP_PORT: '0',
+          MCP_HTTP_ALLOWED_CIDRS: '127.0.0.1/32,::1/128',
+          MCP_HTTP_SCOPED_TOKENS_FILE: tokensFile,
+          SUITE_RBAC_VIEWER_TOK: viewerTok,
+          SUITE_RBAC_ADMIN_TOK: adminTok,
+        };
+        process.env.SUITE_RBAC_VIEWER_TOK = viewerTok;
+        process.env.SUITE_RBAC_ADMIN_TOK = adminTok;
+        const rbacInv = loadFleetInventory(parseRuntimeEnv(rbacEnv, { httpPort: 0 }), rbacEnv);
+        const rbacBundle = createMikrotikRuntimeBundle(rbacInv);
+        const rbacSrv = await startStatelessHttpMcpServer(rbacBundle, 0);
+        try {
+          const postMcp = async (tok, payload) => {
+            const resp = await fetch(`http://127.0.0.1:${rbacSrv.port}/mcp`, {
+              method: 'POST',
+              headers: {
+                authorization: `Bearer ${tok}`,
+                'content-type': 'application/json',
+                accept: 'application/json, text/event-stream',
+              },
+              body: JSON.stringify(payload),
+            });
+            return { status: resp.status, text: await resp.text() };
+          };
+          const viewerList = await postMcp(viewerTok, {
+            jsonrpc: '2.0',
+            id: 1,
+            method: 'tools/list',
+            params: {},
+          });
+          suite.assert(
+            viewerList.status === 200 &&
+              viewerList.text.includes('mikrotik_get_router_health') &&
+              !viewerList.text.includes('mikrotik_plan_network_change') &&
+              !viewerList.text.includes('mikrotik_run_cis_audit'),
+            `viewer/noc-l1 tool list leaked restricted tools: ${viewerList.text.slice(0, 300)}`
+          );
+
+          const viewerCisDenied = await postMcp(viewerTok, {
+            jsonrpc: '2.0',
+            id: 2,
+            method: 'tools/call',
+            params: { name: 'mikrotik_run_cis_audit', arguments: { router_id: primaryRoId } },
+          });
+          suite.assert(
+            viewerCisDenied.text.includes('error') || viewerCisDenied.status === 403,
+            `viewer must be denied mikrotik_run_cis_audit: ${viewerCisDenied.text}`
+          );
+
+          const adminList = await postMcp(adminTok, {
+            jsonrpc: '2.0',
+            id: 3,
+            method: 'tools/list',
+            params: {},
+          });
+          suite.assert(
+            adminList.status === 200 &&
+              adminList.text.includes('mikrotik_plan_network_change') &&
+              adminList.text.includes('mikrotik_run_cis_audit'),
+            'admin/full tool list missing expected tools'
+          );
+          return {
+            compact_query_ok: true,
+            ed25519_signed_baseline_ok: true,
+            tamper_rejected: true,
+            rbac_viewer_scoped_ok: true,
+          };
+        } finally {
+          await rbacSrv.close();
+          await rbacBundle.close();
+          delete process.env.SUITE_RBAC_VIEWER_TOK;
+          delete process.env.SUITE_RBAC_ADMIN_TOK;
         }
       }
     );

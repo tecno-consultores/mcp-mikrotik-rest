@@ -266,6 +266,30 @@ function extractBalancedBlock(
   return null;
 }
 
+function findUnquotedCloseBrackets(src: string, startIndex: number): number {
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = startIndex; i < src.length - 1; i += 1) {
+    const ch = src[i]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inQuotes) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes && ch === ']' && src[i + 1] === ']') {
+      return i;
+    }
+  }
+  return -1;
+}
+
 function parseIfCondition(trimmed: string): {
   readonly menu: string;
   readonly findExpr: string;
@@ -273,19 +297,24 @@ function parseIfCondition(trimmed: string): {
   readonly threshold: number;
   readonly afterDoIdx: number;
 } | null {
-  const m =
-    /^:if\s*\(\[:len\s+\[\/([a-zA-Z0-9/_-]+)\s+find\s+([^\]]+)\]\]\s*([=>])\s*(\d+)\)\s*do=/.exec(
-      trimmed
-    );
-  if (!m) {
+  const head = /^:if\s*\(\[:len\s+\[\/([a-zA-Z0-9/_-]+)\s+find\s+/.exec(trimmed);
+  if (!head) {
+    return null;
+  }
+  const closeIdx = findUnquotedCloseBrackets(trimmed, head[0].length);
+  if (closeIdx <= head[0].length) {
+    return null;
+  }
+  const tail = /^\]\]\s*([=>])\s*(\d+)\)\s*do=/.exec(trimmed.slice(closeIdx));
+  if (!tail) {
     return null;
   }
   return {
-    menu: m[1]!,
-    findExpr: `[find ${m[2]!.trim()}]`,
-    operator: m[3] as '=' | '>',
-    threshold: Number.parseInt(m[4]!, 10),
-    afterDoIdx: m[0].length,
+    menu: head[1]!,
+    findExpr: `[find ${trimmed.slice(head[0].length, closeIdx).trim()}]`,
+    operator: tail[1] as '=' | '>',
+    threshold: Number.parseInt(tail[2]!, 10),
+    afterDoIdx: closeIdx + tail[0].length,
   };
 }
 
@@ -683,7 +712,10 @@ export class MockRouterOsServer {
       return;
     }
     const identity = asStr(this.state.singletons['system/identity']?.name, 'MikroTik');
-    const bsd = asStr(remoteAction['bsd-syslog'], 'true') === 'true';
+    const bsd =
+      asStr(remoteAction['remote-log-format']) === 'syslog' ||
+      asStr(remoteAction['syslog-time-format']) === 'bsd-syslog' ||
+      asStr(remoteAction['bsd-syslog']) === 'true';
     const packet = bsd
       ? `<134>${new Date().toISOString()} ${identity} ${topics}: ${message}`
       : `<134>1 ${new Date().toISOString()} ${identity} routeros - - [${topics}] ${message}`;
@@ -1236,7 +1268,37 @@ export class MockRouterOsServer {
     this.sendJson(res, 400, { error: 400, detail: `Invalid POST command path '${restPath}'` });
   }
 
+  private isAtLeastRouterOs718(): boolean {
+    const ver = asStr(this.state.singletons['system/resource']?.version);
+    const match = /^(\d+)\.(\d+)/.exec(ver.trim());
+    if (!match) {
+      return false;
+    }
+    const major = Number.parseInt(match[1]!, 10);
+    const minor = Number.parseInt(match[2]!, 10);
+    return major > 7 || (major === 7 && minor >= 18);
+  }
+
   private handlePut(menu: string, body: MockRow, res: ServerResponse): void {
+    if (menu === 'system/logging/action') {
+      const actionName = asStr(body.name);
+      if (actionName.length > 0 && !/^[A-Za-z0-9]+$/.test(actionName)) {
+        this.sendJson(res, 400, {
+          error: 400,
+          message: 'Bad Request',
+          detail: 'failure: action name can contain only letters and numbers',
+        });
+        return;
+      }
+      if (Object.hasOwn(body, 'bsd-syslog') && this.isAtLeastRouterOs718()) {
+        this.sendJson(res, 400, {
+          error: 400,
+          message: 'Bad Request',
+          detail: 'unknown parameter bsd-syslog',
+        });
+        return;
+      }
+    }
     const rows = this.state.tables[menu] ?? [];
     const rowData: MockRow = { ...body };
     const placeBefore =

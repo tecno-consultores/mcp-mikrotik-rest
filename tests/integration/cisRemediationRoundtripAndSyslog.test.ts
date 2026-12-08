@@ -288,7 +288,7 @@ describe('Task 7: CIS Round-Trip Auto-Remediation, 9th Blueprint remote_syslog_s
       blueprint: {
         name: 'remote_syslog_siem',
         params: {
-          action_name: 'siem-prod',
+          action_name: 'siemprod',
           remote_address: '198.51.100.51',
           remote_port: 514,
           topics: ['critical', 'error', 'account'],

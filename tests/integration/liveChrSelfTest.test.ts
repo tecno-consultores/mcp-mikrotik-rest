@@ -29,6 +29,9 @@ describe('Task 11: Self-tested scripts/live-chr-suite.mjs --self-test-mock', () 
     expect(stdout).toContain('Scenario 33');
     expect(stdout).toContain('Scenario 34');
     expect(stdout).toContain('Scenario 35');
+    expect(stdout).toContain('Scenario 36');
+    expect(stdout).toContain('Scenario 37');
+    expect(stdout).toContain('Scenario 38');
     expect(stdout).toContain('PASS [Zero-Leak]');
   }, 60_000);
 });

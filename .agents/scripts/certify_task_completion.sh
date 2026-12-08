@@ -15,7 +15,7 @@ export QA_UID QA_GID
 
 echo "=== QA-11X Task Completion Certification (Rule Zero Ephemeral Docker) ==="
 
-echo "[1/7] Typecheck, ESLint, Prettier, and Unit/Integration Suite (perFile >=95%/90%)..."
+echo "[1/7] Typecheck, ESLint, Prettier, and Unit/Integration Suite (perFile >=95%)..."
 docker compose -f docker-compose.qa.yml run --rm -T qa-runner sh -c \
   'pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run test:unit'
 

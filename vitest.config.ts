@@ -19,7 +19,7 @@ export default defineConfig({
         perFile: true,
         lines: 95,
         statements: 95,
-        branches: 90,
+        branches: 95,
         functions: 95,
       },
     },

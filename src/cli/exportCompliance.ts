@@ -180,7 +180,7 @@ function hasCriticalBundleCve(doc: Record<string, unknown>): boolean {
   return routers.some(hasCriticalRouterCve);
 }
 
-function hasCriticalComplianceFinding(result: ComplianceExportResult): boolean {
+export function hasCriticalComplianceFinding(result: ComplianceExportResult): boolean {
   if (result.summary.cert_critical_total > 0 || result.summary.cis_failed_total > 0) {
     return true;
   }

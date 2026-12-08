@@ -447,9 +447,16 @@ const SYSLOG_TARGET_SCHEMA = z
     'Must be a valid non-loopback IPv4/IPv6 literal or RFC 1123 hostname.'
   );
 
+const LOGGING_ACTION_NAME_SCHEMA = z
+  .string()
+  .regex(
+    /^[A-Za-z0-9]{1,64}$/,
+    'RouterOS /system/logging/action name may contain only ASCII letters and numbers.'
+  );
+
 const REMOTE_SYSLOG_SIEM_SCHEMA = z
   .object({
-    action_name: SAFE_IDENT_SCHEMA.default('siem'),
+    action_name: LOGGING_ACTION_NAME_SCHEMA.default('siem'),
     remote_address: SYSLOG_TARGET_SCHEMA,
     remote_port: z.number().int().min(1).max(65535).default(514),
     topics: z
@@ -780,7 +787,41 @@ function compileNtpClientHardening(raw: Record<string, unknown>): SafeModeStepIn
   return [{ rosPath: 'system/ntp/client/set', httpMethod: 'POST', payload }];
 }
 
-function compileRemoteSyslogSiem(raw: Record<string, unknown>): SafeModeStepInput[] {
+export interface BlueprintCompileOptions {
+  readonly routerosVersion?: string;
+}
+
+const ROUTEROS_MAJOR_MINOR_RE = /^(\d+)\.(\d+)/;
+
+function isLegacyBsdSyslogVersion(version: string | undefined): boolean {
+  if (version === undefined) {
+    return false;
+  }
+  const match = ROUTEROS_MAJOR_MINOR_RE.exec(version.trim());
+  if (!match) {
+    return false;
+  }
+  const major = Number.parseInt(match[1]!, 10);
+  const minor = Number.parseInt(match[2]!, 10);
+  return major === 7 && minor < 18;
+}
+
+function buildSyslogFormatFields(
+  bsdSyslog: boolean,
+  routerosVersion: string | undefined
+): Record<string, string> {
+  if (isLegacyBsdSyslogVersion(routerosVersion)) {
+    return { 'bsd-syslog': formatRouterOsBool(bsdSyslog) };
+  }
+  return bsdSyslog
+    ? { 'remote-log-format': 'syslog', 'syslog-time-format': 'bsd-syslog' }
+    : { 'remote-log-format': 'default' };
+}
+
+function compileRemoteSyslogSiem(
+  raw: Record<string, unknown>,
+  options?: BlueprintCompileOptions
+): SafeModeStepInput[] {
   const data = parseBlueprintParams('remote_syslog_siem', REMOTE_SYSLOG_SIEM_SCHEMA, raw);
   return [
     {
@@ -791,7 +832,7 @@ function compileRemoteSyslogSiem(raw: Record<string, unknown>): SafeModeStepInpu
         target: 'remote',
         remote: data.remote_address,
         'remote-port': String(data.remote_port),
-        'bsd-syslog': formatRouterOsBool(data.bsd_syslog),
+        ...buildSyslogFormatFields(data.bsd_syslog, options?.routerosVersion),
       },
     },
     {
@@ -808,7 +849,10 @@ function compileRemoteSyslogSiem(raw: Record<string, unknown>): SafeModeStepInpu
 
 interface BlueprintSpec {
   readonly descriptor: BlueprintDescriptor;
-  readonly compile: (params: Record<string, unknown>) => SafeModeStepInput[];
+  readonly compile: (
+    params: Record<string, unknown>,
+    options?: BlueprintCompileOptions
+  ) => SafeModeStepInput[];
 }
 
 const BLUEPRINT_REGISTRY: Readonly<Record<BlueprintName, BlueprintSpec>> = Object.freeze({
@@ -935,7 +979,8 @@ export function listChangeBlueprints(): readonly BlueprintDescriptor[] {
 
 export function compileChangeBlueprint(
   name: string,
-  params: Record<string, unknown>
+  params: Record<string, unknown>,
+  options?: BlueprintCompileOptions
 ): BlueprintCompilationResult {
   if (!BLUEPRINT_NAME_SET.has(name)) {
     throw new ChangeBlueprintError(
@@ -948,6 +993,6 @@ export function compileChangeBlueprint(
   return {
     blueprint: blueprintName,
     summary: spec.descriptor.summary,
-    steps: spec.compile(params),
+    steps: spec.compile(params, options),
   };
 }

@@ -930,12 +930,12 @@ async function runTransportWithTimeout(
   timeoutMs: number
 ): Promise<void> {
   const abortController = new AbortController();
-  const onReqClose = (): void => {
+  const onResClose = (): void => {
     if (!ctx.res.writableEnded) {
       abortWithReason(abortController, 'CLIENT_DISCONNECTED', 'HTTP client disconnected.');
     }
   };
-  ctx.req.once('close', onReqClose);
+  ctx.res.once('close', onResClose);
   let timer: NodeJS.Timeout | undefined;
   const timeoutPromise = new Promise<void>((resolve) => {
     timer = setTimeout(() => {
@@ -959,7 +959,7 @@ async function runTransportWithTimeout(
   try {
     await Promise.race([handlePromise, timeoutPromise]);
   } finally {
-    ctx.req.off('close', onReqClose);
+    ctx.res.off('close', onResClose);
     if (timer) {
       clearTimeout(timer);
     }

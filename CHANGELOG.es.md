@@ -6,6 +6,19 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [No publicado]
 
+### Cambiado
+
+- **Cobertura Estricta `perFile >= 95%` en Ramas y Suite CHR en Vivo Ampliada (`vitest.config.ts`, `tests/unit/liveRouterOsFidelityAndBranch95.test.ts`, `scripts/live-chr-suite.mjs`):**
+  - Elevado el umbral `perFile` de ramas en `vitest.config.ts` de `>= 90%` a **`>= 95%`** en las cuatro métricas (`statements`, `branches`, `functions`, `lines`) para todos los archivos `src/` medidos (`100%` funciones, cero funciones sin cubrir).
+  - Ampliada `scripts/live-chr-suite.mjs` a **38/38** escenarios automatizados (eliminando IPs fijas de laboratorio, alineando los fixtures mock de `/rest/console/inspect` al formato real de RouterOS `7.21.5`/`7.25.2`, y añadiendo los Escenarios 36–38 para rollback idempotente `place-before` en `DELETE` de firewall, transacción LIFO de 3 ops `:do {} on-error={}` + `verify_ping_target` alcanzable/inalcanzable, y RBAC HTTP por tokens con scope + consulta compacta + guardia anti-manipulación de línea base Ed25519).
+
+### Corregido
+
+- **Fidelidad de Cableado RouterOS `v7.21.5` / `v7.25.2` Real y Aborto ante Desconexión HTTP (`src/mikrotik/consoleInspect.ts`, `src/services/changeBlueprints.ts`, `src/services/mutationPlanner.ts`, `src/services/cis/remediation.ts`, `src/server.ts`, `tests/mocks/mockRouterOsServer.ts`):**
+  - Corregido el parseo de `/rest/console/inspect` para omitir filas `type: "self"` y resolver metadatos `child` de argumentos (`node-type: "arg"`) en los subcomandos `set`/`add` con fallback `syntax`, además de añadir `system/logging/action` (renombre `bsd-syslog` -> `remote-log-format` desde `>= 7.18`) a `STATIC_SCHEMA_DICTIONARY`.
+  - Corregida la compilación del blueprint `remote_syslog_siem` en RouterOS `>= 7.18` para emitir `remote-log-format=syslog` + `syslog-time-format=bsd-syslog` (preservando `bsd-syslog` heredado en `7.13–7.17`) y aplicada validación alfanumérica `/^[A-Za-z0-9]{1,64}$/` en `action_name` conforme a la restricción real de `/system/logging/action`.
+  - Corregida la propagación de aborto ante desconexión de cliente HTTP en `src/server.ts` (`runTransportWithTimeout`) escuchando `ctx.res.once('close', onResClose)` en lugar de `ctx.req.once('close')` (que ya se cerraba al concluir el parseo del cuerpo JSON).
+
 ## [1.4.0] - 2026-12-08
 
 ### Añadido

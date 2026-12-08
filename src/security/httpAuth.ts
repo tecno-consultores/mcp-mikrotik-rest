@@ -102,7 +102,7 @@ function expandIpv6Groups(ip: string): string[] | null {
   return missing >= 0 ? [...left, ...Array<string>(missing).fill('0'), ...right] : null;
 }
 
-function parseIpv6ToBigIntSafe(ip: string): bigint | null {
+export function parseIpv6ToBigIntSafe(ip: string): bigint | null {
   const groups = expandIpv6Groups(ip);
   if (!groups) {
     return null;

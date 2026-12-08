@@ -209,7 +209,7 @@ Disabled and hidden from `tools/list` unless `MIKROTIK_ENABLE_MUTATIONS=true` (w
 | `dhcp_static_lease`           | `ip/dhcp-server/lease`                                   | `address`, `mac_address`                                      | `server`, `lease_time`, `disabled`, `comment`                                                                                            |
 | `dns_static_record`           | `ip/dns/static`                                          | `name`, `address` (A/AAAA) \| `cname` (CNAME) \| `text` (TXT) | `type`, `ttl`, `disabled`, `comment`                                                                                                     |
 | `ntp_client_hardening`        | `system/ntp/client`                                      | `servers`                                                     | `enabled`, `mode`, `vrf`                                                                                                                 |
-| `remote_syslog_siem`          | `system/logging/action`, `system/logging`                | `action_name`, `remote`                                       | `remote_port`, `bsd_syslog`, `syslog_facility`, `topics`, `prefix`, `src_address`                                                        |
+| `remote_syslog_siem`          | `system/logging/action`, `system/logging`                | `remote_address`                                              | `action_name` (`^[A-Za-z0-9]{1,64}$`), `remote_port`, `topics`, `bsd_syslog` (`remote-log-format=syslog` on RouterOS `>= 7.18`)          |
 
 ---
 

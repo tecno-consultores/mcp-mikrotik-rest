@@ -810,12 +810,43 @@ export class MutationPlanner {
     };
   }
 
-  private resolveBatchSteps(
+  private async fetchRouterOsVersionSafe(client: MikrotikRestClient): Promise<string | undefined> {
+    try {
+      const res = await client.get<Record<string, unknown>>('system/resource');
+      const raw = typeof res.version === 'string' ? res.version.trim() : '';
+      return raw.length > 0 ? raw : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
+  private async resolveBlueprintRouterOsVersion(
+    client: MikrotikRestClient,
+    blueprintName: string,
+    explicitVersion: string | undefined
+  ): Promise<string | undefined> {
+    if (explicitVersion !== undefined || blueprintName !== 'remote_syslog_siem') {
+      return explicitVersion;
+    }
+    return this.fetchRouterOsVersionSafe(client);
+  }
+
+  private async resolveBatchSteps(
     mode: 'multi_step' | 'blueprint',
-    params: PlanNetworkChangeParams
-  ): ResolvedBatchSteps {
+    params: PlanNetworkChangeParams,
+    client: MikrotikRestClient
+  ): Promise<ResolvedBatchSteps> {
     if (mode === 'blueprint') {
-      const compiled = compileChangeBlueprint(params.blueprint!.name, params.blueprint!.params);
+      const routerosVersion = await this.resolveBlueprintRouterOsVersion(
+        client,
+        params.blueprint!.name,
+        params.routeros_version
+      );
+      const compiled = compileChangeBlueprint(
+        params.blueprint!.name,
+        params.blueprint!.params,
+        routerosVersion !== undefined ? { routerosVersion } : undefined
+      );
       return {
         steps: compiled.steps,
         blueprint: compiled.blueprint,
@@ -849,8 +880,8 @@ export class MutationPlanner {
     params: PlanNetworkChangeParams,
     meta: ProposalMeta
   ): Promise<Record<string, unknown>> {
-    const resolved = this.resolveBatchSteps(mode, params);
     const client = this.clients.getClient(params.router_id);
+    const resolved = await this.resolveBatchSteps(mode, params, client);
     const rollbackPlan = await prepareMultiStepRollbackPlan(client, {
       steps: resolved.steps,
       shortId: meta.shortId,

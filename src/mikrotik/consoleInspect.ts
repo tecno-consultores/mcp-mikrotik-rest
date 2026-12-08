@@ -578,6 +578,41 @@ const STATIC_SCHEMA_DICTIONARY: Readonly<Record<string, StaticMenuSchemaDef>> = 
       'Read-only certificate lifecycle metadata only; certificate mutations remain permanently denylisted.',
     ],
   },
+  'system/logging/action': {
+    attributes: [
+      'name',
+      'target',
+      'remote',
+      'remote-port',
+      'remote-protocol',
+      'src-address',
+      'syslog-facility',
+      'syslog-severity',
+      'syslog-time-format',
+      'vrf',
+      'memory-lines',
+      'memory-stop-on-full',
+      'disk-file-count',
+      'disk-file-name',
+      'disk-lines-per-file',
+      'disk-stop-on-full',
+      'remember',
+      'comment',
+    ],
+    renames: [
+      {
+        legacyKey: 'bsd-syslog',
+        modernKey: 'remote-log-format',
+        sinceMajor: 7,
+        sinceMinor: 18,
+        note: 'RouterOS >= 7.18 replaced bsd-syslog with remote-log-format=syslog and syslog-time-format=bsd-syslog.',
+      },
+    ],
+    childCommands: STANDARD_CRUD_COMMANDS,
+    versionNotes: [
+      'RouterOS >= 7.18 replaced boolean bsd-syslog with remote-log-format ("default"|"syslog"|"cef") and syslog-time-format ("bsd-syslog"|"iso8601").',
+    ],
+  },
 });
 
 export const STATIC_ROUTEROS_SCHEMA_MENUS: readonly string[] = Object.freeze(
@@ -709,45 +744,63 @@ function readRowString(row: Record<string, unknown>, key: string): string | unde
   return typeof val === 'string' && val.length > 0 ? val : undefined;
 }
 
-function extractSyntaxAttribute(row: Record<string, unknown>): string | undefined {
-  if (row['symbol-type'] === 'explanation') {
-    return undefined;
+function isSyntaxRowExcluded(row: Record<string, unknown>, allowExplanations: boolean): boolean {
+  const symType = row['symbol-type'];
+  if (symType === 'collection') {
+    return true;
   }
-  const candidate = readRowString(row, 'symbol') ?? readRowString(row, 'name');
+  return !allowExplanations && symType === 'explanation';
+}
+
+function readValidAttrName(candidate: string | undefined): string | undefined {
   return candidate !== undefined && ATTR_NAME_RE.test(candidate) ? candidate : undefined;
 }
 
-function collectSyntaxAttribute(entry: unknown, attrs: Set<string>): void {
+function extractSyntaxAttribute(
+  row: Record<string, unknown>,
+  allowSubcommandExplanations: boolean
+): string | undefined {
+  if (isSyntaxRowExcluded(row, allowSubcommandExplanations)) {
+    return undefined;
+  }
+  return readValidAttrName(readRowString(row, 'symbol') ?? readRowString(row, 'name'));
+}
+
+function collectSyntaxAttribute(
+  entry: unknown,
+  attrs: Set<string>,
+  allowSubcommandExplanations: boolean
+): void {
   if (!isPlainRecord(entry)) {
     return;
   }
-  const attr = extractSyntaxAttribute(entry);
+  const attr = extractSyntaxAttribute(entry, allowSubcommandExplanations);
   if (attr !== undefined) {
     attrs.add(attr);
   }
 }
 
-function extractSyntaxAttributes(raw: unknown): string[] {
+function extractSyntaxAttributes(raw: unknown, allowSubcommandExplanations = false): string[] {
   if (!Array.isArray(raw)) {
     return [];
   }
   const attrs = new Set<string>();
   for (const entry of raw) {
-    collectSyntaxAttribute(entry, attrs);
+    collectSyntaxAttribute(entry, attrs, allowSubcommandExplanations);
   }
   return Array.from(attrs).sort((a, b) => a.localeCompare(b));
 }
 
-function classifyChildRow(
-  row: Record<string, unknown>,
+function isSelfChildRow(row: Record<string, unknown>): boolean {
+  return readRowString(row, 'type') === 'self';
+}
+
+function classifyNamedChildRow(
+  name: string,
+  nodeType: string | undefined,
   commands: Set<string>,
   argAttrs: Set<string>
 ): void {
-  const name = readRowString(row, 'name');
-  if (name === undefined) {
-    return;
-  }
-  const nodeType = readRowString(row, 'node-type');
   if (nodeType === 'arg' && ATTR_NAME_RE.test(name)) {
     argAttrs.add(name);
     return;
@@ -755,6 +808,18 @@ function classifyChildRow(
   if (MENU_SEGMENT_RE.test(name)) {
     commands.add(name);
   }
+}
+
+function classifyChildRow(
+  row: Record<string, unknown>,
+  commands: Set<string>,
+  argAttrs: Set<string>
+): void {
+  const name = isSelfChildRow(row) ? undefined : readRowString(row, 'name');
+  if (name === undefined) {
+    return;
+  }
+  classifyNamedChildRow(name, readRowString(row, 'node-type'), commands, argAttrs);
 }
 
 function parseChildInspectResponse(raw: unknown): {
@@ -777,14 +842,47 @@ function parseChildInspectResponse(raw: unknown): {
   };
 }
 
-function pickSyntaxSubcommand(commands: readonly string[]): string | undefined {
+function pickMutatingSubcommands(commands: readonly string[]): string[] {
+  const found: string[] = [];
   if (commands.includes('set')) {
-    return 'set';
+    found.push('set');
   }
   if (commands.includes('add')) {
-    return 'add';
+    found.push('add');
   }
-  return undefined;
+  return found;
+}
+
+async function fetchSingleSubcommandChildAttrs(
+  client: MikrotikRestClient,
+  commaPath: string,
+  subCmd: string
+): Promise<string[]> {
+  try {
+    const raw = await client.postCommand<unknown>('console/inspect', {
+      request: 'child',
+      path: `${commaPath},${subCmd}`,
+    });
+    return parseChildInspectResponse(raw).argAttrs;
+  } catch {
+    return [];
+  }
+}
+
+async function fetchSubcommandFallbackSyntaxAttrs(
+  client: MikrotikRestClient,
+  commaPath: string,
+  subCmd: string
+): Promise<string[]> {
+  try {
+    const raw = await client.postCommand<unknown>('console/inspect', {
+      request: 'syntax',
+      path: `${commaPath},${subCmd}`,
+    });
+    return extractSyntaxAttributes(raw, true);
+  } catch {
+    return [];
+  }
 }
 
 async function fetchSubcommandSyntaxAttrs(
@@ -792,19 +890,18 @@ async function fetchSubcommandSyntaxAttrs(
   commaPath: string,
   commands: readonly string[]
 ): Promise<string[]> {
-  const subCmd = pickSyntaxSubcommand(commands);
-  if (subCmd === undefined) {
+  const subCmds = pickMutatingSubcommands(commands);
+  if (subCmds.length === 0) {
     return [];
   }
-  try {
-    const raw = await client.postCommand<unknown>('console/inspect', {
-      request: 'syntax',
-      path: `${commaPath},${subCmd}`,
-    });
-    return extractSyntaxAttributes(raw);
-  } catch {
-    return [];
+  const childLists = await Promise.all(
+    subCmds.map((subCmd) => fetchSingleSubcommandChildAttrs(client, commaPath, subCmd))
+  );
+  const childMerged = childLists.reduce<string[]>((acc, list) => mergeUniqueSorted(acc, list), []);
+  if (childMerged.length > 0) {
+    return childMerged;
   }
+  return fetchSubcommandFallbackSyntaxAttrs(client, commaPath, subCmds[0]!);
 }
 
 function mergeUniqueSorted(first: readonly string[], second: readonly string[]): string[] {

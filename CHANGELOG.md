@@ -6,6 +6,19 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Changed
+
+- **Strict `perFile >= 95%` Branch Coverage & Expanded Live CHR Suite (`vitest.config.ts`, `tests/unit/liveRouterOsFidelityAndBranch95.test.ts`, `scripts/live-chr-suite.mjs`):**
+  - Raised `vitest.config.ts` `perFile` branch coverage gate from `>= 90%` to **`>= 95%`** across all four metrics (`statements`, `branches`, `functions`, `lines`) for every measured `src/` file (`100%` functions, zero uncovered functions).
+  - Upgraded `scripts/live-chr-suite.mjs` to **38/38** automated scenarios (removing hardcoded lab IPs, aligning mock `/rest/console/inspect` fixtures to real RouterOS `7.21.5`/`7.25.2` wire payloads, and adding Scenarios 36–38 for live idempotent `place-before` firewall `DELETE` rollback, 3-op LIFO `:do {} on-error={}` + `verify_ping_target` reachable/unreachable auto-rollback, and HTTP RBAC scoped tokens + compact query + Ed25519 signed baseline tamper guard).
+
+### Fixed
+
+- **Live RouterOS `v7.21.5` / `v7.25.2` Wire Fidelity & HTTP Disconnect Abort (`src/mikrotik/consoleInspect.ts`, `src/services/changeBlueprints.ts`, `src/services/mutationPlanner.ts`, `src/services/cis/remediation.ts`, `src/server.ts`, `tests/mocks/mockRouterOsServer.ts`):**
+  - Fixed `/rest/console/inspect` parsing to skip `type: "self"` rows and resolve `set`/`add` subcommand `child` argument metadata (`node-type: "arg"`) with `syntax` fallback, plus added `system/logging/action` (`bsd-syslog` -> `remote-log-format` rename at `>= 7.18`) to `STATIC_SCHEMA_DICTIONARY`.
+  - Fixed `remote_syslog_siem` blueprint compilation on RouterOS `>= 7.18` to emit `remote-log-format=syslog` + `syslog-time-format=bsd-syslog` (preserving legacy `bsd-syslog` on `7.13–7.17`) and enforced alphanumeric `/^[A-Za-z0-9]{1,64}$/` validation on `action_name` to match RouterOS `/system/logging/action` constraints.
+  - Fixed HTTP client disconnect abort propagation in `src/server.ts` (`runTransportWithTimeout`) by listening on `ctx.res.once('close', onResClose)` instead of `ctx.req.once('close')` (which already closed after JSON body parsing).
+
 ## [1.4.0] - 2026-12-08
 
 ### Added

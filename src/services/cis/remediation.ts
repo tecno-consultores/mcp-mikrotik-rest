@@ -607,10 +607,14 @@ function remediateCis115(
       ],
     };
   }
-  const compiled = compileChangeBlueprint('remote_syslog_siem', {
-    remote_address: ctx.syslogServer,
-    remote_port: ctx.syslogPort,
-  });
+  const compiled = compileChangeBlueprint(
+    'remote_syslog_siem',
+    {
+      remote_address: ctx.syslogServer,
+      remote_port: ctx.syslogPort,
+    },
+    { routerosVersion: ctx.routerosVersion }
+  );
   return {
     proposals: compiled.steps.map((step, idx) => ({
       control_id: finding.id,
