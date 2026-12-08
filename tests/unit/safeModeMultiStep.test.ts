@@ -4,14 +4,24 @@
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
 import { parseRuntimeEnv } from '../../src/config/env.js';
 import { loadFleetInventory } from '../../src/config/inventory.js';
-import { MikrotikRestClient, MikrotikRestError } from '../../src/mikrotik/client.js';
 import {
+  CANONICAL_SINGLETON_MENUS,
+  MikrotikRestClient,
+  MikrotikRestError,
+} from '../../src/mikrotik/client.js';
+import { ConsoleSchemaInspector } from '../../src/mikrotik/consoleInspect.js';
+import {
+  DESTRUCTIVE_MUTATION_DENYLIST,
+  FORBIDDEN_SCRIPT_PAYLOAD_ATTRS,
   ORDERED_CHAIN_MENUS,
+  READONLY_MENU_ATTRS,
+  READONLY_RUNTIME_ATTRS,
   SafeModeError,
   assertValidVerifyPingTarget,
   buildLifoRollbackScript,
   executeMultiStepSafeMode,
   executeSafeModeMutation,
+  normalizeRouterOsId,
   prepareMultiStepRollbackPlan,
   prepareRollbackPlan,
   wrapSafeModeRollbackStep,
@@ -563,11 +573,10 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
       mock.forcedStatusByPath.clear();
       mock.customPostHandlers.clear();
 
-      // 4. Singleton unset + bare-flag DELETE compensation + disarm failure after full compensation
+      // 4. Singleton rollback via /set (never /unset) + bare-flag DELETE compensation + disarm failure after full compensation
       mock.state.tables['ip/route'] = [
         { '.id': '*BA1', 'dst-address': '198.51.100.0/24', blackhole: 'true' },
       ];
-      const dnsUnsets: Record<string, unknown>[] = [];
       const bhPlan = await prepareMultiStepRollbackPlan(client, {
         shortId: 'bhcomp01',
         steps: [
@@ -580,10 +589,7 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
           },
         ],
       });
-      mock.customPostHandlers.set('ip/dns/unset', (body) => {
-        dnsUnsets.push(body);
-        return [];
-      });
+      const reqStartBh = mock.requests.length;
       mock.customPostHandlers.set('system/scheduler/add', () => ({ ret: '*F88' }));
       mock.forcedStatusByPath.set('ip/firewall/filter/*1', 400);
       mock.forcedStatusByPath.set('system/scheduler/*F88', 500);
@@ -599,7 +605,13 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
           safemodeSeconds: 60,
         })
       ).rejects.toMatchObject({ code: 'SAFE_MODE_DISARM_FAILED' });
-      expect(dnsUnsets).toEqual([{ 'value-name': 'vrf' }]);
+      const bhReqs = mock.requests.slice(reqStartBh);
+      expect(bhReqs.some((r) => r.path === 'ip/dns/unset')).toBe(false);
+      expect(
+        bhReqs.some(
+          (r) => r.path === 'ip/dns/set' && (r.body as Record<string, unknown>).vrf === ''
+        )
+      ).toBe(true);
     } finally {
       await client.close();
     }
@@ -738,6 +750,261 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
         details: { scheduler_disarmed: false, compensated_steps: 0 },
       });
       expect(mock.state.tables['system/scheduler'].length).toBeGreaterThanOrEqual(1);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('Task 4 Review Focus #1: preserves exact ascending firewall order and zero duplicates on partial multi-DELETE failure with lowercase hex IDs', async () => {
+    const client = makeClient();
+    try {
+      const seedChain = () => [
+        { '.id': '*1', chain: 'input', action: 'accept', comment: 'r-1-established' },
+        { '.id': '*2A', chain: 'input', action: 'accept', comment: 'r-2A-accept' },
+        { '.id': '*2B', chain: 'input', action: 'drop', comment: 'r-2B-drop' },
+        { '.id': '*2C', chain: 'input', action: 'log', comment: 'r-2C-log' },
+        { '.id': '*4', chain: 'input', action: 'drop', comment: 'r-4-tail' },
+      ];
+
+      expect(normalizeRouterOsId('*2a')).toBe('*2A');
+
+      // Case A: 3-step lowercase DELETE (*2a, *2b, *2c) -> step 2 fails with HTTP 500 -> scheduler fires
+      mock.state.tables['ip/firewall/filter'] = seedChain();
+      const planA = await prepareMultiStepRollbackPlan(client, {
+        shortId: 'rf1casea',
+        steps: [
+          { rosPath: 'ip/firewall/filter/*2a', httpMethod: 'DELETE', payload: {} },
+          { rosPath: 'ip/firewall/filter/*2b', httpMethod: 'DELETE', payload: {} },
+          { rosPath: 'ip/firewall/filter/*2c', httpMethod: 'DELETE', payload: {} },
+        ],
+      });
+      expect(planA.steps[0]?.target.itemId).toBe('*2A');
+      expect(planA.steps[1]?.target.itemId).toBe('*2B');
+      expect(planA.steps[2]?.target.itemId).toBe('*2C');
+
+      mock.forcedStatusByPath.set('ip/firewall/filter/*2B', 500);
+      await expect(
+        executeMultiStepSafeMode(client, {
+          steps: planA.steps.map((plan) => ({ httpMethod: 'DELETE' as const, plan })),
+          combinedRollbackScript: planA.combinedRollbackScript,
+          shortId: 'rf1casea',
+          safemodeSeconds: 60,
+        })
+      ).rejects.toMatchObject({ code: 'SAFE_MODE_ROLLBACK_TRIGGERED' });
+      mock.forcedStatusByPath.clear();
+
+      expect(mock.triggerDueSchedulers()).toBe(1);
+      expect(mock.state.tables['ip/firewall/filter'].map((r) => r.comment)).toEqual([
+        'r-1-established',
+        'r-2A-accept',
+        'r-2B-drop',
+        'r-2C-log',
+        'r-4-tail',
+      ]);
+
+      // Case B: Full 3-step blackout (all 3 deleted, verify fails) -> scheduler restores exact ascending order
+      mock.state.tables['ip/firewall/filter'] = seedChain();
+      const planB = await prepareMultiStepRollbackPlan(client, {
+        shortId: 'rf1caseb',
+        steps: [
+          { rosPath: 'ip/firewall/filter/*2a', httpMethod: 'DELETE', payload: {} },
+          { rosPath: 'ip/firewall/filter/*2b', httpMethod: 'DELETE', payload: {} },
+          { rosPath: 'ip/firewall/filter/*2c', httpMethod: 'DELETE', payload: {} },
+        ],
+      });
+      mock.simulateBlackoutOnPath = 'system/identity';
+      await expect(
+        executeMultiStepSafeMode(client, {
+          steps: planB.steps.map((plan) => ({ httpMethod: 'DELETE' as const, plan })),
+          combinedRollbackScript: planB.combinedRollbackScript,
+          shortId: 'rf1caseb',
+          safemodeSeconds: 60,
+        })
+      ).rejects.toMatchObject({ code: 'SAFE_MODE_ROLLBACK_TRIGGERED' });
+      mock.simulateBlackoutOnPath = null;
+
+      expect(mock.triggerDueSchedulers()).toBe(1);
+      expect(mock.state.tables['ip/firewall/filter'].map((r) => r.comment)).toEqual([
+        'r-1-established',
+        'r-2A-accept',
+        'r-2B-drop',
+        'r-2C-log',
+        'r-4-tail',
+      ]);
+
+      // Case C: Step 2 fails with 400 -> REST compensation restores *2A before *2B; disarm fails (500) -> scheduler fires with 0 duplicates
+      mock.state.tables['ip/firewall/filter'] = seedChain();
+      const planC = await prepareMultiStepRollbackPlan(client, {
+        shortId: 'rf1casec',
+        steps: [
+          { rosPath: 'ip/firewall/filter/*2a', httpMethod: 'DELETE', payload: {} },
+          { rosPath: 'ip/firewall/filter/*2b', httpMethod: 'DELETE', payload: {} },
+          { rosPath: 'ip/firewall/filter/*2c', httpMethod: 'DELETE', payload: {} },
+        ],
+      });
+      mock.forcedStatusByPath.set('ip/firewall/filter/*2B', 400);
+      mock.customPostHandlers.set('system/scheduler/add', (body) => {
+        mock.state.tables['system/scheduler']!.push({ '.id': '*FC1', ...body });
+        return { ret: '*FC1' };
+      });
+      mock.forcedStatusByPath.set('system/scheduler/*FC1', 500);
+      await expect(
+        executeMultiStepSafeMode(client, {
+          steps: planC.steps.map((plan) => ({ httpMethod: 'DELETE' as const, plan })),
+          combinedRollbackScript: planC.combinedRollbackScript,
+          shortId: 'rf1casec',
+          safemodeSeconds: 60,
+        })
+      ).rejects.toMatchObject({ code: 'SAFE_MODE_DISARM_FAILED' });
+      mock.forcedStatusByPath.clear();
+      mock.customPostHandlers.clear();
+
+      expect(mock.triggerDueSchedulers()).toBe(1);
+      expect(mock.state.tables['ip/firewall/filter'].map((r) => r.comment)).toEqual([
+        'r-1-established',
+        'r-2A-accept',
+        'r-2B-drop',
+        'r-2C-log',
+        'r-4-tail',
+      ]);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('Task 4: blocks secret denylist menus pre-GET, blocks script attrs, avoids singleton /unset, preserves ppp local-address, maps 404 disarm & 500 policy', async () => {
+    const client = makeClient();
+    try {
+      // 1. Denylist blocks snmp/community, container/envs, ip/ipsec/key BEFORE GET
+      for (const blockedMenu of ['snmp/community', 'container/envs', 'ip/ipsec/key']) {
+        expect(DESTRUCTIVE_MUTATION_DENYLIST).toContain(blockedMenu);
+        const beforeCount = mock.requests.length;
+        await expect(
+          prepareRollbackPlan(client, {
+            rosPath: `${blockedMenu}/*1`,
+            httpMethod: 'PATCH',
+            payload: { comment: 'x' },
+            shortId: 'deny0001',
+          })
+        ).rejects.toMatchObject({ code: 'DESTRUCTIVE_PATH_BLOCKED' });
+        expect(mock.requests.length).toBe(beforeCount);
+      }
+
+      // 2. FORBIDDEN_SCRIPT_PAYLOAD_ATTRS: tool/netwatch allows host/timeout (redacting existing up-script), blocks up-script in payload
+      expect(FORBIDDEN_SCRIPT_PAYLOAD_ATTRS.has('up-script')).toBe(true);
+      expect(FORBIDDEN_SCRIPT_PAYLOAD_ATTRS.has('on-event')).toBe(true);
+      mock.state.tables['tool/netwatch'] = [
+        {
+          '.id': '*A1',
+          host: '1.1.1.1',
+          timeout: '1s',
+          'up-script': ':log info "existing-secret-script"',
+        },
+      ];
+      const okNetwatch = await prepareRollbackPlan(client, {
+        rosPath: 'tool/netwatch/*A1',
+        httpMethod: 'PATCH',
+        payload: { timeout: '2s' },
+        shortId: 'netw0001',
+      });
+      expect(okNetwatch.beforeState?.['up-script']).toBe('[REDACTED]');
+      await expect(
+        prepareRollbackPlan(client, {
+          rosPath: 'tool/netwatch/*A1',
+          httpMethod: 'PATCH',
+          payload: { 'up-script': '/system reboot' },
+          shortId: 'netw0002',
+        })
+      ).rejects.toMatchObject({ code: 'SCRIPT_ATTRIBUTE_BLOCKED' });
+
+      // 3. Expanded CANONICAL_SINGLETON_MENUS & ip/dns rollback emits set key="" (NEVER /unset)
+      for (const s of [
+        'ip/proxy',
+        'ip/socks',
+        'tool/romon',
+        'tool/bandwidth-server',
+        'ip/neighbor/discovery-settings',
+        'ip/ssh',
+        'user/settings',
+        'container/config',
+        'interface/wifi/capsman',
+      ]) {
+        expect(CANONICAL_SINGLETON_MENUS.has(s)).toBe(true);
+      }
+      const dnsPlan = await prepareRollbackPlan(client, {
+        rosPath: 'ip/dns/set',
+        httpMethod: 'POST',
+        payload: { vrf: 'main' },
+        shortId: 'dns00001',
+      });
+      expect(dnsPlan.rollbackScript).toContain('/ip/dns set ');
+      expect(dnsPlan.rollbackScript).toContain('vrf=""');
+      expect(dnsPlan.rollbackScript).not.toContain('/unset');
+
+      // 4. local-address & connect moved from global READONLY_RUNTIME_ATTRS to route-scoped READONLY_MENU_ATTRS
+      expect(READONLY_RUNTIME_ATTRS.has('local-address')).toBe(false);
+      expect(READONLY_RUNTIME_ATTRS.has('connect')).toBe(false);
+      expect(READONLY_MENU_ATTRS['ip/route']?.has('local-address')).toBe(true);
+      expect(READONLY_MENU_ATTRS['ipv6/route']?.has('connect')).toBe(true);
+      mock.state.tables['ppp/secret'] = [
+        {
+          '.id': '*B1',
+          name: 'cust-static',
+          'local-address': '100.64.0.1',
+          'remote-address': '100.64.0.10',
+        },
+      ];
+      const pppDel = await prepareRollbackPlan(client, {
+        rosPath: 'ppp/secret/*B1',
+        httpMethod: 'DELETE',
+        payload: {},
+        shortId: 'ppp00001',
+      });
+      expect(pppDel.rollbackScript).toContain('local-address="100.64.0.1"');
+
+      // 5. Post-expiry 404 on scheduler disarm throws SAFE_MODE_ALREADY_REVERTED
+      mock.customPostHandlers.set('system/scheduler/add', () => ({ ret: '*E1' }));
+      mock.forcedStatusByPath.set('system/scheduler/*E1', 404);
+      const quickPlan = await prepareRollbackPlan(client, {
+        rosPath: 'ip/dns/set',
+        httpMethod: 'POST',
+        payload: { servers: '1.1.1.1' },
+        shortId: 'exp00001',
+      });
+      await expect(
+        executeSafeModeMutation(client, {
+          httpMethod: 'POST',
+          plan: quickPlan,
+          shortId: 'exp00001',
+          safemodeSeconds: 15,
+        })
+      ).rejects.toMatchObject({ code: 'SAFE_MODE_ALREADY_REVERTED' });
+      mock.forcedStatusByPath.clear();
+      mock.customPostHandlers.clear();
+
+      // 6. RouterOS HTTP 500 std failure: not allowed (9) -> INSUFFICIENT_POLICY, non-tripping breaker & ConsoleSchemaInspector fallback + TTL
+      mock.setSimulatedPolicyDeniedPaths(['console/inspect']);
+      for (let i = 0; i < 5; i += 1) {
+        await expect(
+          client.postCommand('console/inspect', { request: 'syntax', path: 'ip,dns' })
+        ).rejects.toMatchObject({ code: 'INSUFFICIENT_POLICY', status: 500 });
+      }
+      expect(client.getCircuitSnapshot().state).toBe('CLOSED');
+      expect(client.getCircuitSnapshot().consecutiveFailures).toBe(0);
+
+      let nowMs = 1_000_000;
+      const inspector = new ConsoleSchemaInspector({ ttlMs: 3_600_000, now: () => nowMs });
+      const degraded = await inspector.inspectMenu(client, 'ip/dns', '7.24.1');
+      expect(degraded.source).toBe('static_compatibility_dictionary');
+      // Still cached within 1h
+      const reqsBeforeCacheHit = mock.requests.length;
+      await inspector.inspectMenu(client, 'ip/dns', '7.24.1');
+      expect(mock.requests.length).toBe(reqsBeforeCacheHit);
+      // Expired after > 1h -> re-queries
+      nowMs += 3_600_001;
+      await inspector.inspectMenu(client, 'ip/dns', '7.24.1');
+      expect(mock.requests.length).toBeGreaterThan(reqsBeforeCacheHit);
+      mock.setSimulatedPolicyDeniedPaths([]);
     } finally {
       await client.close();
     }

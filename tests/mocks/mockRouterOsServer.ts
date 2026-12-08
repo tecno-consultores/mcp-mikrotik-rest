@@ -227,6 +227,94 @@ function splitTopLevelSemicolons(script: string): string[] {
   return parts;
 }
 
+function extractBalancedBlock(
+  src: string,
+  openIndex: number
+): { readonly content: string; readonly endIndex: number } | null {
+  if (src[openIndex] !== '{') {
+    return null;
+  }
+  let depth = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = openIndex; i < src.length; i += 1) {
+    const ch = src[i]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inQuotes) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          return { content: src.slice(openIndex + 1, i), endIndex: i };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function parseIfCondition(
+  trimmed: string
+): {
+  readonly menu: string;
+  readonly findExpr: string;
+  readonly operator: '=' | '>';
+  readonly threshold: number;
+  readonly afterDoIdx: number;
+} | null {
+  const m =
+    /^:if\s*\(\[:len\s+\[\/([a-zA-Z0-9/_-]+)\s+find\s+([^\]]+)\]\]\s*([=>])\s*(\d+)\)\s*do=/.exec(
+      trimmed
+    );
+  if (!m) {
+    return null;
+  }
+  return {
+    menu: m[1]!,
+    findExpr: `[find ${m[2]!.trim()}]`,
+    operator: m[3] as '=' | '>',
+    threshold: Number.parseInt(m[4]!, 10),
+    afterDoIdx: m[0].length,
+  };
+}
+
+function parseIfStatement(trimmed: string): {
+  readonly menu: string;
+  readonly findExpr: string;
+  readonly operator: '=' | '>';
+  readonly threshold: number;
+  readonly thenBody: string;
+  readonly elseBody?: string;
+} | null {
+  const cond = parseIfCondition(trimmed);
+  if (!cond) {
+    return null;
+  }
+  const thenBlock = extractBalancedBlock(trimmed, cond.afterDoIdx);
+  if (!thenBlock) {
+    return null;
+  }
+  const tail = trimmed.slice(thenBlock.endIndex + 1).trim();
+  if (!tail.startsWith('else=')) {
+    return { ...cond, thenBody: thenBlock.content };
+  }
+  const elseBlock = extractBalancedBlock(tail, 'else='.length);
+  return elseBlock
+    ? { ...cond, thenBody: thenBlock.content, elseBody: elseBlock.content }
+    : { ...cond, thenBody: thenBlock.content };
+}
+
 function unwrapDoBlock(statement: string): string[] {
   const trimmed = statement.trim();
   const doMatch = /^:do\s*\{([\s\S]*)\}\s*on-error=\{\s*\}$/.exec(trimmed);
@@ -450,16 +538,17 @@ export class MockRouterOsServer {
 
   private applyRollbackCommand(stmt: string): void {
     const trimmed = stmt.trim();
-    const ifLenMatch =
-      /^:if\s*\(\[:len\s+\[\/([a-zA-Z0-9/_-]+)\s+find\s+([^\]]+)\]\]\s*=\s*0\)\s*do=\{([\s\S]+)\}$/.exec(
-        trimmed
-      );
-    if (ifLenMatch) {
-      const menu = ifLenMatch[1]!;
-      const findExpr = `[find ${ifLenMatch[2]!.trim()}]`;
-      const rows = this.state.tables[menu] ?? [];
-      if (!rows.some((r) => matchFindExpression(r, findExpr))) {
-        for (const inner of parseRollbackBlocks(ifLenMatch[3]!)) {
+    const parsedIf = parseIfStatement(trimmed);
+    if (parsedIf) {
+      const rows = this.state.tables[parsedIf.menu] ?? [];
+      const matchCount = rows.filter((r) => matchFindExpression(r, parsedIf.findExpr)).length;
+      const holds =
+        parsedIf.operator === '='
+          ? matchCount === parsedIf.threshold
+          : matchCount > parsedIf.threshold;
+      const chosen = holds ? parsedIf.thenBody : parsedIf.elseBody;
+      if (chosen !== undefined) {
+        for (const inner of parseRollbackBlocks(chosen)) {
           this.applyRollbackCommand(inner);
         }
       }

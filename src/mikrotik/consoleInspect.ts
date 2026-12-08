@@ -24,9 +24,17 @@ export interface PayloadValidationResult {
 
 export interface ConsoleSchemaInspectorOptions {
   readonly maxEntries?: number;
+  readonly ttlMs?: number;
+  readonly now?: () => number;
 }
 
 export const DEFAULT_SCHEMA_CACHE_MAX_ENTRIES = 128;
+export const DEFAULT_SCHEMA_CACHE_TTL_MS = 3_600_000;
+
+interface CachedMenuSchemaEntry {
+  readonly value: MenuSchemaInspection;
+  readonly expiresAtMs: number;
+}
 
 const MENU_SEGMENT_RE = /^[a-z0-9-]+$/;
 const ATTR_NAME_RE = /^[a-z][a-z0-9.-]*$/;
@@ -804,8 +812,11 @@ function mergeUniqueSorted(first: readonly string[], second: readonly string[]):
 }
 
 function readDegradableHttpStatus(err: unknown): number | undefined {
-  if (err instanceof MikrotikRestError && err.status !== undefined) {
-    return DEGRADABLE_INSPECT_STATUSES.has(err.status) ? err.status : undefined;
+  if (!(err instanceof MikrotikRestError) || err.status === undefined) {
+    return undefined;
+  }
+  if (err.code === 'INSUFFICIENT_POLICY' || DEGRADABLE_INSPECT_STATUSES.has(err.status)) {
+    return err.status;
   }
   return undefined;
 }
@@ -947,12 +958,23 @@ function buildValidationOutcome(
   };
 }
 
+function normalizeCacheTtlMs(raw: number | undefined): number {
+  if (raw === undefined || !Number.isFinite(raw) || raw < 1) {
+    return DEFAULT_SCHEMA_CACHE_TTL_MS;
+  }
+  return Math.trunc(raw);
+}
+
 export class ConsoleSchemaInspector {
-  private readonly cache = new Map<string, MenuSchemaInspection>();
+  private readonly cache = new Map<string, CachedMenuSchemaEntry>();
   private readonly maxEntries: number;
+  private readonly ttlMs: number;
+  private readonly now: () => number;
 
   constructor(options: ConsoleSchemaInspectorOptions = {}) {
     this.maxEntries = normalizeCacheCap(options.maxEntries);
+    this.ttlMs = normalizeCacheTtlMs(options.ttlMs);
+    this.now = options.now ?? (() => Date.now());
   }
 
   getCacheSize(): number {
@@ -969,8 +991,11 @@ export class ConsoleSchemaInspector {
       return undefined;
     }
     this.cache.delete(cacheKey);
+    if (this.now() >= hit.expiresAtMs) {
+      return undefined;
+    }
     this.cache.set(cacheKey, hit);
-    return hit;
+    return hit.value;
   }
 
   private evictOldestIfFull(): void {
@@ -986,7 +1011,7 @@ export class ConsoleSchemaInspector {
   private setCached(cacheKey: string, value: MenuSchemaInspection): void {
     this.cache.delete(cacheKey);
     this.evictOldestIfFull();
-    this.cache.set(cacheKey, value);
+    this.cache.set(cacheKey, { value, expiresAtMs: this.now() + this.ttlMs });
   }
 
   async inspectMenu(
@@ -996,7 +1021,7 @@ export class ConsoleSchemaInspector {
   ): Promise<MenuSchemaInspection> {
     const normalizedPath = normalizeInspectMenuPath(menuPath);
     const resolvedVersion = await resolveRouterOsVersion(client, routerosVersion);
-    const cacheKey = `${resolvedVersion}::${normalizedPath}`;
+    const cacheKey = `${client.router.router_id}::${resolvedVersion}::${normalizedPath}`;
     const cached = this.getCached(cacheKey);
     if (cached !== undefined) {
       return cached;

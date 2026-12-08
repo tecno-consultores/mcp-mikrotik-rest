@@ -40,6 +40,15 @@ export const CANONICAL_SINGLETON_MENUS: ReadonlySet<string> = new Set([
   'ip/cloud',
   'ip/smb',
   'ip/upnp',
+  'ip/proxy',
+  'ip/socks',
+  'tool/romon',
+  'tool/bandwidth-server',
+  'ip/neighbor/discovery-settings',
+  'ip/ssh',
+  'user/settings',
+  'container/config',
+  'interface/wifi/capsman',
   'tool/mac-server',
   'tool/mac-server/mac-winbox',
   'tool/mac-server/ping',
@@ -278,10 +287,50 @@ function buildPrintPayload(options: PrintQueryOptions): Record<string, unknown> 
   return payload;
 }
 
+function isInsufficientPolicyDetail(detail: string): boolean {
+  const lower = detail.toLowerCase();
+  return lower.includes('not allowed (9)') || lower.includes('not enough permissions');
+}
+
+function classifyHttpErrorCode(status: number, detail: string): string {
+  if (status === 403 || (status === 500 && isInsufficientPolicyDetail(detail))) {
+    return 'INSUFFICIENT_POLICY';
+  }
+  return 'ROUTEROS_HTTP_ERROR';
+}
+
+function createRequestAbortScope(
+  timeoutMs: number,
+  routerId: string,
+  callerSignal?: AbortSignal
+): { readonly signal: AbortSignal; readonly cleanup: () => void } {
+  const controller = new AbortController();
+  const timeoutErr = new MikrotikRestError({
+    code: 'ETIMEDOUT',
+    message: `RouterOS REST request timed out after ${timeoutMs}ms for router '${routerId}'.`,
+    routerId,
+  });
+  const timer = setTimeout(() => controller.abort(timeoutErr), timeoutMs);
+  const onCallerAbort = (): void => controller.abort(callerSignal?.reason ?? new Error('Aborted'));
+  if (callerSignal?.aborted) {
+    onCallerAbort();
+  } else {
+    callerSignal?.addEventListener('abort', onCallerAbort, { once: true });
+  }
+  return {
+    signal: controller.signal,
+    cleanup: () => {
+      clearTimeout(timer);
+      callerSignal?.removeEventListener('abort', onCallerAbort);
+    },
+  };
+}
+
 export interface PrintQueryOptions {
   readonly proplist?: readonly string[];
   readonly query?: readonly string[];
   readonly timeoutTier?: TimeoutTier;
+  readonly signal?: AbortSignal;
 }
 
 function isIdempotentReadRequest(method: Dispatcher.HttpMethod, restPath: string): boolean {
@@ -392,6 +441,7 @@ export class MikrotikRestClient {
     readonly restPath: string;
     readonly body?: unknown;
     readonly timeoutTier?: TimeoutTier;
+    readonly signal?: AbortSignal;
   }): Promise<unknown> {
     const timeoutMs = this.resolveTimeout(options.timeoutTier);
     const headers: Record<string, string> = {
@@ -408,6 +458,7 @@ export class MikrotikRestClient {
       headers,
       ...(serialized !== undefined ? { body: serialized } : {}),
       timeoutMs,
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
     });
   }
 
@@ -425,6 +476,7 @@ export class MikrotikRestClient {
     readonly headers: Record<string, string>;
     readonly body?: string;
     readonly timeoutMs: number;
+    readonly signal?: AbortSignal;
   }): Promise<unknown> {
     this.circuitBreaker.beforeRequest();
     const maxAttempts = isIdempotentReadRequest(params.method, params.path)
@@ -447,6 +499,7 @@ export class MikrotikRestClient {
       readonly headers: Record<string, string>;
       readonly body?: string;
       readonly timeoutMs: number;
+      readonly signal?: AbortSignal;
     },
     maxAttempts: number,
     attempt = 1
@@ -462,28 +515,35 @@ export class MikrotikRestClient {
     }
   }
 
+  private unwrapSendError(err: unknown, signal: AbortSignal): MikrotikRestError | ResponseTooLargeError {
+    if (err instanceof ResponseTooLargeError) {
+      return err;
+    }
+    return this.mapTransportError(signal.aborted ? signal.reason : err);
+  }
+
   private async sendOnce(params: {
     readonly method: Dispatcher.HttpMethod;
     readonly path: string;
     readonly headers: Record<string, string>;
     readonly body?: string;
     readonly timeoutMs: number;
+    readonly signal?: AbortSignal;
   }): Promise<unknown> {
+    const scope = createRequestAbortScope(params.timeoutMs, this.router.router_id, params.signal);
     try {
       const response = await this.pool.request({
         method: params.method,
         path: params.path,
         headers: params.headers,
         ...(params.body !== undefined ? { body: params.body } : {}),
-        headersTimeout: params.timeoutMs,
-        bodyTimeout: params.timeoutMs,
+        signal: scope.signal,
       });
       return await this.handleResponse(response);
     } catch (err) {
-      if (err instanceof ResponseTooLargeError) {
-        throw err;
-      }
-      throw this.mapTransportError(err);
+      throw this.unwrapSendError(err, scope.signal);
+    } finally {
+      scope.cleanup();
     }
   }
 
@@ -504,18 +564,28 @@ export class MikrotikRestClient {
     const text = await readBoundedBody(response.body, MAX_REST_BODY_BYTES);
     const parsed = parseJsonOrText(text);
     if (response.statusCode >= 400) {
+      const detail = extractRestErrorDetail(parsed, response.statusCode);
       throw new MikrotikRestError({
-        code: response.statusCode === 403 ? 'INSUFFICIENT_POLICY' : 'ROUTEROS_HTTP_ERROR',
+        code: classifyHttpErrorCode(response.statusCode, detail),
         status: response.statusCode,
-        message: extractRestErrorDetail(parsed, response.statusCode),
+        message: detail,
         routerId: this.router.router_id,
       });
     }
     return parsed;
   }
 
-  async get<T = unknown>(menuPath: string, timeoutTier: TimeoutTier = 'standard'): Promise<T> {
-    return (await this.request({ method: 'GET', restPath: menuPath, timeoutTier })) as T;
+  async get<T = unknown>(
+    menuPath: string,
+    timeoutTier: TimeoutTier = 'standard',
+    signal?: AbortSignal
+  ): Promise<T> {
+    return (await this.request({
+      method: 'GET',
+      restPath: menuPath,
+      timeoutTier,
+      ...(signal !== undefined ? { signal } : {}),
+    })) as T;
   }
 
   async getHardwareOptional<T = unknown>(
@@ -543,6 +613,7 @@ export class MikrotikRestClient {
       restPath: `${clean}/print`,
       body: buildPrintPayload(options),
       timeoutTier: options.timeoutTier ?? 'standard',
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
     });
     return Array.isArray(result) ? (result as T[]) : [];
   }
@@ -550,44 +621,59 @@ export class MikrotikRestClient {
   async postCommand<T = unknown>(
     menuCommandPath: string,
     payload: Record<string, unknown> = {},
-    timeoutTier: TimeoutTier = 'standard'
+    timeoutTier: TimeoutTier = 'standard',
+    signal?: AbortSignal
   ): Promise<T> {
     return (await this.request({
       method: 'POST',
       restPath: menuCommandPath,
       body: payload,
       timeoutTier,
+      ...(signal !== undefined ? { signal } : {}),
     })) as T;
   }
 
   async put<T = unknown>(
     menuPath: string,
     payload: Record<string, unknown>,
-    timeoutTier: TimeoutTier = 'standard'
+    timeoutTier: TimeoutTier = 'standard',
+    signal?: AbortSignal
   ): Promise<T> {
     return (await this.request({
       method: 'PUT',
       restPath: menuPath,
       body: payload,
       timeoutTier,
+      ...(signal !== undefined ? { signal } : {}),
     })) as T;
   }
 
   async patch<T = unknown>(
     menuItemPath: string,
     payload: Record<string, unknown>,
-    timeoutTier: TimeoutTier = 'standard'
+    timeoutTier: TimeoutTier = 'standard',
+    signal?: AbortSignal
   ): Promise<T> {
     return (await this.request({
       method: 'PATCH',
       restPath: menuItemPath,
       body: payload,
       timeoutTier,
+      ...(signal !== undefined ? { signal } : {}),
     })) as T;
   }
 
-  async delete(menuItemPath: string, timeoutTier: TimeoutTier = 'standard'): Promise<void> {
-    await this.request({ method: 'DELETE', restPath: menuItemPath, timeoutTier });
+  async delete(
+    menuItemPath: string,
+    timeoutTier: TimeoutTier = 'standard',
+    signal?: AbortSignal
+  ): Promise<void> {
+    await this.request({
+      method: 'DELETE',
+      restPath: menuItemPath,
+      timeoutTier,
+      ...(signal !== undefined ? { signal } : {}),
+    });
   }
 
   async close(): Promise<void> {

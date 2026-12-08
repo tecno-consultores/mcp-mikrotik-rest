@@ -60,7 +60,7 @@ const APPLY_CHANGE_SCHEMA = z
   .object({
     proposal_id: strictNonEmptyString(64),
     confirmation_code: strictNonEmptyString(64),
-    safemode_seconds: strictIntRange(30, 300).optional(),
+    safemode_seconds: strictIntRange(10, 300).optional(),
     dry_run: STRICT_BOOL.optional(),
   })
   .strict();
@@ -102,6 +102,7 @@ const PLAN_CIS_REMEDIATION_SCHEMA = z
 const INVALID_PLAN_ERROR_CODES: ReadonlySet<string> = new Set([
   'INVALID_POST_COMMAND',
   'INVALID_PLAN_MODE',
+  'SCRIPT_ATTRIBUTE_BLOCKED',
 ]);
 
 function mapPlanError(err: unknown): never {
@@ -211,7 +212,7 @@ export const MUTATION_TOOLS: readonly RegisteredToolSpec[] = [
         properties: {
           proposal_id: { type: 'string' },
           confirmation_code: { type: 'string' },
-          safemode_seconds: { type: 'integer', minimum: 30, maximum: 300 },
+          safemode_seconds: { type: 'integer', minimum: 10, maximum: 300 },
           dry_run: { type: 'boolean' },
         },
       },
