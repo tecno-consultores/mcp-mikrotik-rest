@@ -54,6 +54,7 @@ import {
   PathGuardError,
   assertNoNullByte,
   assertNoSymlinkSegments,
+  assertParentSegmentsNoSymlink,
   isPathInsideRoot,
   resolveContainedRealPath,
 } from '../../src/utils/pathGuard.js';
@@ -70,6 +71,17 @@ function makeTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
+}
+
+function expectPathGuardError(fn: () => unknown, expectedMessage: string): void {
+  try {
+    fn();
+    expect.unreachable(`Expected PathGuardError: ${expectedMessage}`);
+  } catch (err) {
+    expect(err).toBeInstanceOf(PathGuardError);
+    expect((err as PathGuardError).code).toBe('PATH_GUARD_VIOLATION');
+    expect((err as PathGuardError).message).toBe(expectedMessage);
+  }
 }
 
 afterEach(() => {
@@ -372,6 +384,77 @@ describe('utils (logger, version, pathGuard, ideConfigPaths)', () => {
     expect(() => assertNoNullByte('bad\x00path')).toThrow(PathGuardError);
     assertNoSymlinkSegments(root, root);
     assertNoSymlinkSegments(root, path.join(root, 'nonexistent', 'file.txt'));
+  });
+
+  it('enforces exact pathGuard parent-symlink checks, boundary errors, and self-root symlink rejection', () => {
+    const root = makeTempDir('mcp-pathguard-strict-');
+    const realRoot = fs.realpathSync(root);
+    const sub = path.join(root, 'sub');
+    fs.mkdirSync(sub);
+    const file = path.join(sub, 'golden.rsc');
+    fs.writeFileSync(file, '/ip dns\n');
+
+    const outside = makeTempDir('mcp-outside-strict-');
+    const outsideFile = path.join(outside, 'secret.txt');
+    fs.writeFileSync(outsideFile, 'secret');
+
+    const symFile = path.join(root, 'evil-link.rsc');
+    fs.symlinkSync(outsideFile, symFile);
+    const symDir = path.join(root, 'sym-dir');
+    fs.symlinkSync(outside, symDir);
+    const selfRootLink = path.join(root, 'self-root');
+    fs.symlinkSync(root, selfRootLink);
+
+    // assertParentSegmentsNoSymlink: target === root has parent outside root and must succeed
+    expect(() => assertParentSegmentsNoSymlink(root, root)).not.toThrow();
+    expect(() => assertParentSegmentsNoSymlink(root, file)).not.toThrow();
+    expect(() => assertParentSegmentsNoSymlink(root, symFile)).not.toThrow();
+    expectPathGuardError(
+      () => assertParentSegmentsNoSymlink(root, outsideFile),
+      `Path '${outsideFile}' escapes root '${root}'.`
+    );
+    const nestedUnderSymDir = path.join(symDir, 'child.rsc');
+    expectPathGuardError(
+      () => assertParentSegmentsNoSymlink(root, nestedUnderSymDir),
+      `Symlink segment detected at '${path.resolve(symDir)}'.`
+    );
+    expectPathGuardError(
+      () => assertParentSegmentsNoSymlink(`${root}\0`, file),
+      'Path contains NUL byte.'
+    );
+    expectPathGuardError(
+      () => assertParentSegmentsNoSymlink(root, `${file}\0`),
+      'Path contains NUL byte.'
+    );
+
+    // resolveContainedRealPath: exact error messages across root, traversal, ENOENT, and symlink cases
+    expect(resolveContainedRealPath(root, 'sub/golden.rsc')).toBe(fs.realpathSync(file));
+    const missingRoot = path.join(root, 'no-such-root');
+    expectPathGuardError(
+      () => resolveContainedRealPath(missingRoot, 'golden.rsc'),
+      'Cannot resolve baselines root inside baselines directory.'
+    );
+    expectPathGuardError(
+      () => resolveContainedRealPath(root, 'missing.rsc'),
+      "Cannot resolve 'missing.rsc' inside baselines directory."
+    );
+    expectPathGuardError(
+      () => resolveContainedRealPath(root, '.'),
+      "Path '.' escapes baselines directory."
+    );
+    const relOutside = path.relative(realRoot, fs.realpathSync(outsideFile));
+    expectPathGuardError(
+      () => resolveContainedRealPath(root, relOutside),
+      `Path '${relOutside}' escapes baselines directory.`
+    );
+    expectPathGuardError(
+      () => resolveContainedRealPath(root, 'evil-link.rsc'),
+      "Resolved symlink 'evil-link.rsc' escapes baselines directory."
+    );
+    expectPathGuardError(
+      () => resolveContainedRealPath(root, 'self-root'),
+      "Resolved symlink 'self-root' escapes baselines directory."
+    );
   });
 
   it('resolves cross-platform IDE paths and detects installed clients', () => {
