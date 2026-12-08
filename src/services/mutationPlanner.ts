@@ -93,6 +93,7 @@ export interface ApprovalProposalSummary {
 export interface HumanApprovalDecision {
   readonly approved: boolean;
   readonly reason?: string;
+  readonly operatorNote?: string;
 }
 
 export type HumanApprovalCallback = (
@@ -419,10 +420,23 @@ function buildApprovalSummary(
   };
 }
 
+interface ApprovalOutcome {
+  readonly approvalMethod: ApprovalMethodUsed;
+  readonly operatorNote?: string;
+}
+
+function normalizeOptionalOperatorNote(note: string | undefined): string | undefined {
+  if (typeof note !== 'string') {
+    return undefined;
+  }
+  const trimmed = note.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 async function runHumanApprovalCallback(
   callback: HumanApprovalCallback,
   summary: ApprovalProposalSummary
-): Promise<void> {
+): Promise<string | undefined> {
   const decision = await callback(summary);
   if (!decision.approved) {
     const suffix = decision.reason ? `: ${redactErrorMessage(decision.reason)}` : '.';
@@ -431,15 +445,16 @@ async function runHumanApprovalCallback(
       `Human operator declined planned change '${summary.proposal_id}'${suffix}`
     );
   }
+  return normalizeOptionalOperatorNote(decision.operatorNote);
 }
 
 async function enforceApprovalPolicy(
   mode: ApprovalMode,
   callback: HumanApprovalCallback | undefined,
   summary: ApprovalProposalSummary
-): Promise<ApprovalMethodUsed> {
+): Promise<ApprovalOutcome> {
   if (mode === 'code-only') {
-    return 'confirmation_code';
+    return { approvalMethod: 'confirmation_code' };
   }
   if (callback === undefined) {
     if (mode === 'elicitation-required') {
@@ -448,10 +463,13 @@ async function enforceApprovalPolicy(
         'Human-in-the-loop elicitation is required by MIKROTIK_APPROVAL_MODE=elicitation-required, but this transport does not support interactive approval.'
       );
     }
-    return 'confirmation_code';
+    return { approvalMethod: 'confirmation_code' };
   }
-  await runHumanApprovalCallback(callback, summary);
-  return 'elicitation+confirmation_code';
+  const operatorNote = await runHumanApprovalCallback(callback, summary);
+  return {
+    approvalMethod: 'elicitation+confirmation_code',
+    ...(operatorNote !== undefined ? { operatorNote } : {}),
+  };
 }
 
 function buildOptionalProposalMeta(entry: StoredProposal): Record<string, unknown> {
@@ -912,14 +930,14 @@ export class MutationPlanner {
   private executeProposalMutation(
     entry: StoredProposal,
     safemodeSeconds: number,
-    approvalMethod: ApprovalMethodUsed,
+    approval: ApprovalOutcome,
     appliedBy?: MutationActorMetadata
   ): Promise<Record<string, unknown>> {
     const client = this.clients.getClient(entry.routerId);
     const actorMeta = {
       ...buildOptionalProposalMeta(entry),
-      ...pickDefined({ applied_by: appliedBy }),
-      approval_method: approvalMethod,
+      ...pickDefined({ applied_by: appliedBy, operator_note: approval.operatorNote }),
+      approval_method: approval.approvalMethod,
     };
     if (entry.planMode === 'single_step') {
       return executeSingleStepSafeMode(client, entry, safemodeSeconds, actorMeta);
@@ -942,14 +960,14 @@ export class MutationPlanner {
     }
     const approvalMode = this.resolveApplyApprovalMode(params.approvalMode);
     const approvalSummary = buildApprovalSummary(entry, safemodeSeconds);
-    const approvalMethod = await enforceApprovalPolicy(
+    const approval = await enforceApprovalPolicy(
       approvalMode,
       params.requestHumanApproval,
       approvalSummary
     );
     this.consumeProposalAtomically(entry.proposalId);
     const appliedBy = resolveActorMetadata(params.principal, params.actor);
-    return this.executeProposalMutation(entry, safemodeSeconds, approvalMethod, appliedBy);
+    return this.executeProposalMutation(entry, safemodeSeconds, approval, appliedBy);
   }
 
   private async loadAuditReportForCis(

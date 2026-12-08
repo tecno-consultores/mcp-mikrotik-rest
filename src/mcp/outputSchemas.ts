@@ -539,6 +539,7 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
       },
       planned_by: OBJ,
       applied_by: OBJ,
+      operator_note: STR,
     },
     ['status', 'proposal_id', 'router_id', 'proposal_consumed']
   ),

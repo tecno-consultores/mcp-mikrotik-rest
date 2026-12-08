@@ -523,7 +523,7 @@ describe('HTTP Multi-Operator RBAC, RFC 9728, OTLP Spans & Adaptable Elicitation
       });
       expect(unauth.status).toBe(401);
       expect(unauth.headers.get('www-authenticate')).toContain(
-        'resource_metadata="/.well-known/oauth-protected-resource"'
+        `resource_metadata="${baseUrl}/.well-known/oauth-protected-resource"`
       );
 
       // 2. Viewer RBAC: filtered tools/list, tag-scoped list_routers, denied out-of-scope router & audit tool
@@ -659,6 +659,7 @@ describe('HTTP Multi-Operator RBAC, RFC 9728, OTLP Spans & Adaptable Elicitation
       expect(badJwtRes.status).toBe(401);
 
       // 7. Verify NDJSON audit log recorded principalId, authMethod, role and ZERO secrets
+      await srv.close();
       const auditText = fs.readFileSync(auditFile, 'utf8');
       const auditEvents = auditText
         .trim()

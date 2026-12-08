@@ -68,7 +68,6 @@ function makeRegistry(srv: MockRouterOsServer, allowWrites = false) {
     MIKROTIK_PASSWORD: srv.password,
     MIKROTIK_TLS_FINGERPRINT_SHA256: srv.fingerprintSha256,
     MIKROTIK_ENABLE_MUTATIONS: allowWrites ? 'true' : 'false',
-    MIKROTIK_ALLOW_WRITES: allowWrites ? 'true' : 'false',
   };
   const inv = loadFleetInventory(parseRuntimeEnv(env), env);
   const reg = new MikrotikClientRegistry(inv);

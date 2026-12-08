@@ -77,12 +77,15 @@ const INVENTORY_FILE_SCHEMA = z
 
 type ParsedInventoryEntry = z.infer<typeof INVENTORY_ENTRY_SCHEMA>;
 
-function assertRegularNonSymlinkFile(filePath: string): fs.Stats {
-  const stat = fs.lstatSync(filePath);
-  if (stat.isSymbolicLink() || !stat.isFile()) {
-    throw new ConfigValidationError(
-      `Inventory path '${filePath}' must be a regular non-symlink file.`
-    );
+function isAllowedInventoryStat(stat: fs.Stats, allowSymlinks: boolean): boolean {
+  return stat.isFile() && (allowSymlinks || !stat.isSymbolicLink());
+}
+
+function assertRegularFileStat(filePath: string, allowSymlinks: boolean): fs.Stats {
+  const stat = allowSymlinks ? fs.statSync(filePath) : fs.lstatSync(filePath);
+  if (!isAllowedInventoryStat(stat, allowSymlinks)) {
+    const suffix = allowSymlinks ? 'regular file' : 'regular non-symlink file';
+    throw new ConfigValidationError(`Inventory path '${filePath}' must be a ${suffix}.`);
   }
   return stat;
 }
@@ -92,7 +95,7 @@ function assertSecureFilePermissions(
   skipPermsCheck: boolean,
   platform: NodeJS.Platform = process.platform
 ): void {
-  const stat = assertRegularNonSymlinkFile(filePath);
+  const stat = assertRegularFileStat(filePath, skipPermsCheck);
   if (skipPermsCheck || platform === 'win32') {
     return;
   }
@@ -306,6 +309,17 @@ function resolveSingleTlsOptions(env: NodeJS.ProcessEnv): {
   };
 }
 
+function parseSingleRouterTags(raw: string | undefined): readonly string[] {
+  if (!raw || raw.trim() === '') {
+    return [];
+  }
+  assertNoControlChars(raw, 'MIKROTIK_TAGS');
+  return raw
+    .split(',')
+    .map((tag) => tag.trim())
+    .filter((tag) => tag.length > 0);
+}
+
 function buildSingleRouterResult(
   env: NodeJS.ProcessEnv,
   input: { hostRaw: string; username: string; password: string; enableMutations: boolean }
@@ -321,7 +335,7 @@ function buildSingleRouterResult(
     origin: endpoint.origin,
     username: input.username,
     role: parseSingleRouterRole(env.MIKROTIK_ROLE),
-    tags: [],
+    tags: parseSingleRouterTags(env.MIKROTIK_TAGS),
     tls_mode: resolveTlsMode(tlsOpts.fingerprint, tlsOpts.caCertPath, tlsOpts.allowInsecure),
     ...optionalField('tls_fingerprint_sha256', tlsOpts.fingerprint),
     ...optionalField('ca_cert_path', tlsOpts.caCertPath),

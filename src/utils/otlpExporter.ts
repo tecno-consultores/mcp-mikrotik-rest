@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import * as crypto from 'node:crypto';
+import * as net from 'node:net';
 import {
   hasControlCharacters,
   isSecretKey,
@@ -16,6 +17,7 @@ export const OTLP_ALLOWED_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   'mcp.transport',
   'mcp.outcome',
   'mcp.error.code',
+  'mcp.operator_note',
   'mcp.principal.id',
   'mcp.principal.role',
   'mcp.principal.auth_method',
@@ -33,12 +35,14 @@ export const OTLP_ALLOWED_ATTRIBUTE_KEYS: ReadonlySet<string> = new Set([
   'service.version',
 ]);
 
-const OTLP_LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '[::1]']);
+const OTLP_LOOPBACK_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', 'localhost', '[::1]', '::1']);
 const HEX_ID_RE = /^[0-9a-f]+$/i;
+const ALL_ZERO_RE = /^0+$/;
 const DEFAULT_MAX_QUEUE_SIZE = 256;
 const DEFAULT_MAX_BATCH_SIZE = 64;
 const DEFAULT_AUTO_FLUSH_THRESHOLD = 32;
 const DEFAULT_TIMEOUT_MS = 3_000;
+const DEFAULT_FLUSH_INTERVAL_MS = 5_000;
 const MAX_ATTR_STRING_LEN = 256;
 
 export type OtlpSpanStatus = 'unset' | 'ok' | 'error';
@@ -106,12 +110,14 @@ export interface ActiveOtlpSpan {
 
 export interface OtlpRecorderOptions {
   readonly endpoint?: string;
+  readonly headers?: Readonly<Record<string, string>>;
   readonly serviceName?: string;
   readonly serviceVersion?: string;
   readonly maxQueueSize?: number;
   readonly maxBatchSize?: number;
   readonly autoFlushThreshold?: number;
   readonly timeoutMs?: number;
+  readonly flushIntervalMs?: number;
   readonly fetchFn?: typeof fetch;
 }
 
@@ -149,7 +155,59 @@ function assertNoUrlUserinfo(parsed: URL): void {
   }
 }
 
+function stripIpv6Brackets(hostname: string): string {
+  return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
+}
+
+function isInByteRange(val: number, min: number, max: number): boolean {
+  return val >= min && val <= max;
+}
+
+function isRfc1918Ipv4(a: number, b: number): boolean {
+  return a === 10 || (a === 172 && isInByteRange(b, 16, 31)) || (a === 192 && b === 168);
+}
+
+function isLinkOrCgnatIpv4(a: number, b: number): boolean {
+  return a === 0 || (a === 169 && b === 254) || (a === 100 && isInByteRange(b, 64, 127));
+}
+
+function isPrivateIpv4Octets(a: number, b: number): boolean {
+  return isRfc1918Ipv4(a, b) || isLinkOrCgnatIpv4(a, b);
+}
+
+function isBlockedPrivateIpv4(ip: string): boolean {
+  const parts = ip.split('.').map((p) => Number.parseInt(p, 10));
+  return parts.length === 4 && isPrivateIpv4Octets(parts[0]!, parts[1]!);
+}
+
+function isBlockedPrivateIpv6(ip: string): boolean {
+  const lower = ip.toLowerCase();
+  if (lower === '::' || lower === '0:0:0:0:0:0:0:0') {
+    return true;
+  }
+  const firstWord = Number.parseInt(lower.split(':', 1)[0] || '0', 16);
+  const isUniqueLocal = (firstWord & 0xfe00) === 0xfc00;
+  const isLinkLocal = (firstWord & 0xffc0) === 0xfe80;
+  return isUniqueLocal || isLinkLocal;
+}
+
+function isBlockedPrivateOrLinkLocalIp(hostname: string): boolean {
+  const lower = hostname.toLowerCase();
+  if (OTLP_LOOPBACK_HOSTS.has(lower)) {
+    return false;
+  }
+  const bare = stripIpv6Brackets(lower);
+  const fam = net.isIP(bare);
+  if (fam === 4) {
+    return isBlockedPrivateIpv4(bare);
+  }
+  return fam === 6 ? isBlockedPrivateIpv6(bare) : false;
+}
+
 function isAllowedOtlpOrigin(parsed: URL): boolean {
+  if (isBlockedPrivateOrLinkLocalIp(parsed.hostname)) {
+    return false;
+  }
   if (parsed.protocol === 'https:') {
     return true;
   }
@@ -235,18 +293,24 @@ function msToUnixNanoString(ms: number): string {
   return (BigInt(safeMs) * 1_000_000n).toString();
 }
 
+function isNonZeroHexId(candidate: string | undefined, expectedLength: number): candidate is string {
+  return (
+    typeof candidate === 'string' &&
+    candidate.length === expectedLength &&
+    HEX_ID_RE.test(candidate) &&
+    !ALL_ZERO_RE.test(candidate)
+  );
+}
+
 function resolveTraceId(candidate: string | undefined): string {
-  if (candidate && candidate.length === 32 && HEX_ID_RE.test(candidate)) {
+  if (isNonZeroHexId(candidate, 32)) {
     return candidate.toLowerCase();
   }
   return crypto.randomBytes(16).toString('hex');
 }
 
 function resolveOptionalParentSpanId(candidate: string | undefined): string | undefined {
-  if (!candidate || candidate.length !== 16 || !HEX_ID_RE.test(candidate)) {
-    return undefined;
-  }
-  return candidate.toLowerCase();
+  return isNonZeroHexId(candidate, 16) ? candidate.toLowerCase() : undefined;
 }
 
 function buildStatusObject(
@@ -302,10 +366,40 @@ function buildOtlpExportPayload(
   });
 }
 
+function isCleanHeaderPair(key: string, val: string): boolean {
+  return key.length > 0 && key !== 'content-type' && val.length > 0;
+}
+
+function sanitizeHeaderEntry(k: string, v: string): readonly [string, string] | null {
+  if (hasControlCharacters(k) || hasControlCharacters(v)) {
+    return null;
+  }
+  const key = k.trim().toLowerCase();
+  const val = v.trim();
+  return isCleanHeaderPair(key, val) ? [key, val] : null;
+}
+
+function sanitizeCustomHeaders(
+  headers: Readonly<Record<string, string>> | undefined
+): Readonly<Record<string, string>> {
+  if (!headers) {
+    return {};
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    const entry = sanitizeHeaderEntry(k, v);
+    if (entry !== null) {
+      out[entry[0]] = entry[1];
+    }
+  }
+  return out;
+}
+
 async function postOtlpBatch(params: {
   readonly endpoint: string;
   readonly body: string;
   readonly timeoutMs: number;
+  readonly headers: Readonly<Record<string, string>>;
   readonly fetchFn: typeof fetch;
 }): Promise<boolean> {
   const controller = new AbortController();
@@ -315,7 +409,7 @@ async function postOtlpBatch(params: {
       method: 'POST',
       redirect: 'error',
       signal: controller.signal,
-      headers: { 'content-type': 'application/json' },
+      headers: { ...params.headers, 'content-type': 'application/json' },
       body: params.body,
     });
     if (response.body) {
@@ -332,6 +426,7 @@ interface RecorderLimits {
   readonly maxBatchSize: number;
   readonly autoFlushThreshold: number;
   readonly timeoutMs: number;
+  readonly flushIntervalMs: number;
 }
 
 function resolveRecorderLimits(options: OtlpRecorderOptions): RecorderLimits {
@@ -342,7 +437,8 @@ function resolveRecorderLimits(options: OtlpRecorderOptions): RecorderLimits {
     DEFAULT_AUTO_FLUSH_THRESHOLD
   );
   const timeoutMs = clampPositiveInt(options.timeoutMs, DEFAULT_TIMEOUT_MS);
-  return { maxQueueSize, maxBatchSize, autoFlushThreshold, timeoutMs };
+  const flushIntervalMs = clampPositiveInt(options.flushIntervalMs, DEFAULT_FLUSH_INTERVAL_MS);
+  return { maxQueueSize, maxBatchSize, autoFlushThreshold, timeoutMs, flushIntervalMs };
 }
 
 function resolveOptionalEndpoint(raw: string | undefined): string | undefined {
@@ -365,9 +461,11 @@ export class OtlpSpanRecorder {
   private readonly serviceName: string;
   private readonly serviceVersion: string;
   private readonly limits: RecorderLimits;
+  private readonly headers: Readonly<Record<string, string>>;
   private readonly fetchFn: typeof fetch;
   private readonly queue: RecordedOtlpSpan[] = [];
-  private flushing = false;
+  private inFlightFlush: Promise<boolean> | null = null;
+  private flushTimer: NodeJS.Timeout | null = null;
   private exportedSpans = 0;
   private droppedSpans = 0;
   private exportFailures = 0;
@@ -378,7 +476,19 @@ export class OtlpSpanRecorder {
     this.serviceName = options.serviceName ?? PACKAGE_NAME;
     this.serviceVersion = options.serviceVersion ?? PACKAGE_VERSION;
     this.limits = resolveRecorderLimits(options);
+    this.headers = sanitizeCustomHeaders(options.headers);
     this.fetchFn = options.fetchFn ?? fetch;
+    this.startPeriodicFlushTimer();
+  }
+
+  private startPeriodicFlushTimer(): void {
+    if (!this.enabled) {
+      return;
+    }
+    this.flushTimer = setInterval(() => {
+      void this.flush();
+    }, this.limits.flushIntervalMs);
+    this.flushTimer.unref();
   }
 
   private enqueueSpan(span: RecordedOtlpSpan): void {
@@ -410,9 +520,14 @@ export class OtlpSpanRecorder {
       return { end: () => null };
     }
     const startTimeMs = Date.now();
+    let ended = false;
     return {
-      end: (endOptions: ActiveOtlpSpanEndOptions = {}) =>
-        this.recordSpan({
+      end: (endOptions: ActiveOtlpSpanEndOptions = {}) => {
+        if (ended) {
+          return null;
+        }
+        ended = true;
+        return this.recordSpan({
           name,
           kind,
           startTimeMs,
@@ -420,7 +535,8 @@ export class OtlpSpanRecorder {
           ...optionalProp('status', endOptions.status),
           ...optionalProp('statusMessage', endOptions.statusMessage),
           attributes: mergeSpanAttributes(initialAttributes, endOptions.attributes),
-        }),
+        });
+      },
     };
   }
 
@@ -431,6 +547,7 @@ export class OtlpSpanRecorder {
         endpoint,
         body: JSON.stringify(payload),
         timeoutMs: this.limits.timeoutMs,
+        headers: this.headers,
         fetchFn: this.fetchFn,
       });
       if (ok) {
@@ -446,20 +563,41 @@ export class OtlpSpanRecorder {
   }
 
   async flush(): Promise<boolean> {
-    if (!this.endpoint || this.queue.length === 0 || this.flushing) {
+    if (!this.endpoint || this.queue.length === 0) {
       return true;
     }
-    this.flushing = true;
+    if (this.inFlightFlush !== null) {
+      return this.inFlightFlush;
+    }
     const batch = this.queue.splice(0, this.limits.maxBatchSize);
-    try {
-      return await this.sendBatch(this.endpoint, batch);
-    } finally {
-      this.flushing = false;
+    const task = this.sendBatch(this.endpoint, batch).finally(() => {
+      this.inFlightFlush = null;
+    });
+    this.inFlightFlush = task;
+    return task;
+  }
+
+  private stopFlushTimer(): void {
+    if (this.flushTimer !== null) {
+      clearInterval(this.flushTimer);
+      this.flushTimer = null;
+    }
+  }
+
+  private async drainRemainingBatches(): Promise<void> {
+    while (this.endpoint && this.queue.length > 0) {
+      if (!(await this.flush())) {
+        break;
+      }
     }
   }
 
   async shutdown(): Promise<void> {
-    await this.flush();
+    this.stopFlushTimer();
+    if (this.inFlightFlush !== null) {
+      await this.inFlightFlush;
+    }
+    await this.drainRemainingBatches();
     this.queue.length = 0;
   }
 

@@ -10,6 +10,7 @@ import type { FleetInventory, RouterMetadata } from '../config/inventory.js';
 import { hasControlCharacters, redactErrorMessage } from '../security/redactor.js';
 import { ResponseTooLargeError } from '../security/ssrfGuard.js';
 import type { Logger } from '../utils/logger.js';
+import type { ActiveOtlpSpan, OtlpSpanRecorder } from '../utils/otlpExporter.js';
 import {
   CircuitBreakerOpenError,
   RouterCircuitBreaker,
@@ -354,6 +355,12 @@ export interface ClientTimeoutOverrides {
   readonly standardMs?: number;
   readonly diagnosticMs?: number;
   readonly circuitBreaker?: RouterCircuitBreakerOptions | RouterCircuitBreaker;
+  readonly otlpRecorder?: OtlpSpanRecorder;
+}
+
+interface PooledRestResponse {
+  readonly data: unknown;
+  readonly status: number;
 }
 
 function resolveCircuitBreaker(
@@ -391,8 +398,21 @@ function stripEdgeSlashes(raw: string): string {
   return raw.slice(start, end);
 }
 
+function resolveClientTimeoutValues(timeouts: ClientTimeoutOverrides): {
+  readonly connectMs: number;
+  readonly standardMs: number;
+  readonly diagnosticMs: number;
+} {
+  return {
+    connectMs: timeouts.connectMs ?? TIMEOUT_CONNECT_MS,
+    standardMs: timeouts.standardMs ?? TIMEOUT_STANDARD_MS,
+    diagnosticMs: timeouts.diagnosticMs ?? TIMEOUT_DIAGNOSTIC_MS,
+  };
+}
+
 export class MikrotikRestClient {
   readonly router: RouterMetadata;
+  readonly otlpRecorder?: OtlpSpanRecorder;
   private readonly pool: Pool;
   private readonly authHeader: string;
   private readonly standardTimeoutMs: number;
@@ -406,9 +426,13 @@ export class MikrotikRestClient {
     timeouts: ClientTimeoutOverrides = {}
   ) {
     this.router = router;
-    this.standardTimeoutMs = timeouts.standardMs ?? TIMEOUT_STANDARD_MS;
-    this.diagnosticTimeoutMs = timeouts.diagnosticMs ?? TIMEOUT_DIAGNOSTIC_MS;
-    this.pool = createRouterPool(router, logger, timeouts.connectMs ?? TIMEOUT_CONNECT_MS);
+    if (timeouts.otlpRecorder !== undefined) {
+      this.otlpRecorder = timeouts.otlpRecorder;
+    }
+    const resolved = resolveClientTimeoutValues(timeouts);
+    this.standardTimeoutMs = resolved.standardMs;
+    this.diagnosticTimeoutMs = resolved.diagnosticMs;
+    this.pool = createRouterPool(router, logger, resolved.connectMs);
     this.circuitBreaker = resolveCircuitBreaker(router.router_id, timeouts.circuitBreaker);
     const token = Buffer.from(`${credentials.username}:${credentials.password}`, 'utf8').toString(
       'base64'
@@ -470,6 +494,32 @@ export class MikrotikRestClient {
     this.circuitBreaker.recordNonTrippingResponse();
   }
 
+  private startRestClientSpan(method: Dispatcher.HttpMethod, restPath: string): ActiveOtlpSpan | undefined {
+    return this.otlpRecorder?.startSpan(
+      'mikrotik.rest.request',
+      {
+        'mikrotik.router_id': this.router.router_id,
+        'mikrotik.router.role': this.router.role,
+        'mikrotik.http.method': method,
+        'mikrotik.rest.path': restPath,
+        'mikrotik.circuit.state': this.circuitBreaker.getSnapshot().state,
+      },
+      'client'
+    );
+  }
+
+  private endRestSpanOnError(span: ActiveOtlpSpan | undefined, err: unknown): void {
+    const status = err instanceof MikrotikRestError ? err.status : undefined;
+    span?.end({
+      status: 'error',
+      statusMessage: redactErrorMessage(err),
+      attributes: {
+        ...(status !== undefined ? { 'mikrotik.http.status': status } : {}),
+        'mikrotik.circuit.state': this.circuitBreaker.getSnapshot().state,
+      },
+    });
+  }
+
   private async executePooledRequest(params: {
     readonly method: Dispatcher.HttpMethod;
     readonly path: string;
@@ -478,16 +528,27 @@ export class MikrotikRestClient {
     readonly timeoutMs: number;
     readonly signal?: AbortSignal;
   }): Promise<unknown> {
-    this.circuitBreaker.beforeRequest();
-    const maxAttempts = isIdempotentReadRequest(params.method, params.path)
-      ? MAX_IDEMPOTENT_RETRIES + 1
-      : 1;
+    const span = this.startRestClientSpan(params.method, params.path);
     try {
-      const result = await this.executeWithRetry(params, maxAttempts);
+      this.circuitBreaker.beforeRequest();
+      const maxAttempts = isIdempotentReadRequest(params.method, params.path)
+        ? MAX_IDEMPOTENT_RETRIES + 1
+        : 1;
+      const response = await this.executeWithRetry(params, maxAttempts);
       this.circuitBreaker.recordSuccess();
-      return result;
+      span?.end({
+        status: 'ok',
+        attributes: {
+          'mikrotik.http.status': response.status,
+          'mikrotik.circuit.state': this.circuitBreaker.getSnapshot().state,
+        },
+      });
+      return response.data;
     } catch (err) {
-      this.recordCircuitOutcomeOnError(err);
+      if (!(err instanceof CircuitBreakerOpenError)) {
+        this.recordCircuitOutcomeOnError(err);
+      }
+      this.endRestSpanOnError(span, err);
       throw err;
     }
   }
@@ -503,7 +564,7 @@ export class MikrotikRestClient {
     },
     maxAttempts: number,
     attempt = 1
-  ): Promise<unknown> {
+  ): Promise<PooledRestResponse> {
     try {
       return await this.sendOnce(params);
     } catch (err) {
@@ -529,7 +590,7 @@ export class MikrotikRestClient {
     readonly body?: string;
     readonly timeoutMs: number;
     readonly signal?: AbortSignal;
-  }): Promise<unknown> {
+  }): Promise<PooledRestResponse> {
     const scope = createRequestAbortScope(params.timeoutMs, this.router.router_id, params.signal);
     try {
       const response = await this.pool.request({
@@ -560,7 +621,7 @@ export class MikrotikRestClient {
     });
   }
 
-  private async handleResponse(response: Dispatcher.ResponseData): Promise<unknown> {
+  private async handleResponse(response: Dispatcher.ResponseData): Promise<PooledRestResponse> {
     const text = await readBoundedBody(response.body, MAX_REST_BODY_BYTES);
     const parsed = parseJsonOrText(text);
     if (response.statusCode >= 400) {
@@ -572,7 +633,7 @@ export class MikrotikRestClient {
         routerId: this.router.router_id,
       });
     }
-    return parsed;
+    return { data: parsed, status: response.statusCode };
   }
 
   async get<T = unknown>(
@@ -685,11 +746,15 @@ export class MikrotikClientRegistry {
   private readonly clients = new Map<string, MikrotikRestClient>();
   private readonly inventory: FleetInventory;
   private readonly logger?: Logger;
+  private readonly otlpRecorder?: OtlpSpanRecorder;
 
-  constructor(inventory: FleetInventory, logger?: Logger) {
+  constructor(inventory: FleetInventory, logger?: Logger, otlpRecorder?: OtlpSpanRecorder) {
     this.inventory = inventory;
     if (logger !== undefined) {
       this.logger = logger;
+    }
+    if (otlpRecorder !== undefined) {
+      this.otlpRecorder = otlpRecorder;
     }
   }
 
@@ -700,7 +765,8 @@ export class MikrotikClientRegistry {
     }
     const meta = this.inventory.getRouter(routerId);
     const creds = this.inventory.getCredentials(routerId);
-    const client = new MikrotikRestClient(meta, creds, this.logger);
+    const opts = this.otlpRecorder !== undefined ? { otlpRecorder: this.otlpRecorder } : {};
+    const client = new MikrotikRestClient(meta, creds, this.logger, opts);
     this.clients.set(routerId, client);
     return client;
   }

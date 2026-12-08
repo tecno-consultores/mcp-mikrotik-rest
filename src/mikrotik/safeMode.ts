@@ -1245,6 +1245,38 @@ function buildPingVerificationFields(
   return { verify_ping_target: target, ping_replies_received: pingReplies };
 }
 
+async function withSafeModeSpan<T>(
+  client: MikrotikRestClient,
+  stepsCount: number,
+  fn: () => Promise<T>
+): Promise<T> {
+  const span = client.otlpRecorder?.startSpan(
+    'mikrotik.safe_mode.execute',
+    {
+      'mikrotik.router_id': client.router.router_id,
+      'mikrotik.router.role': client.router.role,
+      'mikrotik.safe_mode.steps': stepsCount,
+      'mikrotik.circuit.state': client.getCircuitSnapshot().state,
+    },
+    'internal'
+  );
+  try {
+    const result = await fn();
+    span?.end({
+      status: 'ok',
+      attributes: { 'mikrotik.circuit.state': client.getCircuitSnapshot().state },
+    });
+    return result;
+  } catch (err) {
+    span?.end({
+      status: 'error',
+      statusMessage: redactErrorMessage(err),
+      attributes: { 'mikrotik.circuit.state': client.getCircuitSnapshot().state },
+    });
+    throw err;
+  }
+}
+
 export async function executeSafeModeMutation(
   client: MikrotikRestClient,
   options: {
@@ -1261,34 +1293,38 @@ export async function executeSafeModeMutation(
   if (options.verifyPingTarget !== undefined) {
     assertValidVerifyPingTarget(options.verifyPingTarget);
   }
-  const schedulerName = `mcp-safemode-${options.shortId}`;
-  const armed = await armRollbackScheduler(
-    client,
-    schedulerName,
-    options.plan.rollbackScript,
-    options.safemodeSeconds
-  );
-  const armedAtMs = Date.now();
-  const ref: ArmedSchedulerRef = {
-    schedulerName,
-    schedulerId: armed.schedulerId,
-    safemodeSeconds: options.safemodeSeconds,
-  };
-  const mutationResult = await applyArmedMutation(client, options.httpMethod, options.plan, ref);
-  const verified = await verifyConnectivityAndDisarm(client, ref, {
-    armedAtMs,
-    ...(options.verifyPingTarget !== undefined ? { verifyPingTarget: options.verifyPingTarget } : {}),
-    ...(options.maxVerifyTimeoutMs !== undefined
-      ? { maxVerifyTimeoutMs: options.maxVerifyTimeoutMs }
-      : {}),
+  return withSafeModeSpan(client, 1, async () => {
+    const schedulerName = `mcp-safemode-${options.shortId}`;
+    const armed = await armRollbackScheduler(
+      client,
+      schedulerName,
+      options.plan.rollbackScript,
+      options.safemodeSeconds
+    );
+    const armedAtMs = Date.now();
+    const ref: ArmedSchedulerRef = {
+      schedulerName,
+      schedulerId: armed.schedulerId,
+      safemodeSeconds: options.safemodeSeconds,
+    };
+    const mutationResult = await applyArmedMutation(client, options.httpMethod, options.plan, ref);
+    const verified = await verifyConnectivityAndDisarm(client, ref, {
+      armedAtMs,
+      ...(options.verifyPingTarget !== undefined
+        ? { verifyPingTarget: options.verifyPingTarget }
+        : {}),
+      ...(options.maxVerifyTimeoutMs !== undefined
+        ? { maxVerifyTimeoutMs: options.maxVerifyTimeoutMs }
+        : {}),
+    });
+    return {
+      status: 'APPLIED_AND_VERIFIED',
+      scheduler_name: ref.schedulerName,
+      router_identity: verified.routerIdentity,
+      mutation_result: mutationResult,
+      ...buildPingVerificationFields(options.verifyPingTarget, verified.pingReplies),
+    };
   });
-  return {
-    status: 'APPLIED_AND_VERIFIED',
-    scheduler_name: ref.schedulerName,
-    router_identity: verified.routerIdentity,
-    mutation_result: mutationResult,
-    ...buildPingVerificationFields(options.verifyPingTarget, verified.pingReplies),
-  };
 }
 
 function pickFirstRouterOsId(rec: Record<string, unknown>): string | undefined {
@@ -1624,35 +1660,39 @@ export async function executeMultiStepSafeMode(
   if (options.verifyPingTarget !== undefined) {
     assertValidVerifyPingTarget(options.verifyPingTarget);
   }
-  const schedulerName = `mcp-safemode-${options.shortId}`;
-  const armed = await armRollbackScheduler(
-    client,
-    schedulerName,
-    options.combinedRollbackScript,
-    options.safemodeSeconds
-  );
-  const armedAtMs = Date.now();
-  const ref: ArmedSchedulerRef = {
-    schedulerName,
-    schedulerId: armed.schedulerId,
-    safemodeSeconds: options.safemodeSeconds,
-  };
-  const appliedSteps = await applyMultiStepArmedMutations(client, options.steps, ref);
-  const verified = await verifyConnectivityAndDisarm(client, ref, {
-    armedAtMs,
-    ...(options.verifyPingTarget !== undefined ? { verifyPingTarget: options.verifyPingTarget } : {}),
-    ...(options.maxVerifyTimeoutMs !== undefined
-      ? { maxVerifyTimeoutMs: options.maxVerifyTimeoutMs }
-      : {}),
+  return withSafeModeSpan(client, options.steps.length, async () => {
+    const schedulerName = `mcp-safemode-${options.shortId}`;
+    const armed = await armRollbackScheduler(
+      client,
+      schedulerName,
+      options.combinedRollbackScript,
+      options.safemodeSeconds
+    );
+    const armedAtMs = Date.now();
+    const ref: ArmedSchedulerRef = {
+      schedulerName,
+      schedulerId: armed.schedulerId,
+      safemodeSeconds: options.safemodeSeconds,
+    };
+    const appliedSteps = await applyMultiStepArmedMutations(client, options.steps, ref);
+    const verified = await verifyConnectivityAndDisarm(client, ref, {
+      armedAtMs,
+      ...(options.verifyPingTarget !== undefined
+        ? { verifyPingTarget: options.verifyPingTarget }
+        : {}),
+      ...(options.maxVerifyTimeoutMs !== undefined
+        ? { maxVerifyTimeoutMs: options.maxVerifyTimeoutMs }
+        : {}),
+    });
+    return {
+      status: 'APPLIED_AND_VERIFIED',
+      scheduler_name: ref.schedulerName,
+      router_identity: verified.routerIdentity,
+      steps_applied: appliedSteps.length,
+      step_results: appliedSteps.map((s) => s.result),
+      ...buildPingVerificationFields(options.verifyPingTarget, verified.pingReplies),
+    };
   });
-  return {
-    status: 'APPLIED_AND_VERIFIED',
-    scheduler_name: ref.schedulerName,
-    router_identity: verified.routerIdentity,
-    steps_applied: appliedSteps.length,
-    step_results: appliedSteps.map((s) => s.result),
-    ...buildPingVerificationFields(options.verifyPingTarget, verified.pingReplies),
-  };
 }
 
 async function runWithTimeout<T>(

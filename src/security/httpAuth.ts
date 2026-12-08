@@ -467,9 +467,30 @@ export interface HttpAuditEvent {
   readonly durationMs: number;
 }
 
+async function chmod0600IfPosix(targetPath: string): Promise<void> {
+  if (process.platform !== 'win32') {
+    await fs.promises.chmod(targetPath, 0o600);
+  }
+}
+
+async function appendLineSecureAsync(targetPath: string, line: string): Promise<void> {
+  const { O_WRONLY, O_CREAT, O_APPEND, O_NOFOLLOW } = fs.constants;
+  const flags = O_WRONLY | O_CREAT | O_APPEND | (O_NOFOLLOW ?? 0);
+  const handle = await fs.promises.open(targetPath, flags, 0o600);
+  try {
+    await handle.write(line, null, 'utf8');
+    if (process.platform !== 'win32') {
+      await handle.chmod(0o600);
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
 export class HttpAuditLogger {
   private readonly filePath?: string;
   private readonly maxBytes: number;
+  private writeChain: Promise<void> = Promise.resolve();
 
   constructor(options: { filePath?: string; maxBytes?: number } = {}) {
     if (options.filePath !== undefined) {
@@ -478,21 +499,23 @@ export class HttpAuditLogger {
     this.maxBytes = options.maxBytes ?? DEFAULT_AUDIT_MAX_BYTES;
   }
 
-  private rotateIfNeeded(targetPath: string, incomingBytes: number): void {
+  private async rotateIfNeededAsync(targetPath: string, incomingBytes: number): Promise<void> {
     const backupPath = `${targetPath}.1`;
     const parentDir = path.dirname(targetPath);
     assertNoSymlinkSegments(parentDir, targetPath);
     assertNoSymlinkSegments(parentDir, backupPath);
-    if (!fs.existsSync(targetPath)) {
-      return;
+    const stat = await fs.promises.lstat(targetPath).catch(() => null);
+    if (stat && stat.size + incomingBytes >= this.maxBytes) {
+      await fs.promises.rename(targetPath, backupPath);
+      await chmod0600IfPosix(backupPath);
     }
-    const stat = fs.lstatSync(targetPath);
-    if (stat.size + incomingBytes >= this.maxBytes) {
-      fs.renameSync(targetPath, backupPath);
-      if (process.platform !== 'win32') {
-        fs.chmodSync(backupPath, 0o600);
-      }
-    }
+  }
+
+  private async writeLineToFile(targetPath: string, line: string): Promise<void> {
+    const parentDir = path.dirname(targetPath);
+    await fs.promises.mkdir(parentDir, { recursive: true, mode: 0o700 });
+    await this.rotateIfNeededAsync(targetPath, Buffer.byteLength(line, 'utf8'));
+    await appendLineSecureAsync(targetPath, line);
   }
 
   log(event: HttpAuditEvent): void {
@@ -501,12 +524,16 @@ export class HttpAuditLogger {
       process.stderr.write(line);
       return;
     }
-    const parentDir = path.dirname(this.filePath);
-    fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
-    this.rotateIfNeeded(this.filePath, Buffer.byteLength(line, 'utf8'));
-    fs.appendFileSync(this.filePath, line, { encoding: 'utf8', mode: 0o600 });
-    if (process.platform !== 'win32') {
-      fs.chmodSync(this.filePath, 0o600);
-    }
+    const targetPath = this.filePath;
+    const parentDir = path.dirname(targetPath);
+    assertNoSymlinkSegments(parentDir, targetPath);
+    assertNoSymlinkSegments(parentDir, `${targetPath}.1`);
+    this.writeChain = this.writeChain
+      .then(() => this.writeLineToFile(targetPath, line))
+      .catch(() => undefined);
+  }
+
+  async flush(): Promise<void> {
+    await this.writeChain;
   }
 }
