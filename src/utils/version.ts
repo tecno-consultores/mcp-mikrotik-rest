@@ -9,8 +9,8 @@ export const PACKAGE_NAME = '@sinfallas/mcp-mikrotik-rest';
 export const CLI_BIN_NAME = 'mcp-mikrotik-rest';
 export const MCP_REGISTRY_NAME = 'io.github.tecno-consultores/mcp-mikrotik-rest';
 
-function resolvePackageRoot(): string {
-  const currentFile = fileURLToPath(import.meta.url);
+export function resolvePackageRoot(moduleUrl: string = import.meta.url): string {
+  const currentFile = fileURLToPath(moduleUrl);
   const candidate = path.resolve(path.dirname(currentFile), '..', '..');
   if (fs.existsSync(path.join(candidate, 'package.json'))) {
     return candidate;
@@ -22,8 +22,8 @@ export function getPackageRootDir(): string {
   return resolvePackageRoot();
 }
 
-export function readPackageVersion(): string {
-  const pkgPath = path.join(resolvePackageRoot(), 'package.json');
+export function readPackageVersion(rootDir: string = resolvePackageRoot()): string {
+  const pkgPath = path.join(rootDir, 'package.json');
   const raw = JSON.parse(fs.readFileSync(pkgPath, 'utf8')) as { version?: unknown };
   return typeof raw.version === 'string' && raw.version.length > 0 ? raw.version : '1.4.0';
 }

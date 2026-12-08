@@ -351,9 +351,9 @@ function computeCellCost(
   j: number,
   same: boolean
 ): number {
-  const del = (prev[j] ?? 0) + 1;
-  const ins = (curr[j - 1] ?? 0) + 1;
-  const sub = (prev[j - 1] ?? 0) + (same ? 0 : 1);
+  const del = prev[j]! + 1;
+  const ins = curr[j - 1]! + 1;
+  const sub = prev[j - 1]! + (same ? 0 : 1);
   return Math.min(del, ins, sub);
 }
 
@@ -373,9 +373,9 @@ function computeEditRow(
 export function levenshteinDistance(a: string, b: string): number {
   let prev = initMatrixRow(b.length + 1);
   for (let i = 1; i <= a.length; i += 1) {
-    prev = computeEditRow(prev, a[i - 1] ?? '', b, i);
+    prev = computeEditRow(prev, a[i - 1]!, b, i);
   }
-  return prev[b.length] ?? 0;
+  return prev[b.length]!;
 }
 
 export function suggestClosestToken(

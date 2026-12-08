@@ -8,7 +8,7 @@ type StripState = {
 };
 
 function advanceStringChar(raw: string, st: StripState): void {
-  const ch = raw[st.index] ?? '';
+  const ch = raw[st.index]!;
   if (ch === '\\' && st.index + 1 < raw.length) {
     st.out += raw.slice(st.index, st.index + 2);
     st.index += 2;
@@ -54,7 +54,7 @@ function advanceNormalCommentChar(raw: string, st: StripState): void {
   if (tryConsumeComment(raw, st)) {
     return;
   }
-  const ch = raw[st.index] ?? '';
+  const ch = raw[st.index]!;
   st.out += ch;
   st.index += 1;
   if (ch === '"') {
@@ -76,7 +76,7 @@ function stripCommentsOnly(raw: string): string {
 
 function isTrailingCommaAt(raw: string, commaIdx: number): boolean {
   let j = commaIdx + 1;
-  while (j < raw.length && /\s/.test(raw[j] ?? '')) {
+  while (j < raw.length && /\s/.test(raw[j]!)) {
     j += 1;
   }
   const ch = raw[j];
@@ -84,7 +84,7 @@ function isTrailingCommaAt(raw: string, commaIdx: number): boolean {
 }
 
 function advanceTrailingCommaChar(raw: string, st: StripState): void {
-  const ch = raw[st.index] ?? '';
+  const ch = raw[st.index]!;
   if (ch === ',' && isTrailingCommaAt(raw, st.index)) {
     st.index += 1;
     return;
