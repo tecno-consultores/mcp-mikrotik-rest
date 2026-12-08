@@ -479,9 +479,9 @@ describe('CIS Auto-Remediation Engine (version-aware & protected-menu separation
     expect(
       isProtectedRemediationStep({ rosPath: '  /USER/*1  ', httpMethod: 'PATCH', payload: {} })
     ).toBe(true);
-    expect(
-      isProtectedRemediationStep({ rosPath: 'user', httpMethod: 'POST', payload: {} })
-    ).toBe(true);
+    expect(isProtectedRemediationStep({ rosPath: 'user', httpMethod: 'POST', payload: {} })).toBe(
+      true
+    );
     expect(
       isProtectedRemediationStep({ rosPath: '/certificate', httpMethod: 'POST', payload: {} })
     ).toBe(true);
@@ -1446,16 +1446,16 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
           router_id: 'edge-01',
           ros_path: 'ip/service/*7',
           http_method: 'PATCH',
-          payload: { address: '10.10.0.0/24', bogus_attr: 'x' },
+          payload: { address: '10.10.0.0/24', 'bogus-attr': 'x' },
           justification: 'Strict reject',
           routeros_version: '7.24.1 (stable)',
           strict_schema_validation: true,
         }),
         'SCHEMA_VALIDATION_FAILED',
-        'Unknown RouterOS payload attribute(s): address, bogus_attr.'
+        'Unknown RouterOS payload attribute(s): address, bogus-attr.'
       );
       expect(strictErr.details).toEqual({
-        unknown_keys: ['address', 'bogus_attr'],
+        unknown_keys: ['address', 'bogus-attr'],
         suggestions: expect.any(Array),
       });
       expect((strictErr.details?.suggestions as string[]).length).toBeGreaterThan(0);
@@ -1894,12 +1894,13 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
 
       // strict_schema_validation forwarded from planCisRemediation rejects unknown attributes
       const suppliedReport = makeAuditReport([makeFinding({ id: 'CIS-1.12', status: 'FAIL' })]);
+      const strictCtx = createPlanner('code-only');
       mock.customPostHandlers.set('console/inspect', () => [
         { 'node-type': 'arg', name: 'only-allowed-key' },
       ]);
       try {
         await expectAsyncSafeModeError(
-          planner.planCisRemediation('edge-01', {
+          strictCtx.planner.planCisRemediation('edge-01', {
             audit_report: suppliedReport,
             strict_schema_validation: true,
           }),
@@ -1908,6 +1909,7 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
         );
       } finally {
         mock.customPostHandlers.clear();
+        await strictCtx.clients.closeAll();
       }
 
       // Pre-supplied audit_report & custom justification without optional security/actor fields
