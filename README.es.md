@@ -10,6 +10,8 @@ Diseñado para equipos NOC de ISP, WISP, Carrier, Enterprise y SecOps que operan
 [![Node.js >=20.19.0](https://img.shields.io/badge/Node.js-%3E%3D20.19.0-green.svg)](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/package.json)
 [![RouterOS >=7.13](https://img.shields.io/badge/RouterOS-%3E%3D7.13-orange.svg)](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/SECURITY.es.md)
 
+[![MikroTik RouterOS v7 REST MCP server](https://mcprush.com/badge/mikrotik-routeros-v7-rest-mcp/card.svg)](https://mcprush.com/to/mikrotik-routeros-v7-rest-mcp?ref=badge)
+
 ---
 
 ## Capacidades Principales
