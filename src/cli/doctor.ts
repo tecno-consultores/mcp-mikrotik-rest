@@ -35,7 +35,7 @@ import {
 import { MCP_SERVER_KEY } from './mcpConfig.js';
 import { findStaleNpxCacheTargets } from './upgrade.js';
 
-const KNOWN_FLAGS = ['--offline', '--json', '--help', '-h'] as const;
+const KNOWN_FLAGS = ['--offline', '--strict', '--json', '--help', '-h'] as const;
 const MIN_ROUTEROS_VERSION = {
   major: 7,
   minor: 13,
@@ -70,6 +70,7 @@ export interface DoctorReport {
   readonly version: string;
   readonly binary_origin: 'npx-cache' | 'global-bin' | 'local-workspace';
   readonly offline: boolean;
+  readonly strict: boolean;
   readonly inventory_mode: string;
   readonly inventory_valid: boolean;
   readonly inventory_error?: string;
@@ -89,25 +90,41 @@ export interface DoctorReport {
   readonly npmjs_latest: string;
 }
 
+function applyDoctorFlag(
+  arg: string,
+  state: { offline: boolean; strict: boolean; json: boolean }
+): void {
+  const map: Readonly<Record<string, () => void>> = {
+    '--offline': () => {
+      state.offline = true;
+    },
+    '--strict': () => {
+      state.strict = true;
+    },
+    '--json': () => {
+      state.json = true;
+    },
+  };
+  const fn = map[arg];
+  if (!fn) {
+    throw new Error(formatUnknownOptionError('doctor', arg, KNOWN_FLAGS));
+  }
+  fn();
+}
+
 function parseDoctorArgs(
   args: readonly string[],
   env: NodeJS.ProcessEnv
 ): {
   readonly offline: boolean;
+  readonly strict: boolean;
   readonly json: boolean;
 } {
-  let offline = env.MIKROTIK_OFFLINE === '1';
-  let json = false;
+  const state = { offline: env.MIKROTIK_OFFLINE === '1', strict: false, json: false };
   for (const arg of args) {
-    if (arg === '--offline') {
-      offline = true;
-    } else if (arg === '--json') {
-      json = true;
-    } else {
-      throw new Error(formatUnknownOptionError('doctor', arg, KNOWN_FLAGS));
-    }
+    applyDoctorFlag(arg, state);
   }
-  return { offline, json };
+  return state;
 }
 
 function resolveRealExecPath(execPath: string): string {
@@ -189,12 +206,27 @@ function readSkillStampSafe(stampPath: string): string | null {
   }
 }
 
-function inspectSkillStamps(homeDir: string): DoctorReport['skill_stamps'] {
+function inspectSkillStamps(homeDir: string, cwd: string): DoctorReport['skill_stamps'] {
   const stamps: {
     readonly target: string;
     readonly installed_version: string;
     readonly drift: boolean;
   }[] = [];
+  const wsStampPath = path.join(
+    cwd,
+    '.agents',
+    'skills',
+    SKILL_FOLDER_NAME,
+    SKILL_VERSION_STAMP_FILE
+  );
+  const wsInstalled = readSkillStampSafe(wsStampPath);
+  if (wsInstalled !== null) {
+    stamps.push({
+      target: 'workspace',
+      installed_version: wsInstalled,
+      drift: wsInstalled !== PACKAGE_VERSION,
+    });
+  }
   for (const [target, relDir] of Object.entries(GLOBAL_SKILL_TARGET_REL_DIRS)) {
     const stampPath = path.join(homeDir, relDir, SKILL_FOLDER_NAME, SKILL_VERSION_STAMP_FILE);
     const installed = readSkillStampSafe(stampPath);
@@ -255,7 +287,7 @@ async function checkCisPolicyReady(
   client: ReturnType<MikrotikClientRegistry['getClient']>
 ): Promise<boolean> {
   try {
-    await client.print('ip/service');
+    await Promise.all([client.print('ip/service'), client.get('user/settings')]);
     return true;
   } catch {
     return false;
@@ -365,6 +397,14 @@ function formatDoctorRouterLine(r: DoctorCheckResult): string {
   return `  - router ${r.router_id}: reachable=${r.reachable} version=${r.routeros_version ?? 'n/a'} >=7.13=${r.meets_min_713} cis_policy=${r.cis_policy_ready}${certSuffix}${routerErr}`;
 }
 
+function formatDoctorIdeLine(cfg: DoctorReport['ide_configs'][number]): string {
+  return `  - ide ${cfg.client}: ${cfg.path} version_drift=${cfg.version_drift}`;
+}
+
+function formatDoctorSkillLine(stamp: DoctorReport['skill_stamps'][number]): string {
+  return `  - skill ${stamp.target}: installed=${stamp.installed_version} drift=${stamp.drift}`;
+}
+
 function formatDoctorText(report: DoctorReport): string {
   const errSuffix = report.inventory_error ? ` (${report.inventory_error})` : '';
   const lines = [
@@ -378,23 +418,27 @@ function formatDoctorText(report: DoctorReport): string {
     `  Skill Stamps:    ${report.skill_stamps.length}`,
     `  npmjs Latest:    ${report.npmjs_latest}`,
     ...report.routers.map(formatDoctorRouterLine),
+    ...report.ide_configs.map(formatDoctorIdeLine),
+    ...report.skill_stamps.map(formatDoctorSkillLine),
   ];
   return `${lines.join('\n')}\n`;
 }
 
-function countStaleNpxCachesSafe(homeDir: string): number {
+function countStaleNpxCachesSafe(homeDir: string, env: NodeJS.ProcessEnv): number {
   try {
-    return findStaleNpxCacheTargets(homeDir).length;
+    const customCache = env.npm_config_cache ?? env.NPM_CONFIG_CACHE;
+    return findStaleNpxCacheTargets(homeDir, customCache).length;
   } catch {
     return 0;
   }
 }
 
 async function buildDoctorReport(
-  offline: boolean,
+  opts: { readonly offline: boolean; readonly strict: boolean },
   deps: {
     readonly env: NodeJS.ProcessEnv;
     readonly homeDir: string;
+    readonly cwd: string;
     readonly platform: NodeJS.Platform;
     readonly fetchFn?: typeof fetch;
   }
@@ -402,32 +446,88 @@ async function buildDoctorReport(
   const loaded = tryLoadInventory(deps.env);
   const [routers, docsReachable, npmjsLatest] = await Promise.all([
     probeDoctorRouters(loaded.inventory),
-    checkDocsReachability(offline, deps.fetchFn),
-    checkNpmjsLatest(offline, deps.fetchFn),
+    checkDocsReachability(opts.offline, deps.fetchFn),
+    checkNpmjsLatest(opts.offline, deps.fetchFn),
   ]);
   return {
     package: PACKAGE_NAME,
     version: PACKAGE_VERSION,
     binary_origin: detectBinaryOrigin(),
-    offline,
+    offline: opts.offline,
+    strict: opts.strict,
     inventory_mode: loaded.inventory?.sourceMode ?? 'error',
     inventory_valid: loaded.inventory !== undefined,
     ...(loaded.error ? { inventory_error: loaded.error } : {}),
     routers,
     docs_reachable: docsReachable,
-    npx_cache_entries: countStaleNpxCachesSafe(deps.homeDir),
+    npx_cache_entries: countStaleNpxCachesSafe(deps.homeDir, deps.env),
     ide_configs: inspectIdeConfigs(deps.homeDir, deps.platform),
-    skill_stamps: inspectSkillStamps(deps.homeDir),
+    skill_stamps: inspectSkillStamps(deps.homeDir, deps.cwd),
     npmjs_latest: npmjsLatest,
   };
 }
 
+function hasRouterHealthFailure(routers: readonly DoctorCheckResult[]): boolean {
+  return routers.some((r) => !r.reachable || !r.meets_min_713 || !r.cis_policy_ready);
+}
+
+function hasStrictDoctorFailure(report: DoctorReport): boolean {
+  if (report.inventory_mode === 'empty') {
+    return true;
+  }
+  if (report.routers.some((r) => r.certificates?.status === 'CRITICAL')) {
+    return true;
+  }
+  return (
+    report.ide_configs.some((c) => c.version_drift) || report.skill_stamps.some((s) => s.drift)
+  );
+}
+
+function isDoctorReportHealthy(report: DoctorReport): boolean {
+  if (!report.inventory_valid || hasRouterHealthFailure(report.routers)) {
+    return false;
+  }
+  return !report.strict || !hasStrictDoctorFailure(report);
+}
+
 function formatDoctorCommandOutput(report: DoctorReport, json: boolean): CliCommandOutput {
   const output = json ? `${JSON.stringify(report, null, 2)}\n` : formatDoctorText(report);
-  if (report.inventory_valid) {
+  if (isDoctorReportHealthy(report)) {
     return { exitCode: 0, output };
   }
   return json ? { exitCode: 1, output } : { exitCode: 1, output, isError: true };
+}
+
+function resolveDoctorPaths(deps: {
+  readonly homeDir?: string;
+  readonly cwd?: string;
+  readonly platform?: NodeJS.Platform;
+}): { readonly homeDir: string; readonly cwd: string; readonly platform: NodeJS.Platform } {
+  return {
+    homeDir: deps.homeDir ?? os.homedir(),
+    cwd: deps.cwd ?? process.cwd(),
+    platform: deps.platform ?? process.platform,
+  };
+}
+
+function resolveDoctorDeps(deps: {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly homeDir?: string;
+  readonly cwd?: string;
+  readonly platform?: NodeJS.Platform;
+  readonly fetchFn?: typeof fetch;
+}): {
+  readonly env: NodeJS.ProcessEnv;
+  readonly homeDir: string;
+  readonly cwd: string;
+  readonly platform: NodeJS.Platform;
+  readonly fetchFn?: typeof fetch;
+} {
+  return {
+    env: deps.env ?? process.env,
+    ...resolveDoctorPaths(deps),
+    ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+  };
 }
 
 async function executeDoctor(
@@ -435,18 +535,17 @@ async function executeDoctor(
   deps: {
     readonly env?: NodeJS.ProcessEnv;
     readonly homeDir?: string;
+    readonly cwd?: string;
     readonly platform?: NodeJS.Platform;
     readonly fetchFn?: typeof fetch;
   }
 ): Promise<CliCommandOutput> {
-  const env = deps.env ?? process.env;
-  const parsed = parseDoctorArgs(args, env);
-  const report = await buildDoctorReport(parsed.offline, {
-    env,
-    homeDir: deps.homeDir ?? os.homedir(),
-    platform: deps.platform ?? process.platform,
-    ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
-  });
+  const resolved = resolveDoctorDeps(deps);
+  const parsed = parseDoctorArgs(args, resolved.env);
+  const report = await buildDoctorReport(
+    { offline: parsed.offline, strict: parsed.strict },
+    resolved
+  );
   return formatDoctorCommandOutput(report, parsed.json);
 }
 
@@ -455,6 +554,7 @@ export async function runDoctorCli(
   deps: {
     readonly env?: NodeJS.ProcessEnv;
     readonly homeDir?: string;
+    readonly cwd?: string;
     readonly platform?: NodeJS.Platform;
     readonly fetchFn?: typeof fetch;
   } = {}

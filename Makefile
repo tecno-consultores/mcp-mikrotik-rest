@@ -68,7 +68,7 @@ qa-format:
 qa-unit:
 	$(COMPOSE_RUN) qa-runner pnpm run test:unit
 
-qa-bats:
+qa-bats: qa-build
 	@docker image inspect mcp-mikrotik-rest-qa-bash:local >/dev/null 2>&1 || $(COMPOSE_QA) build qa-bash
 	$(COMPOSE_RUN) qa-bash
 

@@ -59,11 +59,15 @@ export const CLI_COMMAND_CATALOG: readonly CliSubcommandSpec[] = Object.freeze([
   {
     name: 'doctor',
     aliases: [],
-    usage: '[--offline] [--json]',
+    usage: '[--offline] [--strict] [--json]',
     summary:
       'Verify inventory, 0600 perms, HTTPS/TOFU, RouterOS >=7.13, TLS certs, npx caches, IDE & skill drift',
     flags: [
       { long: '--offline', desc: 'Skip remote npmjs and manual.mikrotik.com network checks' },
+      {
+        long: '--strict',
+        desc: 'Fail with exit code 1 on empty inventory, CRITICAL TLS certs, or IDE/skill version drift',
+      },
       { long: '--json', desc: 'Emit machine-readable JSON output' },
       { long: '--help', short: '-h', desc: 'Show help for doctor' },
     ],
@@ -227,6 +231,21 @@ export const CLI_COMMAND_CATALOG: readonly CliSubcommandSpec[] = Object.freeze([
         long: '--target',
         short: '-t',
         argLabel: '<target>',
+        values: [
+          'auto',
+          'workspace',
+          'antigravity',
+          'gemini-cli',
+          'claude',
+          'cursor',
+          'windsurf',
+          'codex',
+          'hermes',
+          'opencode',
+          'copilot',
+          'agents',
+          'all',
+        ],
         desc: 'Skill target to resync (default: auto)',
       },
       { long: '--offline', desc: 'Skip remote npmjs registry version check' },

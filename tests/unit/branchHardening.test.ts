@@ -256,7 +256,10 @@ describe('Branch Hardening Suite (Diagnostics, HTTP, CLI, Inventory, CVE)', () =
     fs.mkdirSync(path.join(noPkgHash, 'node_modules', '@sinfallas', 'mcp-mikrotik-rest'), {
       recursive: true,
     });
-    expect(runUpgradeCli(['--cache-only', '--dry-run'], { homeDir: home, cwd }).exitCode).toBe(0);
+    expect(
+      (await runUpgradeCli(['--cache-only', '--dry-run', '--offline'], { homeDir: home, cwd }))
+        .exitCode
+    ).toBe(0);
 
     // Uninstall workspace-only, global-only, --no-backup, zed/opencode JSON, malformed JSON
     const zedPath = path.join(home, '.config', 'zed', 'settings.json');

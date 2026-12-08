@@ -284,7 +284,7 @@ describe('Wave 1 P0 Real-World Security, Timeout, CLI & CVE Hardening', () => {
       path.join(sharedHash, 'package.json'),
       JSON.stringify({ dependencies: { [PACKAGE_NAME]: '1.0.0', other: '1.0.0' } })
     );
-    const upg = runUpgradeCli(['--cache-only', '--json'], { homeDir: home, cwd });
+    const upg = await runUpgradeCli(['--cache-only', '--offline', '--json'], { homeDir: home, cwd });
     expect(upg.exitCode).toBe(0);
     expect(fs.existsSync(path.join(binDir, 'mcp-mikrotik-rest'))).toBe(false);
 
@@ -332,9 +332,9 @@ describe('Wave 1 P0 Real-World Security, Timeout, CLI & CVE Hardening', () => {
     expect(runCompletionCli(['fish']).output).not.toContain("'\\''");
     expect(runCompletionCli(['bash', '--bogus']).exitCode).toBe(1);
     expect((await runCli(['serve'], { isTTY: true }))?.exitCode).toBe(0);
-    await expect(runCli(['serve', '--stdio', '--transport', 'http'])).rejects.toThrow(
-      /Cannot combine/
-    );
+    const badCombo = await runCli(['serve', '--stdio', '--transport', 'http']);
+    expect(badCombo?.exitCode).toBe(1);
+    expect(badCombo?.output).toMatch(/Cannot combine/);
 
     fs.mkdirSync(path.join(home, '.cursor'), { recursive: true });
     fs.writeFileSync(

@@ -6,8 +6,9 @@ FROM sinfallas/base-bash-qa@sha256:a8f15e0f0dd31ed0184f6ba9e7d7a096c27b6e1c5a19c
 
 USER root
 RUN apt-get update \
-  && apt-get install -y --no-install-recommends zsh fish \
+  && apt-get install -y --no-install-recommends zsh fish libatomic1 \
   && rm -rf /var/lib/apt/lists/*
+COPY --from=sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4 /usr/local/bin/node /usr/local/bin/node
 USER 10001:10001
 
 FROM mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579 AS qa-e2e

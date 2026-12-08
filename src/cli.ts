@@ -16,6 +16,7 @@ import { createStderrLogger } from './utils/logger.js';
 import { PACKAGE_VERSION } from './utils/version.js';
 import {
   detectForbiddenSecretFlag,
+  formatCliErrorOutput,
   formatUnknownOptionError,
   hasHelpFlag,
   matchFlagValue,
@@ -132,6 +133,9 @@ function assertConsistentServeFlags(parsed: ParsedServeArgs): void {
   if (parsed.explicitStdio && parsed.transport === 'http') {
     throw new Error('Cannot combine --stdio with --transport http.');
   }
+  if (parsed.transport === 'stdio' && parsed.port !== undefined) {
+    throw new Error('Cannot use --port with --transport stdio. Specify --transport http.');
+  }
 }
 
 async function launchServeTransport(
@@ -160,14 +164,11 @@ function shouldShowTtyHelp(parsed: ParsedServeArgs, isTTY: boolean): boolean {
   return parsed.transport === 'stdio' && !parsed.explicitStdio && isTTY;
 }
 
-async function runServeCommand(
+async function executeServeCommand(
   args: readonly string[],
   env: NodeJS.ProcessEnv,
-  isTTY = false
+  isTTY: boolean
 ): Promise<CliCommandOutput | null> {
-  if (hasHelpFlag(args)) {
-    return { exitCode: 0, output: renderSubcommandHelpText('serve') };
-  }
   const parsed = parseServeArgs(args);
   assertConsistentServeFlags(parsed);
   if (shouldShowTtyHelp(parsed, isTTY)) {
@@ -181,6 +182,21 @@ async function runServeCommand(
   const bundle = createMikrotikRuntimeBundle(loadFleetInventory(cfg, env, logger), { logger });
   await launchServeTransport(parsed, bundle);
   return null;
+}
+
+async function runServeCommand(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  isTTY = false
+): Promise<CliCommandOutput | null> {
+  if (hasHelpFlag(args)) {
+    return { exitCode: 0, output: renderSubcommandHelpText('serve') };
+  }
+  try {
+    return await executeServeCommand(args, env, isTTY);
+  } catch (err) {
+    return formatCliErrorOutput('serve', err);
+  }
 }
 
 function buildUnknownCommandOutput(subName: string): CliCommandOutput {

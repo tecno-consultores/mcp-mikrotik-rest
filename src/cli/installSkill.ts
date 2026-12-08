@@ -15,7 +15,7 @@ import {
   matchFlagValue,
   type CliCommandOutput,
 } from './argHelpers.js';
-import { renderSubcommandHelpText } from './commandCatalog.js';
+import { renderSubcommandHelpText, suggestClosestToken } from './commandCatalog.js';
 
 export const SKILL_FOLDER_NAME = 'mikrotik-noc-operator';
 export const SKILL_VERSION_STAMP_FILE = '.mikrotik-mcp-version';
@@ -86,11 +86,17 @@ function parseInstallSkillArgs(args: readonly string[]): ParsedInstallArgs {
   return state;
 }
 
+function hasAutoTargetMarkerDir(homeDir: string, name: string, relDir: string): boolean {
+  if (fs.existsSync(path.join(homeDir, path.dirname(relDir)))) {
+    return true;
+  }
+  return name === 'antigravity' && fs.existsSync(path.join(homeDir, '.gemini', 'antigravity'));
+}
+
 function detectAutoSkillTargets(homeDir: string): { target: string; rootDir: string }[] {
   const found: { target: string; rootDir: string }[] = [];
   for (const [name, relDir] of Object.entries(GLOBAL_SKILL_TARGET_REL_DIRS)) {
-    const parentRoot = path.join(homeDir, path.dirname(relDir));
-    if (fs.existsSync(parentRoot)) {
+    if (hasAutoTargetMarkerDir(homeDir, name, relDir)) {
       found.push({ target: name, rootDir: path.join(homeDir, relDir) });
     }
   }
@@ -126,6 +132,30 @@ function resolveSpecialDestination(
   return null;
 }
 
+function isExplicitCustomPath(target: string): boolean {
+  return (
+    target.includes('/') ||
+    target.includes('\\') ||
+    target.startsWith('.') ||
+    target.startsWith('~')
+  );
+}
+
+function throwUnknownSkillTarget(target: string): never {
+  const known = [
+    'auto',
+    'all',
+    'workspace',
+    ...Object.keys(GLOBAL_SKILL_TARGET_REL_DIRS),
+    ...Object.keys(SKILL_TARGET_ALIASES),
+  ];
+  const suggestion = suggestClosestToken(target, known);
+  const hint = suggestion ? ` Did you mean '${suggestion}'?` : '';
+  throw new Error(
+    `Unknown skill target '${target}'.${hint} Use a known target or pass an explicit path (e.g. ./skills or ~/skills).`
+  );
+}
+
 function resolveInstallDestinations(
   target: string,
   homeDir: string,
@@ -139,6 +169,9 @@ function resolveInstallDestinations(
   const rel = GLOBAL_SKILL_TARGET_REL_DIRS[canonical];
   if (rel) {
     return [{ target: canonical, rootDir: path.join(homeDir, rel) }];
+  }
+  if (!isExplicitCustomPath(target)) {
+    throwUnknownSkillTarget(target);
   }
   const expanded = expandLeadingTilde(target, homeDir);
   return [{ target: 'custom', rootDir: path.resolve(cwd, expanded) }];

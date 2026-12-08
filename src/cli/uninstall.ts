@@ -6,6 +6,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { CONTINUE_REL, getDoctorIdeMcpTargets } from '../utils/ideConfigPaths.js';
+import { parseJsoncObject } from '../utils/jsonc.js';
 import { assertNoSymlinkSegments } from '../utils/pathGuard.js';
 import {
   formatCliErrorOutput,
@@ -221,45 +222,13 @@ function isPlainRecord(val: unknown): val is Record<string, unknown> {
   return typeof val === 'object' && val !== null && !Array.isArray(val);
 }
 
-function stripBlockComments(raw: string): string {
-  let out = '';
-  let idx = 0;
-  while (idx < raw.length) {
-    const start = raw.indexOf('/*', idx);
-    if (start === -1) {
-      return out + raw.slice(idx);
-    }
-    out += raw.slice(idx, start);
-    const end = raw.indexOf('*/', start + 2);
-    idx = end === -1 ? raw.length : end + 2;
-  }
-  return out;
-}
-
-function stripLineComment(line: string): string {
-  const idx = line.indexOf('//');
-  if (idx === -1 || (idx > 0 && line[idx - 1] === ':')) {
-    return line;
-  }
-  return line.slice(0, idx);
-}
-
-function stripJsoncComments(raw: string): string {
-  const noBlocks = stripBlockComments(raw);
-  const noLines = noBlocks.split(/\r?\n/).map(stripLineComment).join('\n');
-  return noLines.replaceAll(/,\s*([}\]])/g, '$1');
-}
-
 function readJsonRecordSafe(filePath: string, homeDir: string): Record<string, unknown> | null {
   assertNoSymlinkSegments(homeDir, filePath);
   if (!fs.existsSync(filePath)) {
     return null;
   }
   try {
-    const raw = fs.readFileSync(filePath, 'utf8');
-    const text = filePath.endsWith('.jsonc') ? stripJsoncComments(raw) : raw;
-    const parsed: unknown = JSON.parse(text);
-    return isPlainRecord(parsed) ? parsed : null;
+    return parseJsoncObject(fs.readFileSync(filePath, 'utf8'), filePath);
   } catch {
     return null;
   }
