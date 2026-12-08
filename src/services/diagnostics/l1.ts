@@ -101,12 +101,25 @@ function strOrFallback(val: unknown, fallback: string): string {
   return typeof val === 'string' && val.length > 0 ? val : fallback;
 }
 
+function resolveInitialEthSpeed(eth: Record<string, unknown> | undefined): string {
+  if (!eth) {
+    return 'unknown';
+  }
+  const liveRate = strOrFallback(eth.rate, '');
+  if (liveRate.length > 0) {
+    return liveRate;
+  }
+  return parseRouterOsBool(eth['auto-negotiation'] ?? 'yes')
+    ? 'unknown'
+    : strOrFallback(eth.speed, 'unknown');
+}
+
 function mergeInterfaceRow(
   iface: Record<string, unknown>,
   eth: Record<string, unknown> | undefined
 ): InterfaceL1Summary {
   const running = parseRouterOsBool(iface.running);
-  const speed = strOrFallback(eth?.rate ?? eth?.speed, 'unknown');
+  const speed = resolveInitialEthSpeed(eth);
   const fcs = numOrZero(eth?.['rx-fcs-error']);
   const rxErrors = numOrZero(iface['rx-error']);
   const txErrors = numOrZero(iface['tx-error']);
@@ -143,32 +156,50 @@ function parseTrafficRow(row: Record<string, unknown>): InterfaceL1Summary['traf
   };
 }
 
-async function sampleTraffic(
-  client: MikrotikRestClient,
-  ifaceName: string
-): Promise<InterfaceL1Summary['traffic_sample']> {
-  try {
-    const res = await client.postCommand<Record<string, unknown>[]>('interface/monitor-traffic', {
-      interface: ifaceName,
-      once: '',
-    });
-    const row = Array.isArray(res) ? res[0] : undefined;
-    return row ? parseTrafficRow(row) : undefined;
-  } catch {
-    return undefined;
-  }
+function resolveRowName(row: Record<string, unknown>, fallback: string | undefined): string | undefined {
+  return typeof row.name === 'string' && row.name.length > 0 ? row.name : fallback;
 }
 
-async function attachTrafficIfRequested(
-  client: MikrotikRestClient,
-  item: InterfaceL1Summary,
-  includeTraffic: boolean
-): Promise<InterfaceL1Summary> {
-  if (!includeTraffic || !item.running) {
-    return item;
+function indexTrafficByName(
+  rows: readonly Record<string, unknown>[],
+  names: readonly string[]
+): Map<string, InterfaceL1Summary['traffic_sample']> {
+  const map = new Map<string, InterfaceL1Summary['traffic_sample']>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const row = rows[i]!;
+    const name = resolveRowName(row, names[i]);
+    if (name !== undefined) {
+      map.set(name, parseTrafficRow(row));
+    }
   }
-  const sample = await sampleTraffic(client, item.name);
-  return sample ? { ...item, traffic_sample: sample } : item;
+  return map;
+}
+
+async function batchSampleTraffic(
+  client: MikrotikRestClient,
+  items: readonly InterfaceL1Summary[],
+  includeTraffic: boolean
+): Promise<InterfaceL1Summary[]> {
+  if (!includeTraffic) {
+    return [...items];
+  }
+  const runningNames = items.filter((i) => i.running).map((i) => i.name);
+  if (runningNames.length === 0) {
+    return [...items];
+  }
+  try {
+    const res = await client.postCommand<Record<string, unknown>[]>('interface/monitor-traffic', {
+      interface: runningNames.join(','),
+      once: '',
+    });
+    const samples = indexTrafficByName(Array.isArray(res) ? res : [], runningNames);
+    return items.map((item) => {
+      const sample = samples.get(item.name);
+      return sample ? { ...item, traffic_sample: sample } : item;
+    });
+  } catch {
+    return [...items];
+  }
 }
 
 function indexByName(
@@ -194,35 +225,51 @@ function filterByRequestedNames(
   return rows.filter((r) => typeof r.name === 'string' && allowed.has(r.name));
 }
 
-function extractNonEmptyRate(res: unknown): string | undefined {
-  const row = Array.isArray(res) ? (res[0] as Record<string, unknown> | undefined) : undefined;
-  return typeof row?.rate === 'string' && row.rate.length > 0 ? row.rate : undefined;
+function extractValidRateEntry(
+  row: Record<string, unknown>,
+  fallbackName: string | undefined
+): readonly [string, string] | null {
+  const name = resolveRowName(row, fallbackName);
+  const rate = strOrFallback(row.rate, '');
+  return name !== undefined && rate.length > 0 ? [name, rate] : null;
 }
 
-async function sampleEthernetRate(
+function indexRatesByName(
+  rows: readonly Record<string, unknown>[],
+  names: readonly string[]
+): Map<string, string> {
+  const rates = new Map<string, string>();
+  for (let i = 0; i < rows.length; i += 1) {
+    const entry = extractValidRateEntry(rows[i]!, names[i]);
+    if (entry !== null) {
+      rates.set(entry[0], entry[1]);
+    }
+  }
+  return rates;
+}
+
+async function batchSampleEthernetRates(
   client: MikrotikRestClient,
-  ifaceName: string
-): Promise<string | undefined> {
+  names: readonly string[]
+): Promise<Map<string, string>> {
+  if (names.length === 0) {
+    return new Map();
+  }
   try {
     const res = await client.postCommand<Record<string, unknown>[]>('interface/ethernet/monitor', {
-      numbers: ifaceName,
+      numbers: names.join(','),
       once: '',
     });
-    return extractNonEmptyRate(res);
+    return indexRatesByName(Array.isArray(res) ? res : [], names);
   } catch {
-    return undefined;
+    return new Map();
   }
 }
 
-async function attachNegotiatedRateIfUnknown(
-  client: MikrotikRestClient,
+function applyNegotiatedRate(
   item: InterfaceL1Summary,
-  isEthernet: boolean
-): Promise<InterfaceL1Summary> {
-  if (!isEthernet || !item.running || item.speed !== 'unknown') {
-    return item;
-  }
-  const rate = await sampleEthernetRate(client, item.name);
+  rate: string | undefined
+): InterfaceL1Summary {
   if (!rate) {
     return item;
   }
@@ -231,6 +278,19 @@ async function attachNegotiatedRateIfUnknown(
     speed: rate,
     anomalies: [...item.anomalies, ...detectSpeedAnomaly(rate, item.running)],
   };
+}
+
+async function enrichNegotiatedEthernetRates(
+  client: MikrotikRestClient,
+  items: readonly InterfaceL1Summary[],
+  ethMap: ReadonlyMap<string, Record<string, unknown>>
+): Promise<InterfaceL1Summary[]> {
+  const needMonitor = items
+    .filter((i) => ethMap.has(i.name) && i.running && i.speed === 'unknown')
+    .map((i) => i.name)
+    .slice(0, 32);
+  const rates = await batchSampleEthernetRates(client, needMonitor);
+  return items.map((item) => applyNegotiatedRate(item, rates.get(item.name)));
 }
 
 async function fetchEthernetStats(
@@ -266,25 +326,19 @@ export async function inspectInterfacesAndL1(
   const merged = selected.map((row) =>
     mergeInterfaceRow(row, typeof row.name === 'string' ? ethMap.get(row.name) : undefined)
   );
-  const preFiltered = options.only_anomalies
-    ? merged.filter((i) => i.anomalies.length > 0)
-    : merged;
-  const truncated = preFiltered.length > 32;
+  const rateEnriched = await enrichNegotiatedEthernetRates(client, merged, ethMap);
+  const anomalyCount = rateEnriched.filter((i) => i.anomalies.length > 0).length;
+  const filtered = options.only_anomalies
+    ? rateEnriched.filter((i) => i.anomalies.length > 0)
+    : rateEnriched;
+  const truncated = filtered.length > 32;
   const includeTraffic = options.include_traffic_sample !== false;
-  const enriched = await Promise.all(
-    preFiltered.slice(0, 32).map(async (item) => {
-      const withRate = await attachNegotiatedRateIfUnknown(client, item, ethMap.has(item.name));
-      return attachTrafficIfRequested(client, withRate, includeTraffic);
-    })
-  );
-  const finalList = options.only_anomalies
-    ? enriched.filter((i) => i.anomalies.length > 0)
-    : enriched;
+  const finalList = await batchSampleTraffic(client, filtered.slice(0, 32), includeTraffic);
   return {
     router_id: client.router.router_id,
     total: finalList.length,
-    total_inspected: merged.length,
-    anomaly_count: merged.filter((i) => i.anomalies.length > 0).length,
+    total_inspected: rateEnriched.length,
+    anomaly_count: anomalyCount,
     truncated,
     interfaces: finalList,
   };

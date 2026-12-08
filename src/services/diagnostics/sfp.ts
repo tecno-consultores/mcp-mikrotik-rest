@@ -78,8 +78,45 @@ function hasDdmTelemetry(row: Record<string, unknown>): boolean {
   );
 }
 
+const SEMAPHORE_SEVERITY_RANK: Readonly<Record<OpticalSemaphore, number>> = {
+  OPTIMAL: 0,
+  NO_SIGNAL: 1,
+  WARNING: 2,
+  CRITICAL: 3,
+};
+
 function minLaneOrNull(lanes: readonly number[]): number | null {
   return lanes.length > 0 ? Math.min(...lanes) : null;
+}
+
+function maxLaneOrNull(lanes: readonly number[]): number | null {
+  return lanes.length > 0 ? Math.max(...lanes) : null;
+}
+
+function isWorseLane(
+  candidate: { readonly semaphore: OpticalSemaphore; readonly power: number },
+  current: { readonly semaphore: OpticalSemaphore; readonly power: number }
+): boolean {
+  const cRank = SEMAPHORE_SEVERITY_RANK[candidate.semaphore];
+  const curRank = SEMAPHORE_SEVERITY_RANK[current.semaphore];
+  return cRank > curRank || (cRank === curRank && candidate.power < current.power);
+}
+
+function classifyWorstRxLane(lanes: readonly number[]): {
+  readonly semaphore: OpticalSemaphore;
+  readonly rxPower: number | null;
+} {
+  if (lanes.length === 0) {
+    return { semaphore: 'NO_SIGNAL', rxPower: null };
+  }
+  let worst = { semaphore: classifyOpticalSemaphore(lanes[0]!), power: lanes[0]! };
+  for (const lane of lanes.slice(1)) {
+    const candidate = { semaphore: classifyOpticalSemaphore(lane), power: lane };
+    if (isWorseLane(candidate, worst)) {
+      worst = candidate;
+    }
+  }
+  return { semaphore: worst.semaphore, rxPower: worst.power };
 }
 
 function buildLaneFields(
@@ -92,14 +129,15 @@ function buildLaneFields(
   };
 }
 
-function buildCopperReason(
+function buildModuleReason(
   modulePresent: boolean,
   rxPower: number | null,
   txPower: number | null
 ): Pick<SfpOpticalReading, 'reason'> {
-  return modulePresent && rxPower === null && txPower === null
-    ? { reason: 'COPPER_DAC_OR_NO_DDM' }
-    : {};
+  if (!modulePresent) {
+    return { reason: 'MODULE_NOT_PRESENT' };
+  }
+  return rxPower === null && txPower === null ? { reason: 'COPPER_DAC_OR_NO_DDM' } : {};
 }
 
 function parseMonitorRow(iface: string, row: Record<string, unknown>): SfpOpticalReading {
@@ -110,19 +148,19 @@ function parseMonitorRow(iface: string, row: Record<string, unknown>): SfpOptica
   const modulePresent = parseRouterOsBool(row['sfp-module-present']);
   const rxLanes = parseMultiLaneNumbers(row['sfp-rx-power']);
   const txLanes = parseMultiLaneNumbers(row['sfp-tx-power']);
-  const rxPower = minLaneOrNull(rxLanes);
+  const worstRx = classifyWorstRxLane(rxLanes);
   const txPower = minLaneOrNull(txLanes);
   return {
     interface_name: iface,
     supported: true,
-    ...buildCopperReason(modulePresent, rxPower, txPower),
+    ...buildModuleReason(modulePresent, worstRx.rxPower, txPower),
     module_present: modulePresent,
     status,
-    semaphore: classifyOpticalSemaphore(rxPower),
-    rx_power_dbm: rxPower,
+    semaphore: worstRx.semaphore,
+    rx_power_dbm: worstRx.rxPower,
     tx_power_dbm: txPower,
     ...buildLaneFields(rxLanes, txLanes),
-    bias_current_ma: minLaneOrNull(parseMultiLaneNumbers(row['sfp-tx-bias-current'])),
+    bias_current_ma: maxLaneOrNull(parseMultiLaneNumbers(row['sfp-tx-bias-current'])),
     temperature_c: parseRouterOsNumber(row['sfp-temperature']),
     supply_voltage_v: parseRouterOsNumber(row['sfp-supply-voltage']),
   };

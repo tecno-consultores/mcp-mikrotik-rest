@@ -153,6 +153,42 @@ async function loadPoePortMap(
   return { supported: true, map: indexPoePorts(poeRes.data, monitorRows) };
 }
 
+function pickFirstNonEmpty(a: string, b: string): string {
+  return a.length > 0 ? a : b;
+}
+
+function buildEdgeDedupKey(edge: L2TopologyEdge): string {
+  const iface = edge.local_interface.trim().toLowerCase();
+  const peerKey =
+    edge.neighbor_mac.trim().toLowerCase() ||
+    edge.neighbor_address.trim().toLowerCase() ||
+    edge.neighbor_identity.trim().toLowerCase();
+  return `${iface}|${peerKey}`;
+}
+
+function mergeDuplicateEdges(prev: L2TopologyEdge, next: L2TopologyEdge): L2TopologyEdge {
+  return {
+    source_router_id: prev.source_router_id,
+    local_interface: pickFirstNonEmpty(prev.local_interface, next.local_interface),
+    neighbor_identity: pickFirstNonEmpty(prev.neighbor_identity, next.neighbor_identity),
+    neighbor_address: pickFirstNonEmpty(prev.neighbor_address, next.neighbor_address),
+    neighbor_mac: pickFirstNonEmpty(prev.neighbor_mac, next.neighbor_mac),
+    neighbor_board: pickFirstNonEmpty(prev.neighbor_board, next.neighbor_board),
+    poe_powered: prev.poe_powered || next.poe_powered,
+    poe_power_w: prev.poe_power_w ?? next.poe_power_w,
+  };
+}
+
+function deduplicateTopologyEdges(edges: readonly L2TopologyEdge[]): L2TopologyEdge[] {
+  const byLink = new Map<string, L2TopologyEdge>();
+  for (const edge of edges) {
+    const key = buildEdgeDedupKey(edge);
+    const existing = byLink.get(key);
+    byLink.set(key, existing ? mergeDuplicateEdges(existing, edge) : edge);
+  }
+  return [...byLink.values()];
+}
+
 async function fetchSingleRouterTopology(
   client: MikrotikRestClient,
   includePoe: boolean
@@ -166,11 +202,14 @@ async function fetchSingleRouterTopology(
   const peerNeighbors = neighbors.filter(
     (n) => !isSelfLoopNeighbor(n, selfIdentity, client.router.host)
   );
+  const dedupedEdges = deduplicateTopologyEdges(
+    peerNeighbors.map((n) => buildEdge(client.router.router_id, n, poe.map))
+  );
   return {
     router_id: client.router.router_id,
     identity: selfIdentity,
     poe_supported: poe.supported,
-    edges: redactSecrets(peerNeighbors.map((n) => buildEdge(client.router.router_id, n, poe.map))),
+    edges: redactSecrets(dedupedEdges),
   };
 }
 
@@ -241,14 +280,21 @@ export class WriteGateDeniedError extends Error {
   }
 }
 
+interface PoeDependentRef {
+  readonly identity: string;
+  readonly address: string;
+}
+
 interface RouterUpgradeProbe {
   readonly router_id: string;
   readonly identity: string;
+  readonly host_address: string;
   readonly current_channel: string;
   readonly installed_version: string;
   readonly latest_version: string;
   readonly channel_mismatch: boolean;
   readonly poe_dependents: readonly string[];
+  readonly poe_dependent_refs: readonly PoeDependentRef[];
 }
 
 function assertAllRoutersAllowWrites(
@@ -276,17 +322,24 @@ async function probeRouterForUpgrade(
     fetchSingleRouterTopology(client, true),
   ]);
   const currentChannel = readStr(pkgUpdate, 'channel') || 'stable';
-  const dependents = topo.edges
-    .filter((e) => e.poe_powered && e.neighbor_identity.length > 0)
+  const poeEdges = topo.edges.filter((e) => e.poe_powered);
+  const dependents = poeEdges
+    .filter((e) => e.neighbor_identity.length > 0)
     .map((e) => e.neighbor_identity);
+  const dependentRefs = poeEdges.map((e) => ({
+    identity: e.neighbor_identity,
+    address: e.neighbor_address,
+  }));
   return {
     router_id: client.router.router_id,
     identity: topo.identity,
+    host_address: stripBrackets(client.router.host),
     current_channel: currentChannel,
     installed_version: readStr(pkgUpdate, 'installed-version') || 'unknown',
     latest_version: readStr(pkgUpdate, 'latest-version') || 'unknown',
     channel_mismatch: currentChannel !== desiredChannel,
     poe_dependents: dependents,
+    poe_dependent_refs: dependentRefs,
   };
 }
 
@@ -296,24 +349,63 @@ type UpgradeWave = {
   readonly router_ids: readonly string[];
 };
 
-function buildIdentityLookup(probes: readonly RouterUpgradeProbe[]): Map<string, string> {
-  const lookup = new Map<string, string>();
-  for (const probe of probes) {
-    lookup.set(probe.router_id.toLowerCase(), probe.router_id);
-    if (probe.identity.length > 0) {
-      lookup.set(probe.identity.toLowerCase(), probe.router_id);
+function countLowercaseValues(values: readonly string[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const val of values) {
+    const key = val.trim().toLowerCase();
+    if (key.length > 0) {
+      counts.set(key, (counts.get(key) ?? 0) + 1);
     }
   }
-  return lookup;
+  return counts;
+}
+
+function setIfUniqueKey(
+  map: Map<string, string>,
+  rawKey: string,
+  counts: ReadonlyMap<string, number>,
+  routerId: string
+): void {
+  const key = rawKey.trim().toLowerCase();
+  if (key.length > 0 && counts.get(key) === 1) {
+    map.set(key, routerId);
+  }
+}
+
+function buildUniqueProbeLookups(probes: readonly RouterUpgradeProbe[]): {
+  readonly byName: Map<string, string>;
+  readonly byAddress: Map<string, string>;
+} {
+  const idCounts = countLowercaseValues(probes.map((p) => p.identity));
+  const addrCounts = countLowercaseValues(probes.map((p) => p.host_address));
+  const byName = new Map<string, string>();
+  const byAddress = new Map<string, string>();
+  for (const probe of probes) {
+    byName.set(probe.router_id.toLowerCase(), probe.router_id);
+    setIfUniqueKey(byName, probe.identity, idCounts, probe.router_id);
+    setIfUniqueKey(byAddress, probe.host_address, addrCounts, probe.router_id);
+  }
+  return { byName, byAddress };
+}
+
+function matchDependentRefToRouterId(
+  ref: PoeDependentRef,
+  lookups: { readonly byName: ReadonlyMap<string, string>; readonly byAddress: ReadonlyMap<string, string> }
+): string | undefined {
+  const byId = ref.identity.length > 0 ? lookups.byName.get(ref.identity.toLowerCase()) : undefined;
+  if (byId !== undefined) {
+    return byId;
+  }
+  return ref.address.length > 0 ? lookups.byAddress.get(ref.address.toLowerCase()) : undefined;
 }
 
 function resolveInPlanDeps(
   probe: RouterUpgradeProbe,
-  lookup: ReadonlyMap<string, string>
+  lookups: { readonly byName: ReadonlyMap<string, string>; readonly byAddress: ReadonlyMap<string, string> }
 ): string[] {
   const deps = new Set<string>();
-  for (const depName of probe.poe_dependents) {
-    const matched = lookup.get(depName.toLowerCase());
+  for (const ref of probe.poe_dependent_refs) {
+    const matched = matchDependentRefToRouterId(ref, lookups);
     if (matched && matched !== probe.router_id) {
       deps.add(matched);
     }
@@ -361,9 +453,9 @@ function computeReverseDagWaves(probes: readonly RouterUpgradeProbe[]): {
   readonly waves: UpgradeWave[];
   readonly cycleDetected: boolean;
 } {
-  const lookup = buildIdentityLookup(probes);
+  const lookups = buildUniqueProbeLookups(probes);
   const depsByRouter = new Map<string, readonly string[]>(
-    probes.map((p) => [p.router_id, resolveInPlanDeps(p, lookup)])
+    probes.map((p) => [p.router_id, resolveInPlanDeps(p, lookups)])
   );
   const waves: UpgradeWave[] = [];
   const scheduled = new Set<string>();

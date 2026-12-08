@@ -20,8 +20,7 @@ import { runCisAudit, type CisAuditReport } from './cis/evaluator.js';
 import type { CisDirectiveFinding, CisProfile } from './cis/types.js';
 import {
   CveFeedCache,
-  OFFLINE_ROUTEROS_V7_CVE_SEED,
-  checkFleetCves,
+  loadCveCatalog,
   matchRouterVersionAgainstCves,
   type NormalizedCveRecord,
 } from './cveMatcher.js';
@@ -351,31 +350,11 @@ async function resolveRouterCertificates(
   }
 }
 
-function readArrayField<T>(obj: Record<string, unknown> | undefined, key: string): readonly T[] {
-  const val = obj?.[key];
-  return Array.isArray(val) ? (val as T[]) : [];
-}
-
-function extractCveRouterEntry(rawResult: Record<string, unknown>): {
-  readonly feedSource: string;
-  readonly matched: readonly NormalizedCveRecord[];
-  readonly unanalyzedCount: number;
-} {
-  const feedSource = typeof rawResult.feed_source === 'string' ? rawResult.feed_source : 'nvd_live';
-  const routers = readArrayField<Record<string, unknown>>(rawResult, 'routers');
-  const first = routers[0];
-  return {
-    feedSource,
-    matched: readArrayField<NormalizedCveRecord>(first, 'matched_cves'),
-    unanalyzedCount: readArrayField<unknown>(first, 'unanalyzed_cves').length,
-  };
-}
+const MAX_COMPLIANCE_CONCURRENCY = 5;
 
 async function resolveRouterCves(
   inventory: FleetInventory,
-  clients: MikrotikClientRegistry,
   ctx: {
-    readonly routerId: string;
     readonly routerosVersion: string;
     readonly cache: CveFeedCache;
     readonly options: ExportFleetComplianceOptions;
@@ -388,20 +367,18 @@ async function resolveRouterCves(
   if (ctx.options.include_cve === false) {
     return { feedSource: 'disabled', matched: [], unanalyzedCount: 0 };
   }
-  if (ctx.options.offline_cve_only !== false) {
-    const res = matchRouterVersionAgainstCves(ctx.routerosVersion, OFFLINE_ROUTEROS_V7_CVE_SEED);
-    return {
-      feedSource: 'offline_seed',
-      matched: res.matched_cves,
-      unanalyzedCount: res.unanalyzed_cves.length,
-    };
-  }
-  const live = await checkFleetCves(inventory, clients, ctx.cache, {
-    router_id: ctx.routerId,
-    offline_only: false,
+  const feed = await loadCveCatalog({
+    offlineOnly: ctx.options.offline_cve_only !== false,
+    cache: ctx.cache,
+    ...(inventory.runtimeConfig.nvdApiKey ? { nvdApiKey: inventory.runtimeConfig.nvdApiKey } : {}),
     ...(ctx.options.nvd_fetch_fn !== undefined ? { fetchFn: ctx.options.nvd_fetch_fn } : {}),
   });
-  return extractCveRouterEntry(live);
+  const res = matchRouterVersionAgainstCves(ctx.routerosVersion, feed.records);
+  return {
+    feedSource: feed.source,
+    matched: res.matched_cves,
+    unanalyzedCount: res.unanalyzed_cves.length,
+  };
 }
 
 function buildOfflineRouterSnapshot(
@@ -433,8 +410,7 @@ async function collectSingleRouterSnapshot(
   try {
     const cisReport = await runCisAudit(client, profile);
     const [cveRes, certFindings] = await Promise.all([
-      resolveRouterCves(inventory, clients, {
-        routerId: router.router_id,
+      resolveRouterCves(inventory, {
         routerosVersion: cisReport.routeros_version,
         cache: shared.cache,
         options: shared.options,
@@ -893,6 +869,23 @@ function buildFormattedComplianceDoc(
   };
 }
 
+async function collectSnapshotsBounded(
+  inventory: FleetInventory,
+  clients: MikrotikClientRegistry,
+  routers: readonly RouterMetadata[],
+  shared: { readonly cache: CveFeedCache; readonly options: ExportFleetComplianceOptions }
+): Promise<RouterComplianceSnapshot[]> {
+  const snapshots: RouterComplianceSnapshot[] = [];
+  for (let i = 0; i < routers.length; i += MAX_COMPLIANCE_CONCURRENCY) {
+    const batch = routers.slice(i, i + MAX_COMPLIANCE_CONCURRENCY);
+    const results = await Promise.all(
+      batch.map((router) => collectSingleRouterSnapshot(inventory, clients, router, shared))
+    );
+    snapshots.push(...results);
+  }
+  return snapshots;
+}
+
 export async function exportFleetCompliance(
   inventory: FleetInventory,
   clients: MikrotikClientRegistry,
@@ -902,11 +895,7 @@ export async function exportFleetCompliance(
   const routers = resolveTargetRouters(inventory, options);
   const generatedAt = options.generated_at ?? new Date().toISOString();
   const cache = options.cve_cache ?? new CveFeedCache();
-  const snapshots = await Promise.all(
-    routers.map((router) =>
-      collectSingleRouterSnapshot(inventory, clients, router, { cache, options })
-    )
-  );
+  const snapshots = await collectSnapshotsBounded(inventory, clients, routers, { cache, options });
   const summary = computeFleetSummary(snapshots);
   const built = buildFormattedComplianceDoc(options.format, snapshots, summary, generatedAt);
   const serializedJson = JSON.stringify(built.document, null, 2);

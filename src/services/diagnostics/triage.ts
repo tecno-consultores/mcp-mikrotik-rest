@@ -146,6 +146,45 @@ async function safeGetTracking(
   }
 }
 
+async function safeInspectL1(
+  client: MikrotikRestClient,
+  degradedProbes: string[]
+): Promise<Awaited<ReturnType<typeof inspectInterfacesAndL1>>> {
+  try {
+    return await inspectInterfacesAndL1(client, {
+      include_traffic_sample: false,
+      only_anomalies: true,
+    });
+  } catch {
+    degradedProbes.push('interface/l1');
+    return {
+      router_id: client.router.router_id,
+      total: 0,
+      total_inspected: 0,
+      anomaly_count: 0,
+      truncated: false,
+      interfaces: [],
+    };
+  }
+}
+
+async function safeGetCriticalLogs(
+  client: MikrotikRestClient,
+  degradedProbes: string[]
+): Promise<Awaited<ReturnType<typeof getRouterLogs>>> {
+  try {
+    return await getRouterLogs(client, { limit: 15, severity_min: 'error' });
+  } catch {
+    degradedProbes.push('log');
+    return {
+      router_id: client.router.router_id,
+      total_matched: 0,
+      returned: 0,
+      entries: [],
+    };
+  }
+}
+
 export async function getRouterTriageSnapshot(
   client: MikrotikRestClient
 ): Promise<Record<string, unknown>> {
@@ -153,7 +192,7 @@ export async function getRouterTriageSnapshot(
   const [health, l1, bgpConns, bgp, ospf, bfd, tracking, simpleQ, treeQ, criticalLogs] =
     await Promise.all([
       getRouterHealth(client),
-      inspectInterfacesAndL1(client, { include_traffic_sample: false, only_anomalies: true }),
+      safeInspectL1(client, degradedProbes),
       safePrintTable(client, 'routing/bgp/connection', degradedProbes),
       safePrintTable(client, 'routing/bgp/session', degradedProbes),
       safePrintTable(client, 'routing/ospf/neighbor', degradedProbes),
@@ -161,7 +200,7 @@ export async function getRouterTriageSnapshot(
       safeGetTracking(client, degradedProbes),
       safePrintTable(client, 'queue/simple', degradedProbes),
       safePrintTable(client, 'queue/tree', degradedProbes),
-      getRouterLogs(client, { limit: 15, severity_min: 'error' }),
+      safeGetCriticalLogs(client, degradedProbes),
     ]);
   const allQueuesWithDrops = [...simpleQ, ...treeQ].filter(hasQueueDrops);
   const queuesWithDrops = redactSecrets(allQueuesWithDrops.slice(0, 20));

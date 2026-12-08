@@ -182,7 +182,13 @@ describe('Wave 2 P1 Real-World RouterOS v7 Semantics', () => {
         running: 'true',
         speed: '10Gbps',
       },
-      { '.id': '*35', name: 'ether35', running: 'true', speed: '100Mbps-full' },
+      {
+        '.id': '*35',
+        name: 'ether35',
+        running: 'true',
+        'auto-negotiation': 'no',
+        speed: '100Mbps-full',
+      },
     ];
     srv.state.tables['interface/ethernet/switch'] = [
       { '.id': '*1', name: 'switch1', 'l3-hw-offloading': 'true' },

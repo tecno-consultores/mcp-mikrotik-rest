@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { ConsoleSchemaInspector } from '../../mikrotik/consoleInspect.js';
+import { ReadonlyGuardError } from '../../mikrotik/readonlyGuard.js';
 import {
   ISP_METADATA_ALLOWLIST,
   detectTrafficAnomalies,
@@ -103,6 +105,9 @@ const LOGS_SCHEMA = z
     limit: strictIntRange(1, 500).optional(),
     severity_min: z.enum(['debug', 'info', 'warning', 'error', 'critical']).optional(),
     topic_contains: strictNonEmptyString(64).optional(),
+    topics: z
+      .union([strictNonEmptyString(64), z.array(strictNonEmptyString(64)).min(1).max(16)])
+      .optional(),
     search_text: strictNonEmptyString(128).optional(),
   })
   .strict();
@@ -150,11 +155,18 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
     },
     handler: async (ctx, rawArgs) => {
       const { router_id, ...rest } = parseStrictToolArgs(READONLY_QUERY_SCHEMA, rawArgs);
-      const data = await executeReadonlyQuery(
-        getAuthorizedRouterClient(ctx, router_id),
-        stripUndefinedKeys(rest) as unknown as Parameters<typeof executeReadonlyQuery>[1]
-      );
-      return toDualToolResult(data);
+      try {
+        const data = await executeReadonlyQuery(
+          getAuthorizedRouterClient(ctx, router_id),
+          stripUndefinedKeys(rest) as unknown as Parameters<typeof executeReadonlyQuery>[1]
+        );
+        return toDualToolResult(data);
+      } catch (err) {
+        if (err instanceof ReadonlyGuardError && err.code === 'HIGH_CARDINALITY_FILTERS_REQUIRED') {
+          throw new McpError(ErrorCode.InvalidParams, err.message);
+        }
+        throw err;
+      }
     },
   },
   {
@@ -342,6 +354,9 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
           limit: { type: 'integer', minimum: 1, maximum: 500 },
           severity_min: { type: 'string', enum: ['debug', 'info', 'warning', 'error', 'critical'] },
           topic_contains: { type: 'string' },
+          topics: {
+            oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+          },
           search_text: { type: 'string' },
         },
       },

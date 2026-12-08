@@ -82,21 +82,65 @@ function matchesPeer(row: Record<string, unknown>, peer: string | undefined): bo
   return rowPeer === peer || gw.includes(peer) || bgpPeer.includes(peer);
 }
 
+const BGP_ROUTE_PROPLIST: readonly string[] = Object.freeze([
+  '.id',
+  'dst-address',
+  'dst',
+  'prefix',
+  'peer',
+  'gateway',
+  'immediate-gw',
+  'distance',
+  'scope',
+  'active',
+  'bgp',
+  'belongs-to',
+  'routing-table',
+  'bgp-as-path',
+  'bgp-communities',
+  'bgp.communities',
+  'ext-communities',
+  'bgp-ext-communities',
+  'large-communities',
+  'bgp-large-communities',
+  'bgp-local-pref',
+  'bgp-med',
+]);
+
+const BGP_ADVERTISEMENT_PROPLIST: readonly string[] = Object.freeze([
+  '.id',
+  'peer',
+  'prefix',
+  'dst',
+  'dst-address',
+  'nexthop',
+  'as-path',
+  'communities',
+  'bgp-communities',
+  'bgp.communities',
+  'ext-communities',
+  'large-communities',
+  'local-pref',
+  'med',
+  'origin',
+]);
+
 async function fetchBgpRoutes(
   client: MikrotikRestClient,
   prefix: string | undefined
 ): Promise<Record<string, unknown>[]> {
   const exactPrefixQuery = prefix?.includes('/') ? [`=dst-address=${prefix}`] : [];
   const query = ['=bgp=true', ...exactPrefixQuery];
+  const opts = { query, proplist: BGP_ROUTE_PROPLIST, timeoutTier: 'diagnostic' as const };
   try {
-    const unified = await client.print<Record<string, unknown>>('routing/route', { query });
+    const unified = await client.print<Record<string, unknown>>('routing/route', opts);
     if (unified.length > 0) {
       return unified;
     }
   } catch {
     // Fallback to /ip/route on routers or mocks without /routing/route table populated
   }
-  return client.print<Record<string, unknown>>('ip/route', { query });
+  return client.print<Record<string, unknown>>('ip/route', opts);
 }
 
 async function fetchBgpAdvertisements(
@@ -107,10 +151,11 @@ async function fetchBgpAdvertisements(
   if (params.peer_session) {
     query.push(`=peer=${params.peer_session}`);
   }
-  return client.print<Record<string, unknown>>(
-    'routing/bgp/advertisements',
-    query.length > 0 ? { query } : {}
-  );
+  return client.print<Record<string, unknown>>('routing/bgp/advertisements', {
+    ...(query.length > 0 ? { query } : {}),
+    proplist: BGP_ADVERTISEMENT_PROPLIST,
+    timeoutTier: 'diagnostic',
+  });
 }
 
 export async function queryBgpLookingGlass(
