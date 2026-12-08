@@ -10,13 +10,18 @@ import {
   type Resource,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { RouterMetadata } from '../config/inventory.js';
-import { principalHasScope } from '../security/rbac.js';
 import { redactErrorMessage, redactSecrets } from '../security/redactor.js';
 import { getBestEffortCertificatesSummary } from '../services/certLifecycle.js';
+import { listChangeBlueprints } from '../services/changeBlueprints.js';
 import { runCisAudit } from '../services/cisAudit.js';
 import { getL2Topology } from '../services/topology.js';
 import { getPackageRootDir } from '../utils/version.js';
-import { createScopedInventoryView } from './toolProfiles.js';
+import {
+  assertCapabilityAuthorizedForContext,
+  createScopedInventoryView,
+  isCapabilityAuthorizedForContext,
+  type CapabilityAccessPolicy,
+} from './toolProfiles.js';
 import type { ToolRuntimeContext } from './tools/types.js';
 import {
   renderCisScorecardWidgetHtml,
@@ -29,8 +34,21 @@ export const RESOURCE_URI_INVENTORY = 'mikrotik://fleet/inventory';
 export const RESOURCE_URI_TOPOLOGY = 'mikrotik://fleet/topology/l2';
 export const RESOURCE_URI_UI_TOPOLOGY = 'mikrotik://ui/topology-l2';
 export const RESOURCE_URI_UI_CIS_SCORECARD = 'mikrotik://ui/cis-scorecard';
+export const RESOURCE_URI_BLUEPRINTS = 'mikrotik://mutation/blueprints';
 
 const SCORECARD_CONCURRENCY = 5;
+
+const RESOURCE_ACCESS_POLICIES: Readonly<Record<string, CapabilityAccessPolicy>> = Object.freeze({
+  [RESOURCE_URI_SKILL]: { requiredScope: 'mikrotik:read' },
+  [RESOURCE_URI_INVENTORY]: { primaryTool: 'mikrotik_list_routers' },
+  [RESOURCE_URI_TOPOLOGY]: { primaryTool: 'mikrotik_get_l2_topology' },
+  [RESOURCE_URI_UI_TOPOLOGY]: { primaryTool: 'mikrotik_get_l2_topology' },
+  [RESOURCE_URI_UI_CIS_SCORECARD]: { primaryTool: 'mikrotik_run_cis_audit' },
+  [RESOURCE_URI_BLUEPRINTS]: {
+    primaryTool: 'mikrotik_plan_network_change',
+    requiresMutations: true,
+  },
+});
 
 export const MIKROTIK_RESOURCES: readonly Resource[] = Object.freeze([
   {
@@ -67,6 +85,13 @@ export const MIKROTIK_RESOURCES: readonly Resource[] = Object.freeze([
       'Sanitized anti-XSS HTML CIS compliance and TLS certificate scorecard widget across visible routers.',
     mimeType: 'text/html',
   },
+  {
+    uri: RESOURCE_URI_BLUEPRINTS,
+    name: 'mikrotik-mutation-blueprints',
+    description:
+      'Machine-readable catalog of all 9 Safe Mode change blueprints with required/optional parameters and target RouterOS v7 menus.',
+    mimeType: 'application/json',
+  },
 ]);
 
 export function readEmbeddedSkillMarkdown(): string {
@@ -74,8 +99,14 @@ export function readEmbeddedSkillMarkdown(): string {
   return fs.readFileSync(skillPath, 'utf8');
 }
 
-export function listMikrotikResources(): Resource[] {
-  return [...MIKROTIK_RESOURCES];
+export function listMikrotikResources(ctx?: ToolRuntimeContext): Resource[] {
+  if (!ctx) {
+    return [...MIKROTIK_RESOURCES];
+  }
+  return MIKROTIK_RESOURCES.filter((res) => {
+    const policy = RESOURCE_ACCESS_POLICIES[res.uri];
+    return policy ? isCapabilityAuthorizedForContext(policy, ctx) : false;
+  });
 }
 
 function readInventoryResource(ctx: ToolRuntimeContext): ReadResourceResult {
@@ -164,12 +195,6 @@ async function collectScorecardEntries(
 }
 
 async function readCisScorecardUiResource(ctx: ToolRuntimeContext): Promise<ReadResourceResult> {
-  if (!principalHasScope(ctx.principal, 'mikrotik:audit')) {
-    throw new McpError(
-      ErrorCode.InvalidRequest,
-      `Principal '${ctx.principal?.principalId ?? 'unknown'}' lacks required scope 'mikrotik:audit' for CIS scorecard resource.`
-    );
-  }
   const entries = await collectScorecardEntries(ctx);
   return {
     contents: [
@@ -177,6 +202,20 @@ async function readCisScorecardUiResource(ctx: ToolRuntimeContext): Promise<Read
         uri: RESOURCE_URI_UI_CIS_SCORECARD,
         mimeType: 'text/html',
         text: renderCisScorecardWidgetHtml(entries),
+      },
+    ],
+  };
+}
+
+function readBlueprintsResource(): ReadResourceResult {
+  const blueprints = listChangeBlueprints();
+  const payload = { total: blueprints.length, blueprints };
+  return {
+    contents: [
+      {
+        uri: RESOURCE_URI_BLUEPRINTS,
+        mimeType: 'application/json',
+        text: JSON.stringify(payload, null, 2),
       },
     ],
   };
@@ -194,6 +233,7 @@ const RESOURCE_HANDLERS: Readonly<
   [RESOURCE_URI_TOPOLOGY]: readTopologyJsonResource,
   [RESOURCE_URI_UI_TOPOLOGY]: readTopologyUiResource,
   [RESOURCE_URI_UI_CIS_SCORECARD]: readCisScorecardUiResource,
+  [RESOURCE_URI_BLUEPRINTS]: readBlueprintsResource,
 });
 
 export async function readMikrotikResource(
@@ -203,6 +243,10 @@ export async function readMikrotikResource(
   const handler = RESOURCE_HANDLERS[uri];
   if (!handler) {
     throw new McpError(ErrorCode.InvalidParams, `Unknown resource URI '${uri}'.`);
+  }
+  const policy = RESOURCE_ACCESS_POLICIES[uri];
+  if (policy) {
+    assertCapabilityAuthorizedForContext(`Resource '${uri}'`, policy, ctx);
   }
   return await handler(ctx);
 }

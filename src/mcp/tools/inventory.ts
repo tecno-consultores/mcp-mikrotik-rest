@@ -1,7 +1,9 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
+import { principalHasScope } from '../../security/rbac.js';
 import {
   checkSfpOpticalDdm,
   getRouterHealth,
@@ -9,20 +11,21 @@ import {
   listFleetRouters,
   type ListRoutersFilter,
 } from '../../services/diagnostics.js';
-import { getL2Topology } from '../../services/topology.js';
+import { getL2Topology, planPoeAwareUpgrade } from '../../services/topology.js';
 import { TOOL_OUTPUT_SCHEMAS } from '../outputSchemas.js';
 import {
   ROUTER_ID_SCHEMA,
   ROUTER_ROLE_SCHEMA,
   STRICT_BOOL,
   parseStrictToolArgs,
+  strictFiniteRange,
   strictNonEmptyString,
   stripUndefinedKeys,
   toDualToolResult,
 } from '../schemas.js';
 import { createScopedInventoryView, getAuthorizedRouterClient } from '../toolProfiles.js';
 import { TOOL_ANNOTATIONS } from './annotations.js';
-import type { RegisteredToolSpec } from './types.js';
+import type { RegisteredToolSpec, ToolRuntimeContext } from './types.js';
 
 const LIST_ROUTERS_SCHEMA = z
   .object({
@@ -56,6 +59,46 @@ const L2_TOPO_SCHEMA = z
     include_poe: STRICT_BOOL.optional(),
   })
   .strict();
+
+const POE_UPGRADE_SCHEMA = z
+  .object({
+    router_ids: z.array(ROUTER_ID_SCHEMA).min(1).max(64),
+    channel: z.enum(['stable', 'long-term', 'testing', 'development']).optional(),
+    safety_stop_threshold_percent: strictFiniteRange(0.1, 100.0).optional(),
+    check_for_updates: STRICT_BOOL.optional(),
+  })
+  .strict();
+
+function assertAllUpgradeRoutersVisible(
+  ctx: ToolRuntimeContext,
+  routerIds: readonly string[]
+): void {
+  for (const id of routerIds) {
+    ctx.inventory.assertRouterVisible(id, ctx.principal);
+  }
+}
+
+function assertMutateScopeForUpgrade(ctx: ToolRuntimeContext): void {
+  if (principalHasScope(ctx.principal, 'mikrotik:mutate')) {
+    return;
+  }
+  const id = ctx.principal?.principalId ?? 'unknown';
+  throw new McpError(
+    ErrorCode.InvalidRequest,
+    `Principal '${id}' lacks required scope 'mikrotik:mutate' for mikrotik_plan_poe_aware_upgrade(check_for_updates=true).`
+  );
+}
+
+function assertCheckForUpdatesAuthorized(ctx: ToolRuntimeContext): void {
+  const cfg = ctx.inventory.runtimeConfig;
+  if (!cfg.enableMutations || cfg.readOnlyMode) {
+    throw new McpError(
+      ErrorCode.InvalidRequest,
+      'WRITE_GATE_DENIED: mikrotik_plan_poe_aware_upgrade(check_for_updates=true) requires MIKROTIK_ENABLE_MUTATIONS=true and non-read-only mode.'
+    );
+  }
+  assertMutateScopeForUpgrade(ctx);
+}
 
 export const INVENTORY_TOOLS: readonly RegisteredToolSpec[] = [
   {
@@ -196,6 +239,41 @@ export const INVENTORY_TOOLS: readonly RegisteredToolSpec[] = [
       }
       const scopedInv = createScopedInventoryView(ctx.inventory, ctx.principal);
       const data = await getL2Topology(scopedInv, ctx.clients, stripUndefinedKeys(args));
+      return toDualToolResult(data);
+    },
+  },
+  {
+    name: 'mikrotik_plan_poe_aware_upgrade',
+    category: 'readonly',
+    definition: {
+      name: 'mikrotik_plan_poe_aware_upgrade',
+      description:
+        'Compute reverse-DAG PoE-aware upgrade waves (PoE leaves first, PoE switches/core last) passively by default; optional check_for_updates=true gated across all target routers.',
+      annotations: TOOL_ANNOTATIONS.mikrotik_plan_poe_aware_upgrade!,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['router_ids'],
+        properties: {
+          router_ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 64 },
+          channel: { type: 'string', enum: ['stable', 'long-term', 'testing', 'development'] },
+          safety_stop_threshold_percent: { type: 'number', minimum: 0.1, maximum: 100 },
+          check_for_updates: { type: 'boolean' },
+        },
+      },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_plan_poe_aware_upgrade!,
+    },
+    handler: async (ctx, rawArgs) => {
+      const args = parseStrictToolArgs(POE_UPGRADE_SCHEMA, rawArgs);
+      assertAllUpgradeRoutersVisible(ctx, args.router_ids);
+      if (args.check_for_updates === true) {
+        assertCheckForUpdatesAuthorized(ctx);
+      }
+      const data = await planPoeAwareUpgrade(
+        ctx.inventory,
+        ctx.clients,
+        stripUndefinedKeys(args) as unknown as Parameters<typeof planPoeAwareUpgrade>[2]
+      );
       return toDualToolResult(data);
     },
   },

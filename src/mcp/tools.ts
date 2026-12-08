@@ -3,6 +3,7 @@
 
 import { ErrorCode, McpError, type Tool } from '@modelcontextprotocol/sdk/types.js';
 import type { ScopedPrincipal, ToolsetProfileName } from '../security/rbac.js';
+import { validateStructuredToolOutput } from './outputSchemas.js';
 import type { DualToolResult } from './schemas.js';
 import { assertToolAuthorizedForRequest, isToolAuthorizedForRequest } from './toolProfiles.js';
 import { MUTATION_TOOL_NAMES, TOOL_ANNOTATIONS } from './tools/annotations.js';
@@ -72,5 +73,7 @@ export async function dispatchToolCall(
     ctx.inventory.runtimeConfig.toolsetProfile,
     ctx.principal
   );
-  return await spec.handler(ctx, rawArgs);
+  const result = await spec.handler(ctx, rawArgs);
+  validateStructuredToolOutput(toolName, result.structuredContent);
+  return result;
 }

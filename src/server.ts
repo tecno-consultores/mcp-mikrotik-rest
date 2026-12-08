@@ -429,19 +429,19 @@ export function buildMcpServerInstance(
   });
 
   raw.setRequestHandler(ListPromptsRequestSchema, () => ({
-    prompts: listSopPrompts(),
+    prompts: listSopPrompts(effectiveCtx),
   }));
 
   raw.setRequestHandler(GetPromptRequestSchema, (request) => {
     try {
-      return getSopPrompt(request.params.name, request.params.arguments);
+      return getSopPrompt(request.params.name, request.params.arguments, effectiveCtx);
     } catch (err) {
       return rethrowRedactedMcpError(err);
     }
   });
 
   raw.setRequestHandler(ListResourcesRequestSchema, () => ({
-    resources: listMikrotikResources(),
+    resources: listMikrotikResources(effectiveCtx),
   }));
 
   raw.setRequestHandler(ReadResourceRequestSchema, async (request) =>

@@ -11,13 +11,11 @@ import type {
   PlanNetworkChangeParams,
   ReconnectPppoeParams,
 } from '../../services/mutationPlanner.js';
-import { planPoeAwareUpgrade } from '../../services/topology.js';
 import { TOOL_OUTPUT_SCHEMAS } from '../outputSchemas.js';
 import {
   ROUTER_ID_SCHEMA,
   STRICT_BOOL,
   parseStrictToolArgs,
-  strictFiniteRange,
   strictIntRange,
   strictNonEmptyString,
   stripUndefinedKeys,
@@ -74,15 +72,6 @@ const RECONNECT_PPPOE_SCHEMA = z
   })
   .strict();
 
-const POE_UPGRADE_SCHEMA = z
-  .object({
-    router_ids: z.array(ROUTER_ID_SCHEMA).min(1).max(64),
-    channel: z.enum(['stable', 'long-term', 'testing', 'development']).optional(),
-    safety_stop_threshold_percent: strictFiniteRange(0.1, 100.0).optional(),
-    check_for_updates: STRICT_BOOL.optional(),
-  })
-  .strict();
-
 const PLAN_CIS_REMEDIATION_SCHEMA = z
   .object({
     router_id: ROUTER_ID_SCHEMA,
@@ -124,15 +113,6 @@ function buildApplyParams(
     ...(ctx.requestHumanApproval ? { requestHumanApproval: ctx.requestHumanApproval } : {}),
     ...(ctx.principal ? { principal: ctx.principal } : {}),
   };
-}
-
-function assertAllUpgradeRoutersVisible(
-  ctx: ToolRuntimeContext,
-  routerIds: readonly string[]
-): void {
-  for (const id of routerIds) {
-    ctx.inventory.assertRouterVisible(id, ctx.principal);
-  }
 }
 
 export const MUTATION_TOOLS: readonly RegisteredToolSpec[] = [
@@ -254,38 +234,6 @@ export const MUTATION_TOOLS: readonly RegisteredToolSpec[] = [
         ...(ctx.principal ? { principal: ctx.principal } : {}),
       };
       const data = await ctx.mutationPlanner.reconnectPppoeSession(params);
-      return toDualToolResult(data);
-    },
-  },
-  {
-    name: 'mikrotik_plan_poe_aware_upgrade',
-    category: 'mutation',
-    definition: {
-      name: 'mikrotik_plan_poe_aware_upgrade',
-      description:
-        'Compute reverse-DAG PoE-aware upgrade waves (PoE leaves first, PoE switches/core last) passively by default; optional check_for_updates=true gated across all target routers.',
-      annotations: TOOL_ANNOTATIONS.mikrotik_plan_poe_aware_upgrade!,
-      inputSchema: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['router_ids'],
-        properties: {
-          router_ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 64 },
-          channel: { type: 'string', enum: ['stable', 'long-term', 'testing', 'development'] },
-          safety_stop_threshold_percent: { type: 'number', minimum: 0.1, maximum: 100 },
-          check_for_updates: { type: 'boolean' },
-        },
-      },
-      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_plan_poe_aware_upgrade!,
-    },
-    handler: async (ctx, rawArgs) => {
-      const args = parseStrictToolArgs(POE_UPGRADE_SCHEMA, rawArgs);
-      assertAllUpgradeRoutersVisible(ctx, args.router_ids);
-      const data = await planPoeAwareUpgrade(
-        ctx.inventory,
-        ctx.clients,
-        stripUndefinedKeys(args) as unknown as Parameters<typeof planPoeAwareUpgrade>[2]
-      );
       return toDualToolResult(data);
     },
   },

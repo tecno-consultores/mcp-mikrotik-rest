@@ -153,11 +153,11 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
     await mock.close();
   });
 
-  it('registers exactly 29 tools (24 read-only + 5 mutation), 5 resources, 9 CLI commands, and strict outputSchemas', () => {
-    expect(READONLY_TOOL_SPECS).toHaveLength(24);
+  it('registers exactly 29 tools (25 read-only + 4 mutation), 6 resources, 9 CLI commands, and strict outputSchemas', () => {
+    expect(READONLY_TOOL_SPECS).toHaveLength(25);
     expect(ALL_TOOL_SPECS).toHaveLength(29);
-    expect(MUTATION_TOOL_NAMES.size).toBe(5);
-    expect(MIKROTIK_RESOURCES).toHaveLength(5);
+    expect(MUTATION_TOOL_NAMES.size).toBe(4);
+    expect(MIKROTIK_RESOURCES).toHaveLength(6);
     expect(CLI_COMMAND_CATALOG).toHaveLength(9);
 
     for (const spec of ALL_TOOL_SPECS) {
@@ -411,7 +411,7 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
     expect(isToolAllowedInProfile('mikrotik_run_cis_audit', 'noc-l1')).toBe(false);
     expect(isToolAllowedInProfile('mikrotik_inspect_routing_bgp_ospf', 'core-routing')).toBe(true);
     expect(isToolAllowedInProfile('mikrotik_inspect_isp_services', 'isp-bras')).toBe(true);
-    expect(listExposedTools(false)).toHaveLength(24);
+    expect(listExposedTools(false)).toHaveLength(25);
     expect(listExposedTools(true)).toHaveLength(29);
 
     const env = buildEnv(mock, true, { MIKROTIK_TOOLSET_PROFILE: 'noc-l1' });

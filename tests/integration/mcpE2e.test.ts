@@ -56,7 +56,7 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
     };
   }
 
-  it('passes SDK InMemoryTransport contract in read-only mode (24 tools, 10 prompts, 5 resources, mutations blocked)', async () => {
+  it('passes SDK InMemoryTransport contract in read-only mode (25 tools, 9 prompts, 5 resources, mutations blocked)', async () => {
     const env = makeEnv(false);
     const inv = loadFleetInventory(parseRuntimeEnv(env), env);
     const bundle = createMikrotikRuntimeBundle(inv, {
@@ -69,7 +69,7 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
     try {
       const toolsRes = await client.listTools();
-      expect(toolsRes.tools).toHaveLength(24);
+      expect(toolsRes.tools).toHaveLength(25);
       for (const t of toolsRes.tools) {
         expect(t.annotations?.readOnlyHint).toBe(true);
         expect(t.annotations?.destructiveHint).toBe(false);
@@ -154,9 +154,9 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
       });
       expect((pingV4Call.structuredContent as { ip_version?: string }).ip_version).toBe('ipv4');
 
-      // 10 SOP prompts: reject malformed router_id injection and sanitize free-text prompt args
+      // 9 SOP prompts in read-only mode (SOP-4 hidden): reject malformed router_id injection and sanitize free-text prompt args
       const promptsRes = await client.listPrompts();
-      expect(promptsRes.prompts).toHaveLength(10);
+      expect(promptsRes.prompts).toHaveLength(9);
       await expect(
         client.getPrompt({
           name: 'sop_router_health_and_triage',
@@ -389,7 +389,7 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
       expect(rpcRes.headers.get('x-content-type-options')).toBe('nosniff');
       expect(rpcRes.headers.get('x-frame-options')).toBe('DENY');
       const rpcJson = (await rpcRes.json()) as { result?: { tools?: unknown[] } };
-      expect(rpcJson.result?.tools).toHaveLength(24);
+      expect(rpcJson.result?.tools).toHaveLength(25);
 
       // Verify audit log written and contains no Bearer token
       const auditContent = fs.readFileSync(auditFile, 'utf8');

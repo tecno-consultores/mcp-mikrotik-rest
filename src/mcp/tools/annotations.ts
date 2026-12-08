@@ -21,7 +21,6 @@ export const MUTATION_TOOL_NAMES: ReadonlySet<string> = new Set([
   'mikrotik_plan_network_change',
   'mikrotik_apply_planned_change',
   'mikrotik_reconnect_pppoe_session',
-  'mikrotik_plan_poe_aware_upgrade',
   'mikrotik_plan_cis_remediation',
 ]);
 
@@ -68,12 +67,7 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = Objec
     idempotentHint: false,
     openWorldHint: false,
   }),
-  mikrotik_plan_poe_aware_upgrade: Object.freeze({
-    readOnlyHint: false,
-    destructiveHint: false,
-    idempotentHint: true,
-    openWorldHint: false,
-  }),
+  mikrotik_plan_poe_aware_upgrade: RO_LOCAL,
   mikrotik_plan_cis_remediation: Object.freeze({
     readOnlyHint: false,
     destructiveHint: false,
