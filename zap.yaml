@@ -15,6 +15,45 @@ env:
     progressToStdout: true
 
 jobs:
+  - type: replacer
+    parameters:
+      deleteAllRules: true
+    rules:
+      - description: "Inject authenticated MCP Bearer token"
+        matchType: req_header
+        matchString: "Authorization"
+        replacementString: "Bearer fake-bdd-fixture-bearer-token-0123456789abcdef"
+        url: "http://qa-bdd-sut:8080/mcp.*"
+        initiators: []
+      - description: "Inject MCP Accept header"
+        matchType: req_header
+        matchString: "Accept"
+        replacementString: "application/json, text/event-stream"
+        url: "http://qa-bdd-sut:8080/mcp.*"
+        initiators: []
+  - type: requestor
+    parameters:
+      user: ""
+    requests:
+      - url: "http://qa-bdd-sut:8080/.well-known/oauth-protected-resource"
+        method: "GET"
+        responseCode: 200
+      - url: "http://qa-bdd-sut:8080/mcp"
+        method: "POST"
+        headers:
+          - "Content-Type: application/json"
+          - "Accept: application/json, text/event-stream"
+          - "Authorization: Bearer fake-bdd-fixture-bearer-token-0123456789abcdef"
+        data: '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"zap-dast","version":"1.4.0"}}}'
+        responseCode: 200
+      - url: "http://qa-bdd-sut:8080/mcp"
+        method: "POST"
+        headers:
+          - "Content-Type: application/json"
+          - "Accept: application/json, text/event-stream"
+          - "Authorization: Bearer fake-bdd-fixture-bearer-token-0123456789abcdef"
+        data: '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
+        responseCode: 200
   - type: passiveScan-config
     parameters:
       maxAlertsPerRule: 10
@@ -22,12 +61,18 @@ jobs:
   - type: spider
     parameters:
       context: mcp-http-context
-      url: "http://qa-bdd-sut:8080/mcp"
+      url: "http://qa-bdd-sut:8080/.well-known/oauth-protected-resource"
       maxDuration: 1
       maxDepth: 2
   - type: passiveScan-wait
     parameters:
       maxDuration: 2
+  - type: activeScan
+    parameters:
+      context: mcp-http-context
+      maxRuleDurationInMins: 1
+      maxScanDurationInMins: 3
+      policy: ""
   - type: report
     parameters:
       template: traditional-json

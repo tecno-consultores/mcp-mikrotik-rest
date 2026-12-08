@@ -30,8 +30,11 @@ services:
     command: ["pnpm", "run", "test:unit"]
 
   qa-bash:
-    image: sinfallas/base-bash-qa@sha256:a8f15e0f0dd31ed0184f6ba9e7d7a096c27b6e1c5a19cac35c277a50145dab8e
-    pull_policy: if_not_present
+    image: mcp-mikrotik-rest-qa-bash:local
+    build:
+      context: .
+      dockerfile: Dockerfile.qa
+      target: qa-bash
     mem_limit: 512m
     restart: "no"
     cpus: "1.0"
@@ -44,6 +47,8 @@ services:
       - ALL
     environment:
       HOME: /tmp
+      XDG_CONFIG_HOME: /tmp/.config
+      XDG_DATA_HOME: /tmp/.local/share
     volumes:
       - .:/app:ro
     working_dir: /app
@@ -64,6 +69,7 @@ services:
     environment:
       HOME: /tmp
       BDD_HTTP_PORT: "8080"
+      BDD_BEARER_TOKEN: "${BDD_BEARER_TOKEN:-fake-bdd-bearer-token-1234567890}"
     volumes:
       - .:/app:ro
     working_dir: /app
@@ -95,6 +101,32 @@ services:
     volumes:
       - ./test/api_test.feature:/app/src/test/java/examples/test/api_test.feature:ro
     command: ["sh", "-c", "mvn -B test -DbaseUrl=http://qa-bdd-sut:8080"]
+
+  qa-e2e:
+    image: mcp-mikrotik-rest-qa-e2e:local
+    build:
+      context: .
+      dockerfile: Dockerfile.qa
+      target: qa-e2e
+    mem_limit: 2g
+    shm_size: 512m
+    restart: "no"
+    cpus: "2.0"
+    pids_limit: 512
+    network_mode: none
+    user: "${QA_UID:-1000}:${QA_GID:-1000}"
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    environment:
+      HOME: /tmp
+      NODE_PATH: /opt/qa11x/node_modules
+      PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
+    volumes:
+      - .:/app:ro
+    working_dir: /app
+    command: ["node", "tests/e2e/uiWidgets.playwright.mjs"]
 
   qa-perf:
     image: sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
@@ -180,32 +212,3 @@ services:
       - .:/zap/wrk:ro
       - ./reports:/reports:rw
     command: ["zap.sh", "-dir", "/tmp/.ZAP", "-cmd", "-autorun", "/zap/wrk/zap.yaml"]
-
-  pumba:
-    image: gaiaadm/pumba:0.10.1@sha256:07f89803f5ce89d2ae0bf0b67d0fc3e094324626afd2e2402bcd9dc62ff409f5
-    pull_policy: if_not_present
-    mem_limit: 512m
-    restart: "no"
-    cpus: "1.0"
-    pids_limit: 256
-    profiles:
-      - chaos
-    security_opt:
-      - no-new-privileges:true
-    volumes:
-      - /var/run/docker.sock:/var/run/docker.sock:ro
-    depends_on:
-      qa-bdd-sut:
-        condition: service_healthy
-    command:
-      - netem
-      - --tc-image
-      - gaiadocker/iproute2@sha256:d0cd5819fbeaf2e7501dcb223bb5bad4fda7c1e76ff9877baba6e559c70b6d1e
-      - --duration
-      - 30s
-      - delay
-      - --time
-      - "250"
-      - --jitter
-      - "50"
-      - "re2:^/?.*qa-bdd-sut.*$"

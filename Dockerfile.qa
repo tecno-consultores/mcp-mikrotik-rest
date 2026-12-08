@@ -1,0 +1,21 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tecno Consultores
+# Local QA-only ephemeral test images (never published to any container registry).
+
+FROM sinfallas/base-bash-qa@sha256:a8f15e0f0dd31ed0184f6ba9e7d7a096c27b6e1c5a19cac35c277a50145dab8e AS qa-bash
+
+USER root
+RUN apt-get update \
+  && apt-get install -y --no-install-recommends zsh fish \
+  && rm -rf /var/lib/apt/lists/*
+USER 10001:10001
+
+FROM mcr.microsoft.com/playwright:v1.65.1-noble@sha256:1507cbfc550a63a6b7396791ca4f00df17beb56342d2447b3f106c306f525579 AS qa-e2e
+
+COPY --from=sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4 /opt/qa11x/node_modules /opt/qa11x/node_modules
+
+ENV NODE_PATH=/opt/qa11x/node_modules \
+    HOME=/tmp \
+    PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
+
+USER pwuser
