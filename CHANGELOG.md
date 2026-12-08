@@ -16,8 +16,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Added 6th MCP resource `mikrotik://mutation/blueprints` (exposed only when mutations are enabled and authorized by RBAC; `5` read-only / `6` read-write resources, `9` read-only / `10` read-write SOP prompts).
 - **Accessible Interactive MCP Widgets & Headless Chromium + `axe-core` E2E (`src/mcp/uiWidgets.ts`, `tests/e2e/uiWidgets.playwright.mjs`, `Dockerfile.qa`):**
   - Upgraded `mikrotik://ui/topology-l2` and `mikrotik://ui/cis-scorecard` with SHA-256 CSP (`script-src 'sha256-...'`, omitting `frame-ancestors`), WCAG 2.1 AA dark/light contrast, keyboard-focusable scrollable tables, SVG `<line>`/`<path>` graphs, live filters, 50-row finding pagination, and `Refresh` `postMessage` trigger; verified by 24 Playwright Chromium + `axe-core` assertions (`make qa-e2e`).
-- **JSONC-Preserving CLI, Live `upgrade`, `doctor --strict`, `install-skill` Typo Guard & Offline CycloneDX 1.5 SBOM (`src/utils/jsonc.ts`, `src/cli/`, `scripts/generar-sbom-cyclonedx.sh`):**
-  - Added `src/utils/jsonc.ts` preserving comments and trailing commas in `mcp-config --install` and `uninstall` across **21** supported IDE clients (`0600` + `.bak`), plus `doctor --strict`, live npmjs `upgrade` execution, `install-skill` Levenshtein typo guard, and subcommand-scoped `bash`/`zsh`/`fish` completions.
+- **JSONC-Compatible CLI, Live `upgrade`, `doctor --strict`, `install-skill` Typo Guard & Offline CycloneDX 1.5 SBOM (`src/utils/jsonc.ts`, `src/cli/`, `scripts/generar-sbom-cyclonedx.sh`):**
+  - Added `src/utils/jsonc.ts` supporting comments and trailing commas in `mcp-config --install` and `uninstall` across **21** supported IDE clients (backing up original files with comments to `.bak` and enforcing `0600`), plus `doctor --strict`, live npmjs `upgrade` execution, `install-skill` Levenshtein typo guard, and subcommand-scoped `bash`/`zsh`/`fish` completions.
   - Added deterministic offline CycloneDX `1.5` JSON SBOM generator (`scripts/generar-sbom-cyclonedx.sh` / `make qa-sbom`) and QA-11X Enterprise governance pillars (`.github/CODEOWNERS`, `.agents/scripts/certify_task_completion.sh`, Spec 19 bilingual parity).
 
 ### Changed
@@ -27,7 +27,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Tool Classification & `unknown_poe_load_parents` (`src/mcp/tools/annotations.ts`, `src/services/topology.ts`):**
   - Reclassified `mikrotik_plan_poe_aware_upgrade` to read-only (`25` read-only + `4` opt-in mutation tools = `29` total) and promoted switches with unknown PoE loads (`unknown_poe_load_parents`) to the final upgrade wave with explicit warnings.
 - **Full-Repo Quality Bar (`vitest.config.ts`, `stryker.config.json`, `docker-compose.qa.yml`):**
-  - Enforced `perFile: true` coverage thresholds (`>= 95%` lines/statements/functions, `>= 90%` branches across all 60 source files) and expanded Stryker mutation testing to all **71** `src/**/*.ts` files (`80.37%` MSI >= `80%`).
+  - Enforced `perFile: true` coverage thresholds (`>= 95%` lines/statements/functions, `>= 90%` branches across all measured `src/` files) and expanded Stryker mutation testing to all **71** `src/**/*.ts` files (`MSI >= 80%`, zero mutators excluded).
   - Removed `pumba` / `/var/run/docker.sock` from `docker-compose.qa.yml`; pinned `Dockerfile.qa` (`qa-bash` with `bash`/`zsh`/`fish`/`node` and `qa-e2e` Playwright + `axe-core`) and upgraded `scripts/live-chr-suite.mjs` (`35/35` automated scenarios + `--self-test-mock` + 6-col/10-col CSV).
 
 ### Fixed

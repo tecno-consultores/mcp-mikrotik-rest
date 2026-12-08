@@ -30,7 +30,7 @@ import {
   listExposedTools,
   type ToolRuntimeContext,
 } from './mcp/tools.js';
-import { MikrotikClientRegistry } from './mikrotik/client.js';
+import { MikrotikClientRegistry, runWithRequestAbortSignal } from './mikrotik/client.js';
 import { ConsoleSchemaInspector } from './mikrotik/consoleInspect.js';
 import {
   HttpAuditLogger,
@@ -917,30 +917,49 @@ function writeGatewayTimeoutIfUnsent(res: ServerResponse): void {
   }
 }
 
+function abortWithReason(controller: AbortController, code: string, message: string): void {
+  if (!controller.signal.aborted) {
+    controller.abort(Object.assign(new Error(message), { code }));
+  }
+}
+
 async function runTransportWithTimeout(
   transport: StreamableHTTPServerTransport,
   ctx: AuthorizedHttpContext,
   parsedBody: unknown,
   timeoutMs: number
 ): Promise<void> {
+  const abortController = new AbortController();
+  const onReqClose = (): void => {
+    if (!ctx.res.writableEnded) {
+      abortWithReason(abortController, 'CLIENT_DISCONNECTED', 'HTTP client disconnected.');
+    }
+  };
+  ctx.req.once('close', onReqClose);
   let timer: NodeJS.Timeout | undefined;
   const timeoutPromise = new Promise<void>((resolve) => {
     timer = setTimeout(() => {
+      abortWithReason(
+        abortController,
+        'MCP_HTTP_REQUEST_TIMEOUT',
+        'MCP request exceeded MCP_HTTP_REQUEST_TIMEOUT_MS.'
+      );
       writeGatewayTimeoutIfUnsent(ctx.res);
       resolve();
     }, timeoutMs);
     timer.unref();
   });
-  const handlePromise = transport
-    .handleRequest(ctx.req, ctx.res, parsedBody)
-    .catch((err: unknown) => {
-      if (!ctx.res.headersSent) {
-        throw err;
-      }
-    });
+  const handlePromise = runWithRequestAbortSignal(abortController.signal, () =>
+    transport.handleRequest(ctx.req, ctx.res, parsedBody)
+  ).catch((err: unknown) => {
+    if (!ctx.res.headersSent) {
+      throw err;
+    }
+  });
   try {
     await Promise.race([handlePromise, timeoutPromise]);
   } finally {
+    ctx.req.off('close', onReqClose);
     if (timer) {
       clearTimeout(timer);
     }

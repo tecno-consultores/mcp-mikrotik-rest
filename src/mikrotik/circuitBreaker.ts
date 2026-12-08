@@ -22,6 +22,7 @@ export const DEFAULT_CIRCUIT_OPEN_DURATION_MS = 30_000;
 const NON_TRIPPING_ERROR_CODES: ReadonlySet<string> = new Set([
   'RESPONSE_TOO_LARGE',
   'INSUFFICIENT_POLICY',
+  'CLIENT_DISCONNECTED',
 ]);
 
 export class CircuitBreakerOpenError extends Error {

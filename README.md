@@ -347,7 +347,7 @@ To let your AI agent apply changes (firewall rules, address-lists, WireGuard pee
 
 ## Installing into AI IDEs & CLI Agents
 
-Print or surgically install (`--install` preserves JSONC comments, creates a `.bak` backup, and enforces `0600` file permissions) for 21 MCP clients:
+Print or surgically install (`--install` parses JSONC comments/trailing commas, backs up the original file to `.bak`, and enforces `0600` file permissions) for 21 MCP clients:
 
 ```bash
 # Preview snippet for Antigravity, Claude Code, Cursor, VS Code, Windsurf, Codex, Gemini CLI, Hermes, etc.
@@ -489,9 +489,9 @@ HTTP mode evaluates IPv4/IPv6 CIDR allowlists (including embedded-IPv4 IPv6 like
 | `mcp-mikrotik-rest doctor [--offline] [--strict] [--json]`                                          | Validate inventory, `0600` perms, HTTPS/TOFU, RouterOS `>= 7.13`, TLS `/certificate` expiry, caches & IDE drift. |
 | `mcp-mikrotik-rest init-inventory [--output <file>] [--force]`                                      | Create a `0600` YAML or JSON fleet inventory template.                                                           |
 | `mcp-mikrotik-rest install-skill [--target auto\|...] [--dry-run] [--json]`                         | Idempotently install bundled `SKILL.md` (`< 20 KB`) with version stamp & Levenshtein typo guard.                 |
-| `mcp-mikrotik-rest mcp-config [--client <name\|auto\|all>] [--print\|--install]`                    | Print or surgically install JSONC-preserving MCP config across 21 clients (`print-config` alias supported).      |
+| `mcp-mikrotik-rest mcp-config [--client <name\|auto\|all>] [--print\|--install]`                    | Print or surgically install JSONC-compatible MCP config across 21 clients (`print-config` alias, `.bak` backup). |
 | `mcp-mikrotik-rest upgrade [--cache-only] [--target auto] [--offline] [--dry-run] [--json]`         | Live-refresh from npmjs, purge stale `~/.npm/_npx` caches, and resync installed skills.                          |
-| `mcp-mikrotik-rest uninstall [--scope global\|workspace\|all] [--client <name\|all>]`               | Cleanly remove IDE MCP entries (preserving JSONC) and installed skills (never deletes router inventories).       |
+| `mcp-mikrotik-rest uninstall [--scope global\|workspace\|all] [--client <name\|all>]`               | Cleanly remove IDE MCP entries (JSONC-compatible, `.bak` backup) and installed skills (keeps inventories).       |
 | `mcp-mikrotik-rest completion <bash\|zsh\|fish>`                                                    | Generate subcommand-scoped dynamic shell completion scripts.                                                     |
 | `mcp-mikrotik-rest export-compliance --format sarif\|rosgrid-bundle --output <file> [--online-cve]` | Export local `0600` **SARIF 2.1.0** or **RoSGrid Federation Bundle v1** report with SHA-256 digest (zero push).  |
 
@@ -514,7 +514,7 @@ HTTP mode evaluates IPv4/IPv6 CIDR allowlists (including embedded-IPv4 IPv6 like
 
 ## Development & QA-11X Enterprise Certification
 
-All 13 Enterprise QA layers — typecheck, ESLint (`CC <= 5`), Prettier, Vitest (`perFile >= 95%/90%`), full-repo Stryker mutation testing (**71** `src/` files, `80.37%` MSI >= `80%`), ShellCheck + BATS (`bash`/`zsh`/`fish`), Playwright Chromium + `axe-core` E2E (`24/24`), Karate 2.1.4 BDD (`13/13`), Load/Stress, Active OWASP DAST (`12/12`) + ZAP, Chaos (`5/5`), local `UID 10001` Dockerfile smoke, Trivy IaC/secret scans, offline CycloneDX `1.5` SBOM, 7-control FINOS CALM `1.4.0`, Graphify AST DAG, SHA-40 pinned GitHub Actions CI, and 35/35 automated CHR Scenarios (`--self-test-mock`) — execute inside non-root ephemeral Docker containers (QA-11X Rule Zero). See [TESTING.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/TESTING.md) and [SECURITY.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/SECURITY.md) for details.
+All 13 Enterprise QA layers — typecheck, ESLint (`CC <= 5`), Prettier, Vitest (`perFile >= 95%/90%`), full-repo Stryker mutation testing (**71** `src/` files, `MSI >= 80%`, zero mutators excluded), ShellCheck + BATS (`bash`/`zsh`/`fish`), Playwright Chromium + `axe-core` E2E (`24/24`), Karate 2.1.4 BDD (`13/13`), Load/Stress, Active OWASP DAST (`12/12`) + ZAP, Chaos (`5/5`), local `UID 10001` Dockerfile smoke, Trivy IaC/secret scans, offline CycloneDX `1.5` SBOM, 7-control FINOS CALM `1.4.0`, Graphify AST DAG, SHA-40 pinned GitHub Actions CI, and 35/35 automated CHR Scenarios (`--self-test-mock`) — execute inside non-root ephemeral Docker containers (QA-11X Rule Zero). See [TESTING.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/TESTING.md) and [SECURITY.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/SECURITY.md) for details.
 
 ```bash
 make qa-all        # Offline lint, format, unit (perFile >=95%/90%), BATS, Karate BDD, Playwright E2E, perf, DAST, chaos, pack, governance

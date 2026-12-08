@@ -169,12 +169,15 @@ describe('Safe Mode 60s & Two-Phase Mutation Planner', () => {
         payload: { '.id': '*99' },
         justification: 'Remove temp entry',
       });
-      expect(String(delPlan.rollback_script_preview)).toContain('/ip/firewall/address-list add');
-      expect(String(delPlan.rollback_script_preview)).not.toContain('.id=');
-      expect(String(delPlan.rollback_script_preview)).not.toContain('creation-time=');
-      expect(String(delPlan.rollback_script_preview)).toContain('disabled=no');
-      expect(String(delPlan.rollback_script_preview)).not.toContain('disabled="false"');
-      expect(String(delPlan.rollback_script_preview)).toContain('comment="true"');
+      const delRollback = String(delPlan.rollback_script_preview);
+      expect(delRollback).toContain('[:len [/ip/firewall/address-list find .id="*99"]] = 0');
+      expect(delRollback).toContain('/ip/firewall/address-list add');
+      const addClause = delRollback.split('/ip/firewall/address-list add')[1] ?? '';
+      expect(addClause).not.toContain('.id=');
+      expect(addClause).not.toContain('creation-time=');
+      expect(addClause).toContain('disabled=no');
+      expect(addClause).not.toContain('disabled="false"');
+      expect(addClause).toContain('comment="true"');
       const deleted = await planner.applyPlannedChange({
         proposal_id: String(delPlan.proposal_id),
         confirmation_code: String(delPlan.confirmation_code),

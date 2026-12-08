@@ -279,7 +279,8 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
       const schedReq = recentReqs.find((r) => r.path === 'system/scheduler/add');
       const onEvent = String((schedReq?.body as Record<string, unknown>)['on-event']);
       const expectedTail = '; /system/scheduler remove [find name="mcp-safemode-tx3step1"]';
-      expect(onEvent).toContain(':do { /ip/firewall/filter add ');
+      expect(onEvent).toContain(':do { :if ([:len [/ip/firewall/filter find .id="*2"]] = 0)');
+      expect(onEvent).toContain('/ip/firewall/filter add ');
       expect(onEvent.endsWith(expectedTail)).toBe(true);
       const pingReq = recentReqs.find((r) => r.path === 'ping');
       expect(pingReq?.body).toEqual({ address: '1.1.1.1', count: '2' });

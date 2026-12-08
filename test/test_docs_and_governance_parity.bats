@@ -129,12 +129,28 @@ setup() {
       console.error("Unexpected component version:", sbom.metadata?.component?.version);
       process.exit(1);
     }
-    const names = new Set((sbom.components || []).map((c) => c.name));
+    const byName = new Map((sbom.components || []).map((c) => [c.name, c]));
     for (const req of ["@modelcontextprotocol/sdk", "undici", "yaml", "zod"]) {
-      if (!names.has(req)) {
-        console.error("Missing required runtime dependency in SBOM:", req);
+      const comp = byName.get(req);
+      if (!comp || comp.scope !== "required") {
+        console.error("Missing or non-required runtime dependency in SBOM:", req, comp?.scope);
         process.exit(1);
       }
+    }
+    const leakedPnpm = (sbom.components || []).filter((c) => c.name.startsWith("@pnpm/exe."));
+    if (leakedPnpm.length > 0) {
+      console.error("SBOM leaked packageManagerDependencies binaries:", leakedPnpm.map((c) => c.name));
+      process.exit(1);
+    }
+    const requiredTransitive = byName.get("ajv");
+    if (!requiredTransitive || requiredTransitive.scope !== "required") {
+      console.error("Expected transitive runtime dep ajv to have scope=required, got:", requiredTransitive?.scope);
+      process.exit(1);
+    }
+    const devDep = byName.get("vitest");
+    if (devDep && devDep.scope !== "optional") {
+      console.error("Expected devDependency vitest to have scope=optional, got:", devDep.scope);
+      process.exit(1);
     }
   ' "${out_sbom}"
   [ "$status" -eq 0 ]

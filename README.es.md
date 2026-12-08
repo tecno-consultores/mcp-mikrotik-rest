@@ -465,17 +465,17 @@ También puede construirse localmente como contenedor **no-root `UID 10001`** (`
 
 ## Referencia CLI (9 Subcomandos)
 
-| Comando                                                                                                | Descripción                                                                                                     |
-| ------------------------------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------- |
-| `mcp-mikrotik-rest serve [--transport stdio\|http] [--port 3000] [--read-only] [--stdio]`              | Arranca el servidor MCP sobre `stdio` o Streamable HTTP stateless.                                              |
-| `mcp-mikrotik-rest doctor [--offline] [--strict] [--json]`                                             | Valida inventario, `0600`, HTTPS/TOFU, RouterOS `>= 7.13`, expiración TLS `/certificate`, cachés y drift IDE.   |
-| `mcp-mikrotik-rest init-inventory [--output <file>] [--force]`                                         | Crea una plantilla `0600` YAML o JSON de inventario de flota.                                                   |
-| `mcp-mikrotik-rest install-skill [--target auto\|...] [--dry-run] [--json]`                            | Instala idempotentemente `SKILL.md` embebido (`< 20 KB`) con sello de versión y guardia Levenshtein.            |
-| `mcp-mikrotik-rest mcp-config [--client <name\|auto\|all>] [--print\|--install]`                       | Imprime o instala quirúrgicamente configuración preservando JSONC en 21 clientes (alias `print-config`).        |
-| `mcp-mikrotik-rest upgrade [--cache-only] [--target auto] [--offline] [--dry-run] [--json]`            | Actualiza desde npmjs, purga cachés `~/.npm/_npx` antiguos y resincroniza skills instaladas.                    |
-| `mcp-mikrotik-rest uninstall [--scope global\|workspace\|all] [--client <name\|all>]`                  | Elimina entradas MCP (preservando JSONC) y skills instaladas (jamás borra inventarios de routers).              |
-| `mcp-mikrotik-rest completion <bash\|zsh\|fish>`                                                       | Genera scripts dinámicos de autocompletado acotados por subcomando.                                             |
-| `mcp-mikrotik-rest export-compliance --format sarif\|rosgrid-bundle --output <archivo> [--online-cve]` | Exporta reporte local `0600` **SARIF 2.1.0** o **RoSGrid Federation Bundle v1** con digest SHA-256 (cero push). |
+| Comando                                                                                                | Descripción                                                                                                            |
+| ------------------------------------------------------------------------------------------------------ | ---------------------------------------------------------------------------------------------------------------------- |
+| `mcp-mikrotik-rest serve [--transport stdio\|http] [--port 3000] [--read-only] [--stdio]`              | Arranca el servidor MCP sobre `stdio` o Streamable HTTP stateless.                                                     |
+| `mcp-mikrotik-rest doctor [--offline] [--strict] [--json]`                                             | Valida inventario, `0600`, HTTPS/TOFU, RouterOS `>= 7.13`, expiración TLS `/certificate`, cachés y drift IDE.          |
+| `mcp-mikrotik-rest init-inventory [--output <file>] [--force]`                                         | Crea una plantilla `0600` YAML o JSON de inventario de flota.                                                          |
+| `mcp-mikrotik-rest install-skill [--target auto\|...] [--dry-run] [--json]`                            | Instala idempotentemente `SKILL.md` embebido (`< 20 KB`) con sello de versión y guardia Levenshtein.                   |
+| `mcp-mikrotik-rest mcp-config [--client <name\|auto\|all>] [--print\|--install]`                       | Imprime o instala quirúrgicamente configuración compatible con JSONC en 21 clientes (`print-config`, respaldo `.bak`). |
+| `mcp-mikrotik-rest upgrade [--cache-only] [--target auto] [--offline] [--dry-run] [--json]`            | Actualiza desde npmjs, purga cachés `~/.npm/_npx` antiguos y resincroniza skills instaladas.                           |
+| `mcp-mikrotik-rest uninstall [--scope global\|workspace\|all] [--client <name\|all>]`                  | Elimina entradas MCP (compatible con JSONC, respaldo `.bak`) y skills instaladas (jamás borra inventarios).            |
+| `mcp-mikrotik-rest completion <bash\|zsh\|fish>`                                                       | Genera scripts dinámicos de autocompletado acotados por subcomando.                                                    |
+| `mcp-mikrotik-rest export-compliance --format sarif\|rosgrid-bundle --output <archivo> [--online-cve]` | Exporta reporte local `0600` **SARIF 2.1.0** o **RoSGrid Federation Bundle v1** con digest SHA-256 (cero push).        |
 
 ---
 
@@ -496,7 +496,7 @@ También puede construirse localmente como contenedor **no-root `UID 10001`** (`
 
 ## Desarrollo y Certificación QA-11X Enterprise
 
-Las 13 capas QA-11X Enterprise — tipado, ESLint (`CC <= 5`), Prettier, Vitest (`perFile >= 95%/90%`), Stryker en todo el repositorio (**71** archivos `src/`, `80.37%` MSI >= `80%`), ShellCheck + BATS (`bash`/`zsh`/`fish`), Playwright Chromium + `axe-core` E2E (`24/24`), Karate 2.1.4 BDD (`13/13`), Carga/Estrés, DAST Activo OWASP (`12/12`) + ZAP, Chaos (`5/5`), Dockerfile local `UID 10001` `--read-only`, Trivy IaC/secretos, SBOM CycloneDX `1.5` offline, FINOS CALM `1.4.0` (7 controles), DAG AST Graphify, CI GitHub Actions fijado por SHA-40 y 35/35 Escenarios CHR automatizados (`--self-test-mock`) — se ejecutan dentro de contenedores Docker efímeros no-root (Regla Cero). Consulta [TESTING.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/TESTING.es.md) y [SECURITY.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/SECURITY.es.md).
+Las 13 capas QA-11X Enterprise — tipado, ESLint (`CC <= 5`), Prettier, Vitest (`perFile >= 95%/90%`), Stryker en todo el repositorio (**71** archivos `src/`, `MSI >= 80%`, sin mutadores excluidos), ShellCheck + BATS (`bash`/`zsh`/`fish`), Playwright Chromium + `axe-core` E2E (`24/24`), Karate 2.1.4 BDD (`13/13`), Carga/Estrés, DAST Activo OWASP (`12/12`) + ZAP, Chaos (`5/5`), Dockerfile local `UID 10001` `--read-only`, Trivy IaC/secretos, SBOM CycloneDX `1.5` offline, FINOS CALM `1.4.0` (7 controles), DAG AST Graphify, CI GitHub Actions fijado por SHA-40 y 35/35 Escenarios CHR automatizados (`--self-test-mock`) — se ejecutan dentro de contenedores Docker efímeros no-root (Regla Cero). Consulta [TESTING.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/TESTING.es.md) y [SECURITY.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/SECURITY.es.md).
 
 ```bash
 make qa-all        # Offline: lint, format, unit (perFile >=95%/90%), BATS, Karate BDD, Playwright E2E, perf, DAST, chaos, pack, gobernanza

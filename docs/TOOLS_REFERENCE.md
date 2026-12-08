@@ -257,8 +257,8 @@ Configure `MIKROTIK_TOOLSET_PROFILE` globally (default `full`) or per HTTP RBAC 
 2. `mcp-mikrotik-rest doctor [--offline] [--strict] [--json]` (includes TLS `/certificate` expiry alerts & strict exit code)
 3. `mcp-mikrotik-rest init-inventory [--output <file>] [--force]`
 4. `mcp-mikrotik-rest install-skill [--target auto|...] [--dry-run] [--json]` (with Levenshtein typo guard)
-5. `mcp-mikrotik-rest mcp-config [--client <name|auto|all>] [--print|--install]` (`print-config` alias; preserves JSONC across 21 clients)
+5. `mcp-mikrotik-rest mcp-config [--client <name|auto|all>] [--print|--install]` (`print-config` alias; JSONC-compatible parsing with `.bak` backup across 21 clients)
 6. `mcp-mikrotik-rest upgrade [--cache-only] [--target auto] [--offline] [--dry-run] [--json]` (live npmjs check + cache refresh)
-7. `mcp-mikrotik-rest uninstall [--scope global|workspace|all] [--client <name|all>]` (preserves JSONC)
+7. `mcp-mikrotik-rest uninstall [--scope global|workspace|all] [--client <name|all>]` (JSONC-compatible parsing with `.bak` backup)
 8. `mcp-mikrotik-rest completion <bash|zsh|fish>` (subcommand-scoped completions)
 9. `mcp-mikrotik-rest export-compliance --format <sarif|rosgrid-bundle> --output <file> [--router <id>] [--profile all|base|isp|corp] [--online-cve]`

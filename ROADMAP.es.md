@@ -10,7 +10,7 @@ Hoja de ruta estratégica de `@sinfallas/mcp-mikrotik-rest` bajo gobernanza QA-1
 | Endurecimiento Vivo | `v1.1.0–1.1.1` | Completado | Flujo corporativo de 7 etapas, guía de flota de 6 routers, smoke Docker limpio contra npmjs           |
 | Pirámide QA-11X     | `v1.2.0`       | Completado | Seguridad P0 TLS/HTTP/SSRF, semántica RouterOS v7, pirámide de 13 capas, 30 escenarios CHR en vivo    |
 | MCP 2026 y RBAC     | `v1.3.0`       | Completado | Safe Mode multi-paso, 8 blueprints, remediación CIS, RBAC/JWT/RFC 9728, SARIF/RoSGrid, OTLP           |
-| Enterprise 11X      | `v1.4.0`       | Completado | 9º blueprint `remote_syslog_siem`, Playwright+axe E2E, `perFile` 95%/90%, Stryker 71 archivos 80.37%  |
+| Enterprise 11X      | `v1.4.0`       | Completado | 9º blueprint `remote_syslog_siem`, Playwright+axe E2E, `perFile` 95%/90%, Stryker 71 arch. >=80%      |
 | Futuro              | `v2.0.0`       | Planeado   | Certificados cliente mTLS nativos para REST RouterOS y orquestación programada de ventanas multi-nodo |
 
 ---
@@ -67,8 +67,8 @@ Hoja de ruta estratégica de `@sinfallas/mcp-mikrotik-rest` bajo gobernanza QA-1
 - [x] Restauración multi-DELETE ascendente en Safe Mode, `:if` anidado idempotente + anclas candidatas, `SAFE_MODE_ALREADY_REVERTED`, `AbortSignal`, 9º blueprint tipado `remote_syslog_siem`, auto-remediación CIS ampliada (`CIS-1.05`/`1.15`/`1.16`/`3.10`) y 6º recurso `mikrotik://mutation/blueprints`.
 - [x] Reclasificación de `mikrotik_plan_poe_aware_upgrade` como solo-lectura (`25` RO + `4` Mut = `29` herramientas, `5` RO / `6` RW recursos, `9` RO / `10` RW prompts) con promoción de `unknown_poe_load_parents` y 11 tablas anti-OOM de alta cardinalidad.
 - [x] Widgets UI interactivos WCAG 2.1 AA (`mikrotik://ui/topology-l2`, `mikrotik://ui/cis-scorecard`) con CSP SHA-256, tablas enfocables por teclado, filtros, paginación y 24 aserciones E2E en Chromium headless + `axe-core` (`Dockerfile.qa` `qa-e2e`).
-- [x] CLI con preservación JSONC (`mcp-config`, `uninstall` en 21 clientes IDE), `doctor --strict`, `upgrade` en vivo contra npmjs, guardia Levenshtein en `install-skill` y completado `bash`/`zsh`/`fish` por subcomando.
-- [x] Política de publicación exclusiva en `npmjs` (1 entrada `npm` en `server.json`, `Dockerfile` solo local con `HEALTHCHECK` HTTP/stdio vivo), SBOM CycloneDX `1.5` offline determinista (`make qa-sbom`), cobertura `perFile >= 95%/90%`, Stryker en los 71 archivos fuente (`80.37%` MSI), 35/35 escenarios CHR automatizados (`--self-test-mock`) y paridad bilingüe 1:1 EN/ES bajo QA-11X Spec 19.
+- [x] CLI compatible con JSONC (`mcp-config`, `uninstall` en 21 clientes IDE, respaldando comentarios originales en `.bak`), `doctor --strict`, `upgrade` en vivo contra npmjs, guardia Levenshtein en `install-skill` y completado `bash`/`zsh`/`fish` por subcomando.
+- [x] Política de publicación exclusiva en `npmjs` (1 entrada `npm` en `server.json`, `Dockerfile` solo local con `HEALTHCHECK` HTTP/stdio vivo), SBOM CycloneDX `1.5` offline determinista (`make qa-sbom`), cobertura `perFile >= 95%/90%`, Stryker en los 71 archivos fuente (`MSI >= 80%`, sin mutadores excluidos), 35/35 escenarios CHR automatizados (`--self-test-mock`) y paridad bilingüe 1:1 EN/ES bajo QA-11X Spec 19.
 
 ---
 

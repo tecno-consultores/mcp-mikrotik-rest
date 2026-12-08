@@ -242,12 +242,35 @@ function placeNodeAtGridIndex(
   };
 }
 
+function countIdentityOccurrences(nodes: readonly RouterL2Topology[]): Map<string, number> {
+  const counts = new Map<string, number>();
+  for (const node of nodes) {
+    if (node.identity) {
+      const key = node.identity.toLowerCase();
+      counts.set(key, (counts.get(key) ?? 0) + 1);
+    }
+  }
+  return counts;
+}
+
+function isUniqueUnmappedIdentity(
+  idKey: string,
+  idCounts: ReadonlyMap<string, number>,
+  map: ReadonlyMap<string, string>
+): boolean {
+  return idKey.length > 0 && idCounts.get(idKey) === 1 && !map.has(idKey);
+}
+
 function buildFleetLookup(nodes: readonly RouterL2Topology[]): Map<string, string> {
   const map = new Map<string, string>();
+  const idCounts = countIdentityOccurrences(nodes);
   for (const node of nodes) {
     map.set(node.router_id.toLowerCase(), node.router_id);
-    if (node.identity) {
-      map.set(node.identity.toLowerCase(), node.router_id);
+  }
+  for (const node of nodes) {
+    const idKey = node.identity.toLowerCase();
+    if (isUniqueUnmappedIdentity(idKey, idCounts, map)) {
+      map.set(idKey, node.router_id);
     }
   }
   return map;

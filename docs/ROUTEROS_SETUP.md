@@ -211,7 +211,7 @@ npx -y @sinfallas/mcp-mikrotik-rest doctor
 
 ## 4. Configuring 21 AI IDEs & CLI Agents (Read-Only vs. Privileged)
 
-Use `mcp-config` to print or surgically merge (preserving JSONC comments, creating a `.bak` backup, and enforcing `0600` permissions) for Antigravity, Claude Code, Claude Desktop, Cursor, VS Code, Windsurf, OpenAI Codex (TOML), Gemini CLI, Hermes Agent, OpenCode, Zed, Cline, Roo Code, Kilo Code, Amazon Q, JetBrains AI, Devin, Augment, Trae, Continue (YAML), and Goose (YAML):
+Use `mcp-config` to print or surgically merge (JSONC-compatible parsing, backing up original comments to `.bak`, and enforcing `0600` permissions) for Antigravity, Claude Code, Claude Desktop, Cursor, VS Code, Windsurf, OpenAI Codex (TOML), Gemini CLI, Hermes Agent, OpenCode, Zed, Cline, Roo Code, Kilo Code, Amazon Q, JetBrains AI, Devin, Augment, Trae, Continue (YAML), and Goose (YAML):
 
 ```bash
 # Auto-detect installed clients and preview changes safely

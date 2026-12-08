@@ -174,14 +174,29 @@ export class SafeModeError extends Error {
   }
 }
 
-export function escapeRouterOsCliValue(raw: unknown): string {
+function isPrimitiveCliScalar(val: unknown): val is string | number | boolean {
+  return typeof val === 'string' || typeof val === 'number' || typeof val === 'boolean';
+}
+
+function isPrimitiveCliArray(val: unknown): val is readonly (string | number | boolean)[] {
+  return Array.isArray(val) && val.every(isPrimitiveCliScalar);
+}
+
+function serializeCliRawValue(raw: unknown): string {
+  if (isPrimitiveCliArray(raw)) {
+    return raw.map((item) => String(item)).join(',');
+  }
   if (typeof raw === 'object' && raw !== null) {
     throw new SafeModeError(
       'CLI_INJECTION_BLOCKED',
       'Mutation CLI values must be primitive scalars.'
     );
   }
-  const str = typeof raw === 'string' ? raw : String(raw);
+  return typeof raw === 'string' ? raw : String(raw);
+}
+
+export function escapeRouterOsCliValue(raw: unknown): string {
+  const str = serializeCliRawValue(raw);
   if (hasControlCharacters(str)) {
     throw new SafeModeError(
       'CLI_INJECTION_BLOCKED',
@@ -546,6 +561,20 @@ function readTrimmedStr(payload: Record<string, unknown>, key: string): string {
   return typeof val === 'string' ? val.trim() : '';
 }
 
+function readTopicsAttr(payload: Record<string, unknown>): string {
+  const val = payload.topics;
+  if (typeof val === 'string') {
+    return val.trim();
+  }
+  if (!Array.isArray(val) || !val.every(isPrimitiveCliScalar)) {
+    return '';
+  }
+  return val
+    .map((item) => String(item).trim())
+    .filter((item) => item.length > 0)
+    .join(',');
+}
+
 function mergeSafeModeMarker(existing: string, shortId: string): string {
   const marker = `[mcp-sm:${shortId}]`;
   const merged = existing ? `${existing} ${marker}` : marker;
@@ -570,10 +599,7 @@ function tryBuildLoggingRuleRollback(
   payload: Record<string, unknown>,
   shortId: string
 ): { readonly rollbackScript: string; readonly enrichedPayload: Record<string, unknown> } | null {
-  if (
-    readTrimmedStr(payload, 'action').length === 0 ||
-    readTrimmedStr(payload, 'topics').length === 0
-  ) {
+  if (readTrimmedStr(payload, 'action').length === 0 || readTopicsAttr(payload).length === 0) {
     return null;
   }
   const mergedPrefix = mergeSafeModeMarker(readTrimmedStr(payload, 'prefix'), shortId);
@@ -785,6 +811,25 @@ function wrapIdempotentDeleteCli(
   return `:if ([:len [/${menuPath} find .id="${itemId}"]] = 0) do={ ${guardedByComment} }`;
 }
 
+function buildDeleteInnerAddCli(
+  menuPath: string,
+  baseAdd: string,
+  anchor: OrderedDeleteAnchor,
+  isMultiOrderedDelete: boolean
+): string {
+  if (isMultiOrderedDelete) {
+    return buildChainedAnchorAddCli(
+      menuPath,
+      baseAdd,
+      anchor.candidatePlaceBeforeIds ?? [],
+      anchor.placeBeforeId
+    );
+  }
+  return anchor.placeBeforeId !== undefined
+    ? `${baseAdd} place-before=${anchor.placeBeforeId}`
+    : baseAdd;
+}
+
 function buildDeleteRollbackCli(
   target: ParsedMutationTarget,
   before: Record<string, unknown>,
@@ -792,22 +837,15 @@ function buildDeleteRollbackCli(
   isMultiOrderedDelete: boolean
 ): string {
   const baseAdd = buildBaseDeleteAddCli(target, before);
-  if (!isMultiOrderedDelete || target.itemId === undefined) {
-    return anchor.placeBeforeId !== undefined
-      ? `${baseAdd} place-before=${anchor.placeBeforeId}`
-      : baseAdd;
+  const innerCmd = buildDeleteInnerAddCli(target.menuPath, baseAdd, anchor, isMultiOrderedDelete);
+  if (target.itemId === undefined) {
+    return innerCmd;
   }
-  const chained = buildChainedAnchorAddCli(
-    target.menuPath,
-    baseAdd,
-    anchor.candidatePlaceBeforeIds ?? [],
-    anchor.placeBeforeId
-  );
   return wrapIdempotentDeleteCli(
     target.menuPath,
     target.itemId,
     anchor.uniqueBeforeComment,
-    chained
+    innerCmd
   );
 }
 
@@ -1895,7 +1933,7 @@ async function verifyConnectivityAndDisarm(
   const identity = await fetchIdentityOrRollback(client, maxVerifyMs, ref);
   const pingReplies = await runOptionalPingVerification(client, {
     target: opts.verifyPingTarget,
-    remainingMs: Math.max(500, maxVerifyMs - (Date.now() - startedAt)),
+    remainingMs: Math.min(maxVerifyMs, Math.max(50, maxVerifyMs - (Date.now() - startedAt))),
     ref,
   });
   await disarmSchedulerStrict(client, ref);

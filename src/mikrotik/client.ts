@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as net from 'node:net';
@@ -26,6 +27,23 @@ export {
   type CircuitState,
   type RouterCircuitBreakerOptions,
 };
+
+const requestAbortSignalStorage = new AsyncLocalStorage<AbortSignal>();
+
+export function runWithRequestAbortSignal<T>(
+  signal: AbortSignal,
+  fn: () => Promise<T>
+): Promise<T> {
+  return requestAbortSignalStorage.run(signal, fn);
+}
+
+function composeAbortSignal(explicit?: AbortSignal): AbortSignal | undefined {
+  const scoped = requestAbortSignalStorage.getStore();
+  if (explicit === undefined) {
+    return scoped;
+  }
+  return scoped === undefined ? explicit : AbortSignal.any([explicit, scoped]);
+}
 
 export const MAX_REST_BODY_BYTES = 5 * 1024 * 1024;
 export const TIMEOUT_CONNECT_MS = 5_000;
@@ -476,13 +494,14 @@ export class MikrotikRestClient {
     if (serialized !== undefined) {
       headers['content-type'] = 'application/json';
     }
+    const effectiveSignal = composeAbortSignal(options.signal);
     return this.executePooledRequest({
       method: options.method,
       path: this.buildRestPath(options.restPath),
       headers,
       ...(serialized !== undefined ? { body: serialized } : {}),
       timeoutMs,
-      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+      ...(effectiveSignal !== undefined ? { signal: effectiveSignal } : {}),
     });
   }
 

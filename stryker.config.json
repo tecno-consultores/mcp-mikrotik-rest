@@ -16,9 +16,6 @@
     "!src/mcp/outputSchemas.ts",
     "!src/**/*.{unit,spec,test}.*"
   ],
-  "mutator": {
-    "excludedMutations": ["StringLiteral"]
-  },
   "incremental": true,
   "incrementalFile": ".agents/.cache/stryker/incremental.json",
   "ignoreStatic": true,

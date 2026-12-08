@@ -22,7 +22,6 @@ const pkg = JSON.parse(fs.readFileSync(path.join(repoRoot, 'package.json'), 'utf
 const lockRaw = fs.readFileSync(path.join(repoRoot, 'pnpm-lock.yaml'), 'utf8');
 
 const directDeps = new Set(Object.keys(pkg.dependencies || {}));
-const devDeps = new Set(Object.keys(pkg.devDependencies || {}));
 
 function encodePurl(name, version) {
   const encoded = name.startsWith('@')
@@ -39,8 +38,125 @@ function parseIntegrityHash(integrity) {
   return [{ alg: algMap[match[1]], content: hex }];
 }
 
-function parsePackagesSection(raw) {
-  const lines = raw.split(/\r?\n/);
+function unquote(raw) {
+  const trimmed = raw.trim();
+  if (
+    (trimmed.startsWith("'") && trimmed.endsWith("'")) ||
+    (trimmed.startsWith('"') && trimmed.endsWith('"'))
+  ) {
+    return trimmed.slice(1, -1);
+  }
+  return trimmed;
+}
+
+function stripPeerSuffix(versionWithPeers) {
+  const parenIdx = versionWithPeers.indexOf('(');
+  return parenIdx === -1 ? versionWithPeers : versionWithPeers.slice(0, parenIdx);
+}
+
+function selectProjectLockDocument(raw) {
+  const docs = raw.split(/^---$/m).filter((part) => part.trim().length > 0);
+  const projectDoc = docs.find((doc) =>
+    /^  \.:\r?\n    (?:dependencies|devDependencies):/m.test(doc),
+  );
+  return projectDoc ?? docs[docs.length - 1] ?? '';
+}
+
+function parseRootDirectSnapshotKeys(lines) {
+  const roots = [];
+  let inDeps = false;
+  let currentName = null;
+  for (const line of lines) {
+    if (line === '    dependencies:') {
+      inDeps = true;
+      currentName = null;
+      continue;
+    }
+    if (inDeps && /^    \S/.test(line)) {
+      break;
+    }
+    if (!inDeps) continue;
+    const pkgMatch = /^      (?:'([^']+)'|(\S[^:]*)):$/.exec(line);
+    if (pkgMatch) {
+      currentName = pkgMatch[1] ?? pkgMatch[2];
+      continue;
+    }
+    const verMatch = /^        version:\s*(.+)$/.exec(line);
+    if (verMatch && currentName) {
+      roots.push(`${currentName}@${unquote(verMatch[1])}`);
+    }
+  }
+  return roots;
+}
+
+function parseSnapshotsGraph(lines) {
+  const graph = new Map();
+  let inSnapshots = false;
+  let currentSnap = null;
+  let inDeps = false;
+
+  for (const line of lines) {
+    if (line === 'snapshots:') {
+      inSnapshots = true;
+      currentSnap = null;
+      inDeps = false;
+      continue;
+    }
+    if (inSnapshots && /^[a-zA-Z0-9_-]+:/.test(line)) {
+      break;
+    }
+    if (!inSnapshots) continue;
+
+    const snapMatch = /^  (?:'([^']+)'|(\S[^:]*)):(?:\s*\{\})?$/.exec(line);
+    if (snapMatch) {
+      currentSnap = snapMatch[1] ?? snapMatch[2];
+      inDeps = false;
+      if (!graph.has(currentSnap)) {
+        graph.set(currentSnap, []);
+      }
+      continue;
+    }
+    if (/^    (?:dependencies|optionalDependencies):$/.test(line)) {
+      inDeps = true;
+      continue;
+    }
+    if (/^    \S/.test(line)) {
+      inDeps = false;
+      continue;
+    }
+    if (inDeps && currentSnap) {
+      const depMatch = /^      (?:'([^']+)'|(\S[^:]*)):\s*(.+)$/.exec(line);
+      if (depMatch) {
+        const depName = depMatch[1] ?? depMatch[2];
+        const depVer = unquote(depMatch[3]);
+        graph.get(currentSnap).push(`${depName}@${depVer}`);
+      }
+    }
+  }
+  return graph;
+}
+
+function collectRequiredProdBomRefs(rootSnapKeys, snapshotsGraph) {
+  const visitedSnaps = new Set();
+  const requiredBomRefs = new Set();
+  const queue = [...rootSnapKeys];
+  while (queue.length > 0) {
+    const snapKey = queue.shift();
+    if (!snapKey || visitedSnaps.has(snapKey)) continue;
+    visitedSnaps.add(snapKey);
+    const baseKey = stripPeerSuffix(snapKey);
+    requiredBomRefs.add(baseKey);
+    const children = snapshotsGraph.get(snapKey) ?? snapshotsGraph.get(baseKey) ?? [];
+    for (const child of children) {
+      if (!visitedSnaps.has(child)) {
+        queue.push(child);
+      }
+    }
+  }
+  return requiredBomRefs;
+}
+
+function parsePackagesSection(lines, requiredProdRefs) {
   const components = new Map();
   let inPackages = false;
   let currentKey = null;
@@ -51,10 +167,8 @@ function parsePackagesSection(raw) {
       currentKey = null;
       continue;
     }
-    if (inPackages && (/^[a-zA-Z0-9_-]+:/.test(line) || line === '---')) {
-      inPackages = false;
-      currentKey = null;
-      continue;
+    if (inPackages && /^[a-zA-Z0-9_-]+:/.test(line)) {
+      break;
     }
     if (!inPackages) continue;
 
@@ -71,17 +185,12 @@ function parsePackagesSection(raw) {
       const bomRef = `${name}@${version}`;
       currentKey = bomRef;
       if (!components.has(bomRef)) {
-        const scope = directDeps.has(name)
-          ? 'required'
-          : devDeps.has(name)
-            ? 'optional'
-            : 'excluded';
         components.set(bomRef, {
           type: 'library',
           'bom-ref': bomRef,
           name,
           version,
-          scope,
+          scope: requiredProdRefs.has(bomRef) || directDeps.has(name) ? 'required' : 'optional',
           purl: encodePurl(name, version),
           hashes: [],
         });
@@ -101,7 +210,6 @@ function parsePackagesSection(raw) {
   }
 
   return [...components.values()]
-    .filter((c) => c.scope !== 'excluded' || c.name.length > 0)
     .sort((a, b) => a['bom-ref'].localeCompare(b['bom-ref']))
     .map((c) => {
       const out = {
@@ -109,7 +217,7 @@ function parsePackagesSection(raw) {
         'bom-ref': c['bom-ref'],
         name: c.name,
         version: c.version,
-        scope: c.scope === 'excluded' ? 'optional' : c.scope,
+        scope: c.scope,
         purl: c.purl,
       };
       if (c.hashes.length > 0) {
@@ -119,7 +227,12 @@ function parsePackagesSection(raw) {
     });
 }
 
-const components = parsePackagesSection(lockRaw);
+const projectLines = selectProjectLockDocument(lockRaw).split(/\r?\n/);
+const rootSnapKeys = parseRootDirectSnapshotKeys(projectLines);
+const snapshotsGraph = parseSnapshotsGraph(projectLines);
+const requiredProdRefs = collectRequiredProdBomRefs(rootSnapKeys, snapshotsGraph);
+const components = parsePackagesSection(projectLines, requiredProdRefs);
+
 const rootRef = `${pkg.name}@${pkg.version}`;
 const seed = crypto
   .createHash('sha256')
@@ -162,7 +275,8 @@ const sbom = {
 
 fs.mkdirSync(path.dirname(outFile), { recursive: true });
 fs.writeFileSync(outFile, `${JSON.stringify(sbom, null, 2)}\n`, 'utf8');
-console.log(`CycloneDX 1.5 SBOM generated (${components.length} components) -> ${outFile}`);
+const prodCount = components.filter((c) => c.scope === 'required').length;
+console.log(`CycloneDX 1.5 SBOM generated (${components.length} components, ${prodCount} required runtime) -> ${outFile}`);
 EOF
 
 if [ "${SBOM_DIRECT_NODE:-0}" = "1" ]; then
