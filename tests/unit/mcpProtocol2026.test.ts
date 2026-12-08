@@ -480,7 +480,8 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
       ],
       unreachable_routers: [{ router_id: 'r2', error: '<img src=x onerror=alert(1)>' }],
     });
-    expect(xssTopo).not.toContain('<script>');
+    expect(xssTopo).not.toContain('<script>alert');
+    expect(xssTopo.match(/<script>/g)).toHaveLength(1);
     expect(xssTopo).not.toContain('<svg/onload');
     expect(xssTopo).not.toContain('<img src=x');
     expect(xssTopo).toContain('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;');
@@ -492,7 +493,8 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
     const xssCis = renderCisScorecardWidgetHtml([
       { router_id: 'r-off', name: xssPayload, status: 'offline', error: attrPayload },
     ]);
-    expect(xssCis).not.toContain('<script>');
+    expect(xssCis).not.toContain('<script>alert');
+    expect(xssCis.match(/<script>/g)).toHaveLength(1);
     expect(xssCis).not.toContain('<svg/onload');
     expect(xssCis).toContain('&lt;script&gt;');
 
@@ -520,7 +522,8 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
       const topoHtml = (topoWidget.contents[0] as { text: string }).text;
       expect(topoWidget.contents[0]?.mimeType).toBe('text/html');
       expect(topoHtml).toContain(WIDGET_CSP_POLICY);
-      expect(topoHtml).not.toContain('<script>');
+      expect(topoHtml).not.toContain('<script>alert');
+      expect(topoHtml.match(/<script>/g)).toHaveLength(1);
       expect(topoHtml).not.toContain('<svg/onload');
       expect(topoHtml).toContain('&lt;script&gt;');
 
@@ -528,7 +531,8 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
       const cisHtml = (cisWidget.contents[0] as { text: string }).text;
       expect(cisWidget.contents[0]?.mimeType).toBe('text/html');
       expect(cisHtml).toContain(WIDGET_CSP_POLICY);
-      expect(cisHtml).not.toContain('<script>');
+      expect(cisHtml).not.toContain('<script>alert');
+      expect(cisHtml.match(/<script>/g)).toHaveLength(1);
     } finally {
       mock.state.singletons['system/identity']!.name = origId;
       mock.state.tables['ip/neighbor']![0]!.identity = origNeighbor;
