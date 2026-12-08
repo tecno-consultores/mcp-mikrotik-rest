@@ -233,6 +233,7 @@ describe('Mutation Hardening: redactor.ts & ssrfGuard.ts', () => {
     expect(REDACTED_VALUE).toBe('[REDACTED]');
     expect([...BGP_COMMUNITY_ALLOWLIST].sort((a, b) => a.localeCompare(b))).toEqual([
       'bgp_communities',
+      'bgp_community',
       'communities',
       'ext_communities',
       'large_communities',
@@ -563,12 +564,15 @@ describe('Mutation Hardening: normalizers.ts & readonlyGuard.ts', () => {
     });
     expect(assertReadonlyPathAllowed('  /ip/address/  ')).toBe('ip/address');
 
-    expect(evaluateHighCardinalityPolicy('ip/route', {}, 10)).toEqual({
+    expect(evaluateHighCardinalityPolicy('ip/route', {}, 10)).toMatchObject({
       highCardinality: true,
       effectiveLimit: 10,
       hasFilters: false,
     });
-    expect(evaluateHighCardinalityPolicy('ip/route', { dst: '0.0.0.0/0' }, 5)).toEqual({
+    expect(
+      evaluateHighCardinalityPolicy('ip/route', {}, 10).defaultProplist?.length
+    ).toBeGreaterThan(0);
+    expect(evaluateHighCardinalityPolicy('ip/route', { dst: '0.0.0.0/0' }, 5)).toMatchObject({
       highCardinality: true,
       effectiveLimit: 5,
       hasFilters: true,

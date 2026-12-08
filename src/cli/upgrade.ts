@@ -4,8 +4,10 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { redactErrorMessage } from '../security/redactor.js';
+import { safeExternalFetch } from '../security/ssrfGuard.js';
 import { assertNoSymlinkSegments, assertParentSegmentsNoSymlink } from '../utils/pathGuard.js';
-import { CLI_BIN_NAME, PACKAGE_NAME } from '../utils/version.js';
+import { CLI_BIN_NAME, PACKAGE_NAME, PACKAGE_VERSION } from '../utils/version.js';
 import {
   formatCliErrorOutput,
   formatUnknownOptionError,
@@ -199,10 +201,64 @@ function resolveEffectiveNpmCache(deps: {
   return process.env.npm_config_cache ?? process.env.NPM_CONFIG_CACHE;
 }
 
-function executeUpgrade(
+export interface UpgradeCliDeps {
+  readonly homeDir?: string;
+  readonly cwd?: string;
+  readonly env?: NodeJS.ProcessEnv;
+  readonly fetchFn?: typeof fetch;
+  readonly fetchLatestVersionFn?: () => Promise<string>;
+}
+
+function isNewerSemver(candidate: string, current: string): boolean {
+  const parse = (v: string): readonly number[] | null => {
+    const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v.trim());
+    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
+  };
+  const a = parse(candidate);
+  const b = parse(current);
+  if (!a || !b) {
+    return false;
+  }
+  for (let i = 0; i < 3; i += 1) {
+    if (a[i]! !== b[i]!) {
+      return a[i]! > b[i]!;
+    }
+  }
+  return false;
+}
+
+async function fetchNpmjsLatestDefault(fetchFn?: typeof fetch): Promise<string> {
+  const url = new URL(`https://registry.npmjs.org/${encodeURIComponent(PACKAGE_NAME)}/latest`);
+  const res = await safeExternalFetch(url, {
+    timeoutMs: 5_000,
+    maxBytes: 256 * 1024,
+    ...(fetchFn ? { fetchFn } : {}),
+  });
+  if (res.status !== 200) {
+    return 'unavailable';
+  }
+  const json = JSON.parse(res.body) as { version?: unknown };
+  return typeof json.version === 'string' ? json.version : 'unavailable';
+}
+
+async function resolveLatestVersion(offline: boolean, deps: UpgradeCliDeps): Promise<string> {
+  if (offline) {
+    return 'skipped_offline';
+  }
+  try {
+    if (deps.fetchLatestVersionFn) {
+      return await deps.fetchLatestVersionFn();
+    }
+    return await fetchNpmjsLatestDefault(deps.fetchFn);
+  } catch {
+    return 'unavailable';
+  }
+}
+
+async function executeUpgrade(
   args: readonly string[],
-  deps: { readonly homeDir?: string; readonly cwd?: string; readonly env?: NodeJS.ProcessEnv }
-): CliCommandOutput {
+  deps: UpgradeCliDeps
+): Promise<CliCommandOutput> {
   const homeDir = deps.homeDir ?? os.homedir();
   const cwd = deps.cwd ?? process.cwd();
   const customCache = resolveEffectiveNpmCache(deps);
@@ -210,32 +266,35 @@ function executeUpgrade(
   const npxRoot = resolveNpxRoot(homeDir, customCache);
   const targeted = findStaleNpxCacheTargets(homeDir, customCache);
   const removed = pruneTargets(targeted, npxRoot, parsed.dryRun);
-  const skillsSynced = syncSkillsForUpgrade(parsed, { homeDir, cwd });
+  const latestVersion = await resolveLatestVersion(parsed.offline, deps);
+  const skillRes = syncSkillsForUpgrade(parsed, { homeDir, cwd });
+  if (skillRes.errorOutput !== undefined) {
+    return { exitCode: 1, output: skillRes.errorOutput, isError: true };
+  }
   const report = {
     dry_run: parsed.dryRun,
     cache_only: parsed.cacheOnly,
     offline: parsed.offline,
+    current_version: PACKAGE_VERSION,
+    latest_version: latestVersion,
+    update_available: isNewerSemver(latestVersion, PACKAGE_VERSION),
     targeted_paths: targeted,
     removed_paths: removed,
-    skills_synced: skillsSynced,
+    skills_synced: skillRes.synced,
     reload_notice: RELOAD_NOTICE,
   };
   return { exitCode: 0, output: formatUpgradeOutput(report, parsed.json) };
 }
 
-export function runUpgradeCli(
+export async function runUpgradeCli(
   args: readonly string[],
-  deps: {
-    readonly homeDir?: string;
-    readonly cwd?: string;
-    readonly env?: NodeJS.ProcessEnv;
-  } = {}
-): CliCommandOutput {
+  deps: UpgradeCliDeps = {}
+): Promise<CliCommandOutput> {
   if (hasHelpFlag(args)) {
     return { exitCode: 0, output: renderSubcommandHelpText('upgrade') };
   }
   try {
-    return executeUpgrade(args, deps);
+    return await executeUpgrade(args, deps);
   } catch (err) {
     return formatCliErrorOutput('upgrade', err);
   }
@@ -244,13 +303,16 @@ export function runUpgradeCli(
 function syncSkillsForUpgrade(
   parsed: ParsedUpgradeArgs,
   deps: { readonly homeDir: string; readonly cwd: string }
-): boolean {
+): { readonly synced: boolean; readonly errorOutput?: string } {
   if (parsed.cacheOnly) {
-    return false;
+    return { synced: false };
   }
   const skillArgs = ['--target', parsed.target, ...(parsed.dryRun ? ['--dry-run'] : [])];
   const res = runInstallSkillCli(skillArgs, deps);
-  return res.exitCode === 0;
+  if (res.exitCode !== 0) {
+    return { synced: false, errorOutput: `Error [upgrade]: ${redactErrorMessage(res.output)}\n` };
+  }
+  return { synced: true };
 }
 
 function formatUpgradeOutput(
@@ -258,6 +320,9 @@ function formatUpgradeOutput(
     readonly dry_run: boolean;
     readonly cache_only: boolean;
     readonly offline: boolean;
+    readonly current_version: string;
+    readonly latest_version: string;
+    readonly update_available: boolean;
     readonly targeted_paths: readonly string[];
     readonly removed_paths: readonly string[];
     readonly skills_synced: boolean;
@@ -270,7 +335,7 @@ function formatUpgradeOutput(
   }
   const mode = report.dry_run ? 'DRY-RUN' : 'APPLIED';
   const lines = [
-    `[upgrade | ${mode}] cache_targets=${report.targeted_paths.length} removed=${report.removed_paths.length} cache_only=${report.cache_only} skills_synced=${report.skills_synced}`,
+    `[upgrade | ${mode}] current=${report.current_version} latest=${report.latest_version} update_available=${report.update_available} cache_targets=${report.targeted_paths.length} removed=${report.removed_paths.length} cache_only=${report.cache_only} skills_synced=${report.skills_synced}`,
     ...report.targeted_paths.map((p) => `  - ${p}`),
     `  Notice: ${report.reload_notice}`,
   ];

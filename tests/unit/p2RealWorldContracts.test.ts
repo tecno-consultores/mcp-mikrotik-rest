@@ -152,7 +152,7 @@ describe('Wave 3 P2 Real-World Subprocess, Schema, Rotation, Mock v7 & Trimodal 
     }
   });
 
-  it('performs multi-cycle NDJSON HttpAuditLogger rotation with 0600 mode and expires SlidingWindowRateLimiter windows accurately', () => {
+  it('performs multi-cycle NDJSON HttpAuditLogger rotation with 0600 mode and expires SlidingWindowRateLimiter windows accurately', async () => {
     const dir = makeTempDir('mcp-rot-');
     const logFile = path.join(dir, 'audit.ndjson');
     const logger = new HttpAuditLogger({ filePath: logFile, maxBytes: 220 });
@@ -168,6 +168,7 @@ describe('Wave 3 P2 Real-World Subprocess, Schema, Rotation, Mock v7 & Trimodal 
         durationMs: i,
       });
     }
+    await logger.flush();
     expect(fs.existsSync(logFile)).toBe(true);
     expect(fs.existsSync(`${logFile}.1`)).toBe(true);
     expect(fs.statSync(`${logFile}.1`).mode & 0o777).toBe(0o600);
@@ -198,7 +199,6 @@ describe('Wave 3 P2 Real-World Subprocess, Schema, Rotation, Mock v7 & Trimodal 
       MIKROTIK_PASSWORD: srv.password,
       MIKROTIK_TLS_FINGERPRINT_SHA256: srv.fingerprintSha256,
       MIKROTIK_ENABLE_MUTATIONS: 'true',
-      MIKROTIK_ALLOW_WRITES: 'true',
     };
     const inv = loadFleetInventory(parseRuntimeEnv(env), env);
     const reg = new MikrotikClientRegistry(inv);

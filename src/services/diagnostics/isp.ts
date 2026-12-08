@@ -4,6 +4,11 @@
 import type { MikrotikRestClient } from '../../mikrotik/client.js';
 import { redactSecrets } from '../../security/redactor.js';
 
+export const ISP_METADATA_ALLOWLIST: ReadonlySet<string> = new Set([
+  'configured_secrets',
+  'configured_secrets_count',
+]);
+
 export type IspServiceScope =
   'ppp_bras' | 'ipam_pools' | 'qos_queues' | 'switching_rogue_dhcp' | 'sdwan_tunnels' | 'wifi_rf';
 

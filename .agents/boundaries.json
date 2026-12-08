@@ -3,15 +3,7 @@
     {
       "kind": "layers",
       "root": "src",
-      "layers": [
-        "cli",
-        "mcp",
-        "services",
-        "mikrotik",
-        "config",
-        "utils",
-        "security"
-      ]
+      "layers": ["cli", "mcp", "services", "mikrotik", "config", "utils", "security"]
     },
     {
       "kind": "forbidden",
@@ -54,30 +46,15 @@
         },
         {
           "source": "src/mikrotik",
-          "forbidden": [
-            "src/services",
-            "src/mcp",
-            "src/cli",
-            "src/server.ts",
-            "src/cli.ts"
-          ]
+          "forbidden": ["src/services", "src/mcp", "src/cli", "src/server.ts", "src/cli.ts"]
         },
         {
           "source": "src/services",
-          "forbidden": [
-            "src/mcp",
-            "src/cli",
-            "src/server.ts",
-            "src/cli.ts"
-          ]
+          "forbidden": ["src/mcp", "src/cli", "src/server.ts", "src/cli.ts"]
         },
         {
           "source": "src/mcp",
-          "forbidden": [
-            "src/cli",
-            "src/server.ts",
-            "src/cli.ts"
-          ]
+          "forbidden": ["src/cli", "src/server.ts", "src/cli.ts"]
         }
       ]
     }

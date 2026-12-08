@@ -82,17 +82,29 @@ export const OFFLINE_ROUTEROS_V7_CVE_SEED: readonly NormalizedCveRecord[] = Obje
 const NVD_CACHE_TTL_MS = 24 * 60 * 60 * 1000;
 const NEGATIVE_CACHE_TTL_MS = 5 * 60 * 1000;
 const NVD_PAGE_SIZE = 200;
-const MAX_NVD_PAGES = 3;
+const MAX_NVD_PAGES = 10;
 const CVE_PROBE_CONCURRENCY = 5;
+const CPE_CHANNEL_TOKENS: ReadonlySet<string> = new Set([
+  'stable',
+  'long-term',
+  'testing',
+  'development',
+]);
 
 interface CachedNvdFeed {
   readonly fetchedAtMs: number;
   readonly records: readonly NormalizedCveRecord[];
 }
 
+export interface LoadedCveCatalog {
+  readonly source: 'nvd_live' | 'nvd_cache' | 'offline_seed';
+  readonly records: readonly NormalizedCveRecord[];
+}
+
 export class CveFeedCache {
   private entry: CachedNvdFeed | null = null;
   private lastFailureMs: number | null = null;
+  private inFlight: Promise<LoadedCveCatalog> | null = null;
 
   get(nowMs: number = Date.now()): readonly NormalizedCveRecord[] | null {
     if (!this.entry) {
@@ -112,6 +124,17 @@ export class CveFeedCache {
 
   markFailure(nowMs: number = Date.now()): void {
     this.lastFailureMs = nowMs;
+  }
+
+  runInFlight(loader: () => Promise<LoadedCveCatalog>): Promise<LoadedCveCatalog> {
+    if (this.inFlight !== null) {
+      return this.inFlight;
+    }
+    const task = loader().finally(() => {
+      this.inFlight = null;
+    });
+    this.inFlight = task;
+    return task;
   }
 }
 
@@ -209,7 +232,10 @@ function extractExactCpeVersion(criteria: string): string | undefined {
     return undefined;
   }
   const update = parts[6];
-  return isRealCpeToken(update) ? `${ver}${update}` : ver;
+  if (!isRealCpeToken(update) || CPE_CHANNEL_TOKENS.has(update.toLowerCase())) {
+    return ver;
+  }
+  return `${ver}${update}`;
 }
 
 function buildRangeSpec(bounds: {
@@ -357,7 +383,7 @@ function versionSatisfiesMin(ver: ParsedRouterOsVersion, range: CveRangeSpec): b
   if (range.minExclusive) {
     return compareMinBound(ver, range.minExclusive, false);
   }
-  return true;
+  return matchesMajorForUnboundedMin(ver, range);
 }
 
 function compareMaxBound(
@@ -381,6 +407,12 @@ function versionSatisfiesMax(ver: ParsedRouterOsVersion, range: CveRangeSpec): b
     return compareMaxBound(ver, range.maxInclusive, true);
   }
   return true;
+}
+
+function matchesMajorForUnboundedMin(ver: ParsedRouterOsVersion, range: CveRangeSpec): boolean {
+  const rawMax = range.maxExclusive ?? range.maxInclusive;
+  const maxVer = rawMax !== undefined ? parseRouterOsVersion(rawMax) : null;
+  return maxVer === null || ver.major === maxVer.major;
 }
 
 function evaluateRangeMatch(
@@ -533,15 +565,12 @@ async function fetchAndCacheLiveFeed(options: {
   return { source: 'offline_seed', records: OFFLINE_ROUTEROS_V7_CVE_SEED };
 }
 
-async function loadCveCatalog(options: {
+export async function loadCveCatalog(options: {
   readonly offlineOnly: boolean;
   readonly cache: CveFeedCache;
   readonly nvdApiKey?: string;
   readonly fetchFn?: typeof fetch;
-}): Promise<{
-  readonly source: 'nvd_live' | 'nvd_cache' | 'offline_seed';
-  readonly records: readonly NormalizedCveRecord[];
-}> {
+}): Promise<LoadedCveCatalog> {
   if (options.offlineOnly) {
     return { source: 'offline_seed', records: OFFLINE_ROUTEROS_V7_CVE_SEED };
   }
@@ -549,7 +578,7 @@ async function loadCveCatalog(options: {
   if (cached) {
     return { source: 'nvd_cache', records: cached };
   }
-  return fetchAndCacheLiveFeed(options);
+  return options.cache.runInFlight(() => fetchAndCacheLiveFeed(options));
 }
 
 async function evaluateRouterCves(

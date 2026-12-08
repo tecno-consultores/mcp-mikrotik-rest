@@ -105,10 +105,10 @@ function makeAuditReport(
   };
 }
 
-describe('Change Blueprints (8 strictly-typed templates)', () => {
-  it('lists all 8 blueprints and rejects unknown blueprint names', () => {
+describe('Change Blueprints (9 strictly-typed templates)', () => {
+  it('lists all 9 blueprints and rejects unknown blueprint names', () => {
     const catalog = listChangeBlueprints();
-    expect(catalog).toHaveLength(8);
+    expect(catalog).toHaveLength(9);
     expect(catalog.map((b) => b.name)).toEqual([...BLUEPRINT_NAMES]);
     expect(() => compileChangeBlueprint('nonexistent_template', {})).toThrow(ChangeBlueprintError);
     try {
@@ -720,7 +720,7 @@ describe('CIS Auto-Remediation Engine (version-aware & protected-menu separation
     expect(manualIds).toContain('CIS-1.05');
     expect(manualIds).toContain('CIS-1.13');
     expect(manualIds).toContain('CIS-2.05');
-    expect(manualIds).toContain('CIS-2.10');
+    expect(manualIds).not.toContain('CIS-2.10');
     expect(manualIds).toContain('CIS-1.16');
     expect(manualIds).toContain('CIS-9.99');
 
@@ -927,7 +927,17 @@ describe('CIS Auto-Remediation Engine (version-aware & protected-menu separation
     const cis114Default = buildCisRemediationSteps(
       makeAuditReport([makeFinding({ id: 'CIS-1.14', status: 'FAIL' })])
     );
-    expect(cis114Default.proposals).toEqual([
+    expect(cis114Default.proposals).toEqual([]);
+    expect(cis114Default.steps).toEqual([]);
+    expect(cis114Default.manual_only_directives).toHaveLength(1);
+    expect(cis114Default.manual_only_directives[0]?.control_id).toBe('CIS-1.14');
+
+    const cis114ExistingServers = buildCisRemediationSteps(
+      makeAuditReport([
+        makeFinding({ id: 'CIS-1.14', status: 'FAIL', evidence: [{ servers: 'pool.ntp.org' }] }),
+      ])
+    );
+    expect(cis114ExistingServers.proposals).toEqual([
       {
         control_id: 'CIS-1.14',
         title: 'Title for CIS-1.14',
@@ -939,7 +949,7 @@ describe('CIS Auto-Remediation Engine (version-aware & protected-menu separation
         },
       },
     ]);
-    expect(Object.hasOwn(cis114Default.steps[0]!.payload, 'servers')).toBe(false);
+    expect(Object.hasOwn(cis114ExistingServers.steps[0]!.payload, 'servers')).toBe(false);
 
     const cis114WithNtp = buildCisRemediationSteps(
       makeAuditReport([makeFinding({ id: 'CIS-1.14', status: 'FAIL' })]),
@@ -950,29 +960,17 @@ describe('CIS Auto-Remediation Engine (version-aware & protected-menu separation
       servers: 'time.cloudflare.com,162.159.200.1',
     });
 
-    // 4) CIS-2.10: empty evidence (UPnP + all 3 manual menus) and UPnP disabled + only socks enabled
+    // 4) CIS-2.10: empty evidence auto-disables all 4 singletons, and UPnP disabled + only socks enabled auto-disables socks
     const cis210Empty = buildCisRemediationSteps(
       makeAuditReport([makeFinding({ id: 'CIS-2.10', status: 'FAIL', evidence: [] })])
     );
-    expect(cis210Empty.proposals).toEqual([
-      {
-        control_id: 'CIS-2.10',
-        title: 'Title for CIS-2.10',
-        description: 'Disable /ip/upnp (enabled=false) on ISP edge.',
-        step: { rosPath: 'ip/upnp/set', httpMethod: 'POST', payload: { enabled: 'false' } },
-      },
+    expect(cis210Empty.steps.map((s) => s.rosPath)).toEqual([
+      'ip/upnp/set',
+      'ip/proxy/set',
+      'ip/socks/set',
+      'tool/romon/set',
     ]);
-    expect(cis210Empty.manual_only_directives).toEqual([
-      {
-        control_id: 'CIS-2.10',
-        title: 'Title for CIS-2.10',
-        status: 'FAIL',
-        category: 'manual_configuration',
-        affected_menu: '/ip/proxy, /ip/socks, /tool/romon',
-        reason: 'Disable remaining edge services manually: /ip/proxy, /ip/socks, /tool/romon.',
-        remediation: 'Remediate CIS-2.10',
-      },
-    ]);
+    expect(cis210Empty.manual_only_directives).toEqual([]);
 
     const cis210NoUpnp = buildCisRemediationSteps(
       makeAuditReport([
@@ -990,11 +988,10 @@ describe('CIS Auto-Remediation Engine (version-aware & protected-menu separation
         }),
       ])
     );
-    expect(cis210NoUpnp.steps).toEqual([]);
-    expect(cis210NoUpnp.manual_only_directives[0]?.affected_menu).toBe('/ip/socks');
-    expect(cis210NoUpnp.manual_only_directives[0]?.reason).toBe(
-      'Disable remaining edge services manually: /ip/socks.'
-    );
+    expect(cis210NoUpnp.steps).toEqual([
+      { rosPath: 'ip/socks/set', httpMethod: 'POST', payload: { enabled: 'false' } },
+    ]);
+    expect(cis210NoUpnp.manual_only_directives).toEqual([]);
 
     // 5) CIS-3.06 (PoE) and CIS-3.09 (unused ethernet) with named, unnamed, and empty evidence
     const cis306 = buildCisRemediationSteps(
@@ -1811,7 +1808,7 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
         strict_schema_validation: false,
       });
       expect(plannedCis.status).toBe('PLANNED');
-      expect(plannedCis.actionable_steps_count).toBe(4);
+      expect(plannedCis.actionable_steps_count).toBe(3);
       expect(plannedCis.verify_ping_target).toBe('1.1.1.1');
       expect(plannedCis.actor).toEqual({
         principal_id: 'noc-lead',
@@ -1831,7 +1828,8 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
       expect(mock.state.singletons['ip/dns']!['allow-remote-requests']).toBe('false');
       expect(mock.state.singletons['ip/cloud']!['ddns-enabled']).toBe('false');
       expect(mock.state.tables['ip/service']![0]!.disabled).toBe('true');
-      expect(mock.state.tables['ip/service']![0]!['available-from']).toBe('10.10.0.0/24');
+      // CIS-1.06 deduplicates telnet already disabled by CIS-1.04
+      expect(mock.state.tables['ip/service']![0]!['available-from']).toBeUndefined();
       // Protected admin user MUST NOT be mutated!
       expect(mock.state.tables.user![0]!.disabled).toBe('false');
 

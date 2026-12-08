@@ -99,10 +99,16 @@ const DOCS_INDEX_TTL_MS = 24 * 60 * 60 * 1000;
 const DOCS_NEGATIVE_TTL_MS = 5 * 60 * 1000;
 const DOCS_URL_PREFIX = 'https://manual.mikrotik.com/docs/';
 
+interface LoadedDocsIndex {
+  readonly source: 'live' | 'cache' | 'offline_fallback';
+  readonly items: readonly DocIndexEntry[];
+}
+
 export class DocsIndexCache {
   private entry: { readonly fetchedAtMs: number; readonly items: readonly DocIndexEntry[] } | null =
     null;
   private lastFailureMs: number | null = null;
+  private inFlight: Promise<LoadedDocsIndex> | null = null;
 
   get(nowMs: number = Date.now()): readonly DocIndexEntry[] | null {
     if (!this.entry) {
@@ -122,6 +128,17 @@ export class DocsIndexCache {
 
   recordFailure(nowMs: number = Date.now()): void {
     this.lastFailureMs = nowMs;
+  }
+
+  runInFlight(loader: () => Promise<LoadedDocsIndex>): Promise<LoadedDocsIndex> {
+    if (this.inFlight !== null) {
+      return this.inFlight;
+    }
+    const task = loader().finally(() => {
+      this.inFlight = null;
+    });
+    this.inFlight = task;
+    return task;
   }
 }
 
@@ -237,20 +254,10 @@ async function fetchLiveDocsIndex(fetchFn?: typeof fetch): Promise<DocIndexEntry
   }
 }
 
-async function loadDocsIndex(
+async function fetchAndCacheDocsIndex(
   cache: DocsIndexCache,
   fetchFn?: typeof fetch
-): Promise<{
-  readonly source: 'live' | 'cache' | 'offline_fallback';
-  readonly items: readonly DocIndexEntry[];
-}> {
-  const cached = cache.get();
-  if (cached) {
-    return { source: 'cache', items: cached };
-  }
-  if (cache.isInNegativeCooldown()) {
-    return { source: 'offline_fallback', items: OFFLINE_MIKROTIK_DOCS_INDEX };
-  }
+): Promise<LoadedDocsIndex> {
   const live = await fetchLiveDocsIndex(fetchFn);
   if (live.length > 0) {
     cache.set(live);
@@ -258,6 +265,20 @@ async function loadDocsIndex(
   }
   cache.recordFailure();
   return { source: 'offline_fallback', items: OFFLINE_MIKROTIK_DOCS_INDEX };
+}
+
+async function loadDocsIndex(
+  cache: DocsIndexCache,
+  fetchFn?: typeof fetch
+): Promise<LoadedDocsIndex> {
+  const cached = cache.get();
+  if (cached) {
+    return { source: 'cache', items: cached };
+  }
+  if (cache.isInNegativeCooldown()) {
+    return { source: 'offline_fallback', items: OFFLINE_MIKROTIK_DOCS_INDEX };
+  }
+  return cache.runInFlight(() => fetchAndCacheDocsIndex(cache, fetchFn));
 }
 
 export async function searchMikrotikDocs(

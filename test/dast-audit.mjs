@@ -1,8 +1,12 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
-// QA-11X Layer 9 Active DAST HTTP Security Audit (OWASP Headers, XFF Spoofing, 413/415/406/405/429 Batch).
+// QA-11X Layer 9 Active DAST HTTP Security Audit:
+// OWASP Headers, XFF & %zone CIDR Spoofing, 401 RFC 9728, 405/406/415,
+// Content-Length + Chunked 413, Batch Cap 400 + RPM 429, Forged Host 400, Slowloris Timeout.
 
 import * as crypto from 'node:crypto';
+import * as http from 'node:http';
+import * as net from 'node:net';
 import { parseRuntimeEnv } from '../dist/config/env.js';
 import { loadFleetInventory } from '../dist/config/inventory.js';
 import { createMikrotikRuntimeBundle, startStatelessHttpMcpServer } from '../dist/server.js';
@@ -10,6 +14,163 @@ import { createMikrotikRuntimeBundle, startStatelessHttpMcpServer } from '../dis
 function assert(cond, msg) {
   if (!cond) {
     throw new Error(`DAST_FAILURE: ${msg}`);
+  }
+}
+
+function sendChunkedOversizedRequest(port, token) {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        path: '/mcp',
+        method: 'POST',
+        headers: {
+          'x-forwarded-for': '10.50.1.9',
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+          'transfer-encoding': 'chunked',
+        },
+      },
+      (res) => {
+        res.resume();
+        res.once('end', () => resolve(res.statusCode ?? 0));
+      }
+    );
+    req.on('error', (err) => {
+      // Server may destroy socket after sending 413; treat only if no response arrived
+      reject(err);
+    });
+    const chunk = 'B'.repeat(64 * 1024);
+    req.write('{"pad":"');
+    for (let i = 0; i < 18; i += 1) {
+      if (req.destroyed) break;
+      req.write(chunk);
+    }
+    if (!req.destroyed) {
+      req.end('"}');
+    }
+  });
+}
+
+function sendRawHttpRequest(port, rawPayload) {
+  return new Promise((resolve, reject) => {
+    const socket = net.createConnection({ host: '127.0.0.1', port }, () => {
+      socket.write(rawPayload);
+    });
+    let data = '';
+    socket.on('data', (chunk) => {
+      data += chunk.toString('utf8');
+    });
+    socket.on('end', () => resolve(data));
+    socket.on('close', () => resolve(data));
+    socket.on('error', (err) => (data.length > 0 ? resolve(data) : reject(err)));
+    socket.setTimeout(3000, () => {
+      socket.destroy();
+      resolve(data);
+    });
+  });
+}
+
+async function runSlowlorisProbe(token) {
+  const slowEnv = {
+    MIKROTIK_HOST: 'https://192.0.2.1',
+    MIKROTIK_USERNAME: 'mcp-ro',
+    MIKROTIK_PASSWORD: 'fake-dast-secret-9999',
+    MIKROTIK_TLS_FINGERPRINT_SHA256: '0'.repeat(64),
+    MIKROTIK_ENABLE_MUTATIONS: 'false',
+    MCP_HTTP_HOST: '127.0.0.1',
+    MCP_HTTP_PORT: '0',
+    MCP_HTTP_BEARER_TOKEN: token,
+    MCP_HTTP_ALLOWED_CIDRS: '127.0.0.1/32,::1/128',
+    MCP_HTTP_REQUEST_TIMEOUT_MS: '250',
+  };
+  const slowInv = loadFleetInventory(
+    parseRuntimeEnv(slowEnv, { readOnly: true, httpPort: 0 }),
+    slowEnv
+  );
+  const slowBundle = createMikrotikRuntimeBundle(slowInv);
+  const slowSrv = await startStatelessHttpMcpServer(slowBundle, 0);
+  try {
+    // Send valid headers with Content-Length: 10000 but drip only 2 bytes -> server must abort at request timeout
+    const t0 = Date.now();
+    const rawResp = await new Promise((resolve) => {
+      const sock = net.createConnection({ host: '127.0.0.1', port: slowSrv.port }, () => {
+        sock.write(
+          [
+            'POST /mcp HTTP/1.1',
+            `Host: 127.0.0.1:${slowSrv.port}`,
+            `Authorization: Bearer ${token}`,
+            'Content-Type: application/json',
+            'Accept: application/json, text/event-stream',
+            'Content-Length: 10000',
+            '',
+            '{"',
+          ].join('\r\n')
+        );
+      });
+      let buf = '';
+      sock.on('data', (c) => {
+        buf += c.toString('utf8');
+      });
+      const done = () => resolve({ elapsed: Date.now() - t0, buf });
+      sock.once('close', done);
+      sock.once('error', done);
+      sock.setTimeout(3000, () => {
+        sock.destroy();
+        done();
+      });
+    });
+    assert(
+      rawResp.elapsed < 2500 &&
+        !rawResp.buf.includes('200 OK') &&
+        (rawResp.buf.includes('504') || rawResp.buf.includes('408') || rawResp.buf === ''),
+      `Slowloris probe did not terminate cleanly in time: ${JSON.stringify(rawResp)}`
+    );
+  } finally {
+    await slowSrv.close();
+    await slowBundle.close();
+  }
+}
+
+async function runIpv6ZoneSpoofProbe(token) {
+  const v6Env = {
+    MIKROTIK_HOST: 'https://192.0.2.1',
+    MIKROTIK_USERNAME: 'mcp-ro',
+    MIKROTIK_PASSWORD: 'fake-dast-secret-9999',
+    MIKROTIK_TLS_FINGERPRINT_SHA256: '0'.repeat(64),
+    MIKROTIK_ENABLE_MUTATIONS: 'false',
+    MCP_HTTP_HOST: '127.0.0.1',
+    MCP_HTTP_PORT: '0',
+    MCP_HTTP_BEARER_TOKEN: token,
+    MCP_HTTP_ALLOWED_CIDRS: '::1/128',
+    MCP_HTTP_TRUST_PROXY: 'true',
+    MCP_HTTP_TRUSTED_PROXY_HOPS: '1',
+  };
+  const inv = loadFleetInventory(parseRuntimeEnv(v6Env, { readOnly: true, httpPort: 0 }), v6Env);
+  const bundle = createMikrotikRuntimeBundle(inv);
+  const srv = await startStatelessHttpMcpServer(bundle, 0);
+  try {
+    for (const spoofedIp of ['::1%eth0', '::1.99.99.99%eth0']) {
+      const resp = await fetch(`http://127.0.0.1:${srv.port}/mcp`, {
+        method: 'POST',
+        headers: {
+          'x-forwarded-for': spoofedIp,
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: '{}',
+      });
+      assert(
+        resp.status === 403,
+        `Expected 403 on %zone CIDR spoof '${spoofedIp}', got ${resp.status}`
+      );
+    }
+  } finally {
+    await srv.close();
+    await bundle.close();
   }
 }
 
@@ -48,14 +209,28 @@ async function main() {
     );
     assert(spoof.headers.get('x-frame-options') === 'DENY', 'Missing X-Frame-Options');
 
-    // 2. Trusted rightmost hop + missing auth -> 401 + WWW-Authenticate: Bearer
+    // 2. Trusted rightmost hop + missing auth -> 401 + Bearer challenge & RFC 9728 PRM metadata
     const unauth = await fetch(`${base}/mcp`, {
       method: 'POST',
       headers: { 'x-forwarded-for': '10.50.1.2', 'content-type': 'application/json' },
       body: '{}',
     });
     assert(unauth.status === 401, `Expected 401, got ${unauth.status}`);
-    assert(unauth.headers.get('www-authenticate') === 'Bearer', 'Missing WWW-Authenticate: Bearer');
+    const wwwAuth = unauth.headers.get('www-authenticate') ?? '';
+    assert(
+      wwwAuth.startsWith('Bearer'),
+      `Expected Bearer WWW-Authenticate header, got '${wwwAuth}'`
+    );
+    const prmResp = await fetch(`${base}/.well-known/oauth-protected-resource`, {
+      method: 'GET',
+      headers: { 'x-forwarded-for': '10.50.1.2' },
+    });
+    assert(prmResp.status === 200, `Expected 200 on RFC 9728 metadata, got ${prmResp.status}`);
+    const prmJson = await prmResp.json();
+    assert(
+      typeof prmJson.resource === 'string' && prmJson.resource.startsWith('http://127.0.0.1:'),
+      `Expected absolute RFC 9728 resource URL, got ${JSON.stringify(prmJson)}`
+    );
 
     // 3. Wrong HTTP verb -> 405 + Allow: POST
     const wrongMethod = await fetch(`${base}/mcp`, {
@@ -77,7 +252,20 @@ async function main() {
     });
     assert(badCt.status === 415, `Expected 415, got ${badCt.status}`);
 
-    // 5. Oversized payload (> 1 MiB) -> 413
+    // 5. Wrong Accept header -> 406
+    const badAccept = await fetch(`${base}/mcp`, {
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': '10.50.1.2',
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        accept: 'text/plain',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+    assert(badAccept.status === 406, `Expected 406 on Accept: text/plain, got ${badAccept.status}`);
+
+    // 6. Oversized Content-Length payload (> 1 MiB) -> 413
     const huge = await fetch(`${base}/mcp`, {
       method: 'POST',
       headers: {
@@ -90,14 +278,18 @@ async function main() {
     });
     assert(huge.status === 413, `Expected 413 on oversized body, got ${huge.status}`);
 
-    // 6. Batch rate-limit amplification (65 read items > 60 RPM) -> 429 + Retry-After
-    const batch = Array.from({ length: 65 }, (_, i) => ({
+    // 7. Streaming Transfer-Encoding: chunked > 1 MiB -> 413
+    const chunkedStatus = await sendChunkedOversizedRequest(started.port, token);
+    assert(chunkedStatus === 413, `Expected 413 on chunked oversized body, got ${chunkedStatus}`);
+
+    // 8. JSON-RPC batch > MAX_JSONRPC_BATCH_SIZE (20) -> 400
+    const oversizeBatch = Array.from({ length: 25 }, (_, i) => ({
       jsonrpc: '2.0',
       id: i + 1,
       method: 'tools/list',
       params: {},
     }));
-    const rlResp = await fetch(`${base}/mcp`, {
+    const batch400 = await fetch(`${base}/mcp`, {
       method: 'POST',
       headers: {
         'x-forwarded-for': '10.50.1.3',
@@ -105,12 +297,55 @@ async function main() {
         'content-type': 'application/json',
         accept: 'application/json, text/event-stream',
       },
-      body: JSON.stringify(batch),
+      body: JSON.stringify(oversizeBatch),
     });
-    assert(rlResp.status === 429, `Expected 429 on batch amplification, got ${rlResp.status}`);
+    assert(batch400.status === 400, `Expected 400 on batch > 20, got ${batch400.status}`);
+
+    // 9. Multi-batch RPM amplification (4 x 18 = 72 > 60 RPM) -> 429 + Retry-After
+    const batch18 = Array.from({ length: 18 }, (_, i) => ({
+      jsonrpc: '2.0',
+      id: i + 1,
+      method: 'tools/list',
+      params: {},
+    }));
+    let rlResp = null;
+    for (let round = 0; round < 4; round += 1) {
+      rlResp = await fetch(`${base}/mcp`, {
+        method: 'POST',
+        headers: {
+          'x-forwarded-for': '10.50.1.3',
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify(batch18),
+      });
+      if (rlResp.status === 429) break;
+    }
+    assert(
+      rlResp && rlResp.status === 429,
+      `Expected 429 on RPM exhaustion, got ${rlResp?.status}`
+    );
     assert(Number(rlResp.headers.get('retry-after')) >= 1, 'Missing Retry-After on 429');
 
-    // 7. RFC 9728 OAuth protected resource metadata GET returns 200 with OWASP headers, POST returns 405
+    // 10. Forged invalid Host header -> 400
+    const forgedHostResp = await sendRawHttpRequest(
+      started.port,
+      [
+        'GET /.well-known/oauth-protected-resource HTTP/1.1',
+        'Host: evil.example/injected',
+        'X-Forwarded-For: 10.50.1.4',
+        'Connection: close',
+        '',
+        '',
+      ].join('\r\n')
+    );
+    assert(
+      forgedHostResp.startsWith('HTTP/1.1 400'),
+      `Expected 400 on forged Host header, got: ${forgedHostResp.slice(0, 80)}`
+    );
+
+    // 11. RFC 9728 OAuth protected resource metadata GET returns 200 with OWASP headers, POST returns 405
     const metaGet = await fetch(`${base}/.well-known/oauth-protected-resource`, {
       method: 'GET',
       headers: { 'x-forwarded-for': '10.50.1.4' },
@@ -129,7 +364,11 @@ async function main() {
     assert(metaPost.status === 405, `Expected 405 on RFC 9728 POST, got ${metaPost.status}`);
     assert(metaPost.headers.get('allow') === 'GET', 'Missing Allow: GET on RFC 9728 405');
 
-    console.log('✅ QA-11X Active DAST HTTP Security Audit PASSED (7/7 OWASP probes verified)');
+    // 12. Slowloris timeout + IPv6 %zone CIDR spoofing
+    await runSlowlorisProbe(token);
+    await runIpv6ZoneSpoofProbe(token);
+
+    console.log('✅ QA-11X Active DAST HTTP Security Audit PASSED (12/12 OWASP probes verified)');
   } finally {
     await started.close();
     await bundle.close();

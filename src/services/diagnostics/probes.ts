@@ -5,6 +5,7 @@ import * as net from 'node:net';
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import type { MikrotikRestClient } from '../../mikrotik/client.js';
 import { parseRouterOsNumber } from '../../mikrotik/normalizers.js';
+import { isIpAllowed, parseCidrList } from '../../security/httpAuth.js';
 import { redactErrorMessage, redactSecrets } from '../../security/redactor.js';
 
 export interface LiveDiagnosticParams {
@@ -108,13 +109,39 @@ function addOptionalParam(
   }
 }
 
+function unwrapBracketedIpv6(raw: string, trimmed: string, label: string): string {
+  if (!trimmed.startsWith('[') || !trimmed.endsWith(']')) {
+    throw new McpError(ErrorCode.InvalidParams, `Invalid bracketed ${label} address '${raw}'.`);
+  }
+  const inner = trimmed.slice(1, -1);
+  if (detectIpv6WithOptionalZone(inner) !== 6) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `Invalid bracketed ${label} '${raw}': brackets are only permitted around IPv6 literals.`
+    );
+  }
+  return inner;
+}
+
+function normalizeProbeAddress(raw: string, label = 'target'): string {
+  const trimmed = raw.trim();
+  const hasBracket = trimmed.startsWith('[') || trimmed.endsWith(']');
+  return hasBracket ? unwrapBracketedIpv6(raw, trimmed, label) : trimmed;
+}
+
 function buildPingPayload(params: LiveDiagnosticParams): Record<string, unknown> {
   const payload: Record<string, unknown> = {
-    address: params.target,
+    address: normalizeProbeAddress(params.target, 'target'),
     count: String(params.count ?? 4),
   };
   addOptionalParam(payload, 'vrf', params.vrf);
-  addOptionalParam(payload, 'src-address', params.src_address);
+  addOptionalParam(
+    payload,
+    'src-address',
+    params.src_address !== undefined
+      ? normalizeProbeAddress(params.src_address, 'src_address')
+      : undefined
+  );
   addOptionalParam(payload, 'interface', params.interface);
   addOptionalParam(payload, 'size', params.size !== undefined ? String(params.size) : undefined);
   addOptionalParam(payload, 'do-not-fragment', params.do_not_fragment ? '' : undefined);
@@ -123,12 +150,18 @@ function buildPingPayload(params: LiveDiagnosticParams): Record<string, unknown>
 
 function buildTraceroutePayload(params: LiveDiagnosticParams): Record<string, unknown> {
   const payload: Record<string, unknown> = {
-    address: params.target,
+    address: normalizeProbeAddress(params.target, 'target'),
     count: String(params.count ?? 3),
     'max-hops': String(params.max_hops ?? 15),
   };
   addOptionalParam(payload, 'vrf', params.vrf);
-  addOptionalParam(payload, 'src-address', params.src_address);
+  addOptionalParam(
+    payload,
+    'src-address',
+    params.src_address !== undefined
+      ? normalizeProbeAddress(params.src_address, 'src_address')
+      : undefined
+  );
   addOptionalParam(payload, 'interface', params.interface);
   return payload;
 }
@@ -204,14 +237,33 @@ async function runPingProbe(
   };
 }
 
-function countDistinctTracerouteHops(hops: readonly Record<string, unknown>[]): number {
-  const hopNumbers = new Set<string>();
+function normalizeNonEmptyStr(val: unknown): string | undefined {
+  const text = typeof val === 'string' ? val.trim() : '';
+  return text.length > 0 ? text : undefined;
+}
+
+function extractTracerouteHopKey(row: Record<string, unknown>): string | undefined {
+  const raw = row.hop ?? row['.section'];
+  if (typeof raw === 'number') {
+    return Number.isFinite(raw) ? String(raw) : undefined;
+  }
+  return normalizeNonEmptyStr(raw);
+}
+
+function deduplicateTracerouteHops(
+  hops: readonly Record<string, unknown>[]
+): Record<string, unknown>[] {
+  const byKey = new Map<string, Record<string, unknown>>();
+  const unkeyed: Record<string, unknown>[] = [];
   for (const row of hops) {
-    if (typeof row.hop === 'string' && row.hop.trim().length > 0) {
-      hopNumbers.add(row.hop.trim());
+    const key = extractTracerouteHopKey(row);
+    if (key !== undefined) {
+      byKey.set(key, row);
+    } else {
+      unkeyed.push(row);
     }
   }
-  return hopNumbers.size > 0 ? hopNumbers.size : hops.length;
+  return byKey.size > 0 ? [...byKey.values(), ...unkeyed] : [...hops];
 }
 
 async function runTracerouteProbe(
@@ -223,14 +275,14 @@ async function runTracerouteProbe(
     buildTraceroutePayload(params),
     'diagnostic'
   );
-  const hops = Array.isArray(raw) ? raw : [];
+  const deduped = deduplicateTracerouteHops(Array.isArray(raw) ? raw : []);
   return {
     router_id: client.router.router_id,
     tool: 'traceroute',
     target: params.target,
     ...optionalIpVersionProp(params.ip_version),
-    hop_count: countDistinctTracerouteHops(hops),
-    hops: redactSecrets(hops),
+    hop_count: deduped.length,
+    hops: redactSecrets(deduped),
   };
 }
 
@@ -245,17 +297,25 @@ export async function runLiveDiagnostic(
   return runTracerouteProbe(client, params);
 }
 
+function extractSuffixedInterface(hop: string, pctIdx: number): string | undefined {
+  const tail = hop.slice(pctIdx + 1).trim();
+  return tail.length > 0 ? tail : undefined;
+}
+
+function readFirstGatewayHop(gw: string): string {
+  return (gw.split(',', 1)[0] ?? '').trim();
+}
+
 function extractInterfaceFromGateway(gw: string): string | undefined {
-  const trimmed = gw.trim();
-  if (trimmed.length === 0) {
+  const firstHop = readFirstGatewayHop(gw);
+  if (firstHop.length === 0) {
     return undefined;
   }
-  const pctIdx = trimmed.indexOf('%');
+  const pctIdx = firstHop.indexOf('%');
   if (pctIdx > -1) {
-    const tail = trimmed.slice(pctIdx + 1).trim();
-    return tail.length > 0 ? tail : undefined;
+    return extractSuffixedInterface(firstHop, pctIdx);
   }
-  return net.isIP(trimmed) === 0 ? trimmed : undefined;
+  return net.isIP(firstHop) === 0 ? firstHop : undefined;
 }
 
 function readRouteGatewayIface(route: Record<string, unknown>): string | undefined {
@@ -268,17 +328,60 @@ function readRouteGatewayIface(route: Record<string, unknown>): string | undefin
   return extractInterfaceFromGateway(gw);
 }
 
+function extractPrefixLength(dst: string, defaultBits: number): number {
+  const slashIdx = dst.indexOf('/');
+  return slashIdx > -1 ? Number.parseInt(dst.slice(slashIdx + 1), 10) : defaultBits;
+}
+
+function parseRoutePrefixMatch(
+  route: Record<string, unknown>,
+  targetIp: string,
+  defaultBits: number
+): number | null {
+  const dst = typeof route['dst-address'] === 'string' ? route['dst-address'].trim() : '';
+  if (dst.length === 0) {
+    return null;
+  }
+  try {
+    return isIpAllowed(targetIp, parseCidrList(dst)) ? extractPrefixLength(dst, defaultBits) : null;
+  } catch {
+    return null;
+  }
+}
+
+function pickBestLpmRoute(
+  routes: readonly Record<string, unknown>[],
+  targetIp: string,
+  defaultBits: number
+): Record<string, unknown> | undefined {
+  let bestRoute: Record<string, unknown> | undefined;
+  let bestPrefix = -1;
+  for (const route of routes) {
+    const prefix = parseRoutePrefixMatch(route, targetIp, defaultBits);
+    if (prefix !== null && prefix > bestPrefix) {
+      bestPrefix = prefix;
+      bestRoute = route;
+    }
+  }
+  return bestRoute;
+}
+
+function pickFallbackRoute(
+  routes: readonly Record<string, unknown>[],
+  isIpv6: boolean
+): Record<string, unknown> | undefined {
+  const defaultDst = isIpv6 ? '::/0' : '0.0.0.0/0';
+  return routes.find((r) => r['dst-address'] === defaultDst) ?? routes[0];
+}
+
 function pickInterfaceFromRoutes(
   routes: readonly Record<string, unknown>[],
   targetIp: string,
   isIpv6: boolean
 ): string | undefined {
-  const defaultDst = isIpv6 ? '::/0' : '0.0.0.0/0';
-  const exactRoute = routes.find(
-    (r) => typeof r['dst-address'] === 'string' && r['dst-address'].startsWith(`${targetIp}/`)
-  );
-  const chosen = exactRoute ?? routes.find((r) => r['dst-address'] === defaultDst) ?? routes[0];
-  return chosen ? readRouteGatewayIface(chosen) : undefined;
+  const matched =
+    pickBestLpmRoute(routes, targetIp, isIpv6 ? 128 : 32) ?? pickFallbackRoute(routes, isIpv6);
+  return matched ? readRouteGatewayIface(matched) : undefined;
 }
 
 async function resolveFirstRunningInterface(
@@ -310,26 +413,30 @@ async function resolveDynamicEgressInterface(
   return pickInterfaceFromRoutes(routes, targetIp, isIpv6) ?? resolveFirstRunningInterface(client);
 }
 
+function summarizePingPayload(raw: unknown): PingSummary {
+  return summarizePingRows(Array.isArray(raw) ? (raw as Record<string, unknown>[]) : []);
+}
+
 async function runMultiMtuPings(
   client: MikrotikRestClient,
   targetIp: string
 ): Promise<Record<string, PingSummary>> {
-  const sizes = [64, 512, 1500] as const;
+  const isIpv6 = detectLiteralIpFamily(targetIp) === 6;
+  const sizes = isIpv6 ? ([64, 512, 1452, 1500] as const) : ([64, 512, 1472, 1500] as const);
   const results = await Promise.all(
     sizes.map((size) =>
       client.postCommand<Record<string, unknown>[]>(
         'ping',
-        { address: targetIp, count: '2', size: String(size), 'do-not-fragment': '' },
+        { address: targetIp, count: '4', size: String(size), 'do-not-fragment': '' },
         'diagnostic'
       )
     )
   );
-  const fullMtu = summarizePingRows(Array.isArray(results[2]) ? results[2] : []);
   return {
-    mtu_64: summarizePingRows(Array.isArray(results[0]) ? results[0] : []),
-    mtu_512: summarizePingRows(Array.isArray(results[1]) ? results[1] : []),
-    mtu_1500_df: fullMtu,
-    mtu_1472_df: fullMtu,
+    mtu_64: summarizePingPayload(results[0]),
+    mtu_512: summarizePingPayload(results[1]),
+    [isIpv6 ? 'mtu_1452_df' : 'mtu_1472_df']: summarizePingPayload(results[2]),
+    mtu_1500_df: summarizePingPayload(results[3]),
   };
 }
 
@@ -358,9 +465,13 @@ async function runBoundedTorch(
   }
 }
 
+function pickFullMtuSummary(mtuPings: Record<string, PingSummary>): PingSummary | undefined {
+  return mtuPings.mtu_1500_df ?? mtuPings.mtu_1472_df ?? mtuPings.mtu_1452_df;
+}
+
 function isMtuBlackholeDetected(mtuPings: Record<string, PingSummary>): boolean {
   const small = mtuPings.mtu_64;
-  const fullDf = mtuPings.mtu_1500_df ?? mtuPings.mtu_1472_df;
+  const fullDf = pickFullMtuSummary(mtuPings);
   return Boolean(small && fullDf && small.received > 0 && fullDf.packet_loss_pct === 100);
 }
 
@@ -395,20 +506,21 @@ export async function run360Diagnostics(
   targetIp: string,
   explicitInterface?: string
 ): Promise<Record<string, unknown>> {
+  const cleanTarget = normalizeProbeAddress(targetIp, 'target_ip');
   const resolvedInterface = await resolveDynamicEgressInterface(
     client,
-    targetIp,
+    cleanTarget,
     explicitInterface
   );
-  const [mtuPings, logsRaw, torch] = await Promise.all([
-    runMultiMtuPings(client, targetIp),
+  const [torch, mtuPings, logsRaw] = await Promise.all([
+    runBoundedTorch(client, cleanTarget, resolvedInterface),
+    runMultiMtuPings(client, cleanTarget),
     client.print<Record<string, unknown>>('log', { timeoutTier: 'diagnostic' }),
-    runBoundedTorch(client, targetIp, resolvedInterface),
   ]);
-  const correlated = filterCorrelatedLogs(logsRaw, targetIp, resolvedInterface);
+  const correlated = filterCorrelatedLogs(logsRaw, cleanTarget, resolvedInterface);
   return {
     router_id: client.router.router_id,
-    target_ip: targetIp,
+    target_ip: cleanTarget,
     resolved_egress_interface: resolvedInterface ?? null,
     mtu_blackhole_detected: isMtuBlackholeDetected(mtuPings),
     mtu_probes: mtuPings,

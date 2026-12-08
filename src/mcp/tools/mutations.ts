@@ -11,13 +11,11 @@ import type {
   PlanNetworkChangeParams,
   ReconnectPppoeParams,
 } from '../../services/mutationPlanner.js';
-import { planPoeAwareUpgrade } from '../../services/topology.js';
 import { TOOL_OUTPUT_SCHEMAS } from '../outputSchemas.js';
 import {
   ROUTER_ID_SCHEMA,
   STRICT_BOOL,
   parseStrictToolArgs,
-  strictFiniteRange,
   strictIntRange,
   strictNonEmptyString,
   stripUndefinedKeys,
@@ -60,7 +58,7 @@ const APPLY_CHANGE_SCHEMA = z
   .object({
     proposal_id: strictNonEmptyString(64),
     confirmation_code: strictNonEmptyString(64),
-    safemode_seconds: strictIntRange(30, 300).optional(),
+    safemode_seconds: strictIntRange(10, 300).optional(),
     dry_run: STRICT_BOOL.optional(),
   })
   .strict();
@@ -74,15 +72,6 @@ const RECONNECT_PPPOE_SCHEMA = z
   })
   .strict();
 
-const POE_UPGRADE_SCHEMA = z
-  .object({
-    router_ids: z.array(ROUTER_ID_SCHEMA).min(1).max(64),
-    channel: z.enum(['stable', 'long-term', 'testing', 'development']).optional(),
-    safety_stop_threshold_percent: strictFiniteRange(0.1, 100.0).optional(),
-    check_for_updates: STRICT_BOOL.optional(),
-  })
-  .strict();
-
 const PLAN_CIS_REMEDIATION_SCHEMA = z
   .object({
     router_id: ROUTER_ID_SCHEMA,
@@ -91,7 +80,9 @@ const PLAN_CIS_REMEDIATION_SCHEMA = z
     max_steps: strictIntRange(1, 10).optional(),
     management_cidr: strictNonEmptyString(64).optional(),
     mgmt_interface_list: strictNonEmptyString(64).optional(),
-    ntp_servers: z.array(strictNonEmptyString(128)).min(1).max(8).optional(),
+    ntp_servers: z.array(strictNonEmptyString(128)).min(1).max(4).optional(),
+    syslog_server: strictNonEmptyString(128).optional(),
+    syslog_port: strictIntRange(1, 65535).optional(),
     justification: strictNonEmptyString(512).optional(),
     verify_ping_target: strictNonEmptyString(128).optional(),
     routeros_version: strictNonEmptyString(64).optional(),
@@ -102,6 +93,7 @@ const PLAN_CIS_REMEDIATION_SCHEMA = z
 const INVALID_PLAN_ERROR_CODES: ReadonlySet<string> = new Set([
   'INVALID_POST_COMMAND',
   'INVALID_PLAN_MODE',
+  'SCRIPT_ATTRIBUTE_BLOCKED',
 ]);
 
 function mapPlanError(err: unknown): never {
@@ -121,15 +113,6 @@ function buildApplyParams(
     ...(ctx.requestHumanApproval ? { requestHumanApproval: ctx.requestHumanApproval } : {}),
     ...(ctx.principal ? { principal: ctx.principal } : {}),
   };
-}
-
-function assertAllUpgradeRoutersVisible(
-  ctx: ToolRuntimeContext,
-  routerIds: readonly string[]
-): void {
-  for (const id of routerIds) {
-    ctx.inventory.assertRouterVisible(id, ctx.principal);
-  }
 }
 
 export const MUTATION_TOOLS: readonly RegisteredToolSpec[] = [
@@ -211,7 +194,7 @@ export const MUTATION_TOOLS: readonly RegisteredToolSpec[] = [
         properties: {
           proposal_id: { type: 'string' },
           confirmation_code: { type: 'string' },
-          safemode_seconds: { type: 'integer', minimum: 30, maximum: 300 },
+          safemode_seconds: { type: 'integer', minimum: 10, maximum: 300 },
           dry_run: { type: 'boolean' },
         },
       },
@@ -255,38 +238,6 @@ export const MUTATION_TOOLS: readonly RegisteredToolSpec[] = [
     },
   },
   {
-    name: 'mikrotik_plan_poe_aware_upgrade',
-    category: 'mutation',
-    definition: {
-      name: 'mikrotik_plan_poe_aware_upgrade',
-      description:
-        'Compute reverse-DAG PoE-aware upgrade waves (PoE leaves first, PoE switches/core last) passively by default; optional check_for_updates=true gated across all target routers.',
-      annotations: TOOL_ANNOTATIONS.mikrotik_plan_poe_aware_upgrade!,
-      inputSchema: {
-        type: 'object',
-        additionalProperties: false,
-        required: ['router_ids'],
-        properties: {
-          router_ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 64 },
-          channel: { type: 'string', enum: ['stable', 'long-term', 'testing', 'development'] },
-          safety_stop_threshold_percent: { type: 'number', minimum: 0.1, maximum: 100 },
-          check_for_updates: { type: 'boolean' },
-        },
-      },
-      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_plan_poe_aware_upgrade!,
-    },
-    handler: async (ctx, rawArgs) => {
-      const args = parseStrictToolArgs(POE_UPGRADE_SCHEMA, rawArgs);
-      assertAllUpgradeRoutersVisible(ctx, args.router_ids);
-      const data = await planPoeAwareUpgrade(
-        ctx.inventory,
-        ctx.clients,
-        stripUndefinedKeys(args) as unknown as Parameters<typeof planPoeAwareUpgrade>[2]
-      );
-      return toDualToolResult(data);
-    },
-  },
-  {
     name: 'mikrotik_plan_cis_remediation',
     category: 'mutation',
     definition: {
@@ -305,7 +256,9 @@ export const MUTATION_TOOLS: readonly RegisteredToolSpec[] = [
           max_steps: { type: 'integer', minimum: 1, maximum: 10 },
           management_cidr: { type: 'string' },
           mgmt_interface_list: { type: 'string' },
-          ntp_servers: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 8 },
+          ntp_servers: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 4 },
+          syslog_server: { type: 'string' },
+          syslog_port: { type: 'integer', minimum: 1, maximum: 65535 },
           justification: { type: 'string' },
           verify_ping_target: { type: 'string' },
           routeros_version: { type: 'string' },

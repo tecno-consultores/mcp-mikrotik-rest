@@ -16,6 +16,7 @@ export default tseslint.config(
       '.stryker-tmp/**',
       'eslint.config.mjs',
       'vitest.config.ts',
+      'vitest.stryker.config.ts',
     ],
   },
   js.configs.recommended,

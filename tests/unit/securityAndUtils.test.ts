@@ -92,8 +92,8 @@ afterEach(() => {
 });
 
 describe('security/redactor', () => {
-  it('redacts all 28 secret key substrings with NFKC and hyphen normalization', () => {
-    expect(SECRET_KEY_SUBSTRINGS).toHaveLength(28);
+  it('redacts all 27 secret key substrings plus token-bounded cak with NFKC and hyphen normalization', () => {
+    expect(SECRET_KEY_SUBSTRINGS).toHaveLength(27);
     expect(normalizeSecretKey('tcp-md5-key')).toBe('tcp_md5_key');
     expect(normalizeSecretKey('ＰＡＳＳＷＯＲＤ')).toBe('password');
     for (const sub of SECRET_KEY_SUBSTRINGS) {
@@ -305,7 +305,7 @@ describe('security/httpAuth', () => {
     expect(validateBearerToken(`Bearer short`, 'short')).toBe(false);
   });
 
-  it('enforces differentiated sliding-window rate limits and rotating audit logs', () => {
+  it('enforces differentiated sliding-window rate limits and rotating audit logs', async () => {
     const rl = new SlidingWindowRateLimiter({ readLimit: 2, mutationLimit: 1, windowMs: 1000 });
     expect(rl.check('127.0.0.1', false, 100).allowed).toBe(true);
     expect(rl.check('127.0.0.1', false, 200).allowed).toBe(true);
@@ -334,6 +334,7 @@ describe('security/httpAuth', () => {
       outcome: 'ok',
       durationMs: 2,
     });
+    await logger.flush();
     expect(fs.existsSync(`${logPath}.1`)).toBe(true);
     const rotated = fs.readFileSync(`${logPath}.1`, 'utf8');
     expect(rotated).not.toContain('secret123');

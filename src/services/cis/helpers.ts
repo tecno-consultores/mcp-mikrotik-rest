@@ -43,21 +43,35 @@ export function isVersionAtLeast724(rawVersion: unknown): {
   return { version, atLeast724 };
 }
 
+export function getFindingFullEvidence(
+  finding: CisDirectiveFinding
+): readonly Record<string, unknown>[] {
+  return finding.rawEvidence ?? finding.evidence;
+}
+
 export function makeFinding(
   meta: CisDirectiveMeta,
   status: CisDirectiveStatus,
   reason: string,
   evidence: readonly Record<string, unknown>[] = []
 ): CisDirectiveFinding {
-  return {
+  const fullRedacted = redactSecrets(evidence, { allowlistKeys: CIS_METADATA_ALLOWLIST });
+  const finding: CisDirectiveFinding = {
     id: meta.id,
     category: meta.category,
     title: meta.title,
     status,
     reason,
     remediation: meta.remediation,
-    evidence: redactSecrets(evidence.slice(0, 10), { allowlistKeys: CIS_METADATA_ALLOWLIST }),
+    evidence: fullRedacted.slice(0, 10),
   };
+  Object.defineProperty(finding, 'rawEvidence', {
+    value: fullRedacted,
+    enumerable: false,
+    configurable: false,
+    writable: false,
+  });
+  return finding;
 }
 
 export function makeFailClosedFinding(meta: CisDirectiveMeta, err: unknown): CisDirectiveFinding {

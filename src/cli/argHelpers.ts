@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import { redactErrorMessage } from '../security/redactor.js';
 import { suggestClosestToken } from './commandCatalog.js';
 
 export interface CliCommandOutput {
@@ -11,9 +12,14 @@ export interface CliCommandOutput {
 
 export const FORBIDDEN_SECRET_FLAGS: readonly string[] = Object.freeze([
   '--password',
+  '--pass',
   '--token',
+  '--bearer-token',
+  '--http-bearer-token',
   '--secret',
   '--api-key',
+  '--apikey',
+  '--nvd-api-key',
 ]);
 
 export function detectForbiddenSecretFlag(args: readonly string[]): string | undefined {
@@ -83,6 +89,6 @@ export function formatUnknownOptionError(
 }
 
 export function formatCliErrorOutput(subcommand: string, err: unknown): CliCommandOutput {
-  const msg = err instanceof Error ? err.message : String(err);
+  const msg = redactErrorMessage(err);
   return { exitCode: 1, output: `Error [${subcommand}]: ${msg}\n`, isError: true };
 }

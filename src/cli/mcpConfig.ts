@@ -6,15 +6,20 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import {
+  CLAUDE_CODE_REL,
   CODEX_REL,
   CONTINUE_REL,
+  GEMINI_CLI_REL,
   OPENCODE_CANONICAL_REL,
+  OPENCODE_FALLBACK_REL,
   detectInstalledMcpClients,
   resolveActiveJsonClientRelPath,
   resolveGooseRel,
+  resolveVsCodeRel,
   resolveZedRel,
   type JsonMcpClient,
 } from '../utils/ideConfigPaths.js';
+import { parseJsoncObject } from '../utils/jsonc.js';
 import { assertNoSymlinkSegments } from '../utils/pathGuard.js';
 import { PACKAGE_NAME, PACKAGE_VERSION } from '../utils/version.js';
 import {
@@ -280,6 +285,12 @@ function buildSnippetForClient(client: SingleClient, npxArgs: readonly string[])
   return custom ? custom(npxArgs) : buildJsonSnippet(npxArgs, 'mcpServers');
 }
 
+function resolveActiveOpenCodeRel(homeDir: string): string {
+  const canonicalExists = fs.existsSync(path.join(homeDir, OPENCODE_CANONICAL_REL));
+  const fallbackExists = fs.existsSync(path.join(homeDir, OPENCODE_FALLBACK_REL));
+  return !canonicalExists && fallbackExists ? OPENCODE_FALLBACK_REL : OPENCODE_CANONICAL_REL;
+}
+
 function resolveInstallRelPath(
   client: SingleClient,
   homeDir: string,
@@ -289,8 +300,11 @@ function resolveInstallRelPath(
     return resolveActiveJsonClientRelPath(client as JsonMcpClient, homeDir, platform);
   }
   const specials: Readonly<Partial<Record<SingleClient, string>>> = {
-    opencode: OPENCODE_CANONICAL_REL,
+    opencode: resolveActiveOpenCodeRel(homeDir),
     zed: resolveZedRel(platform),
+    vscode: resolveVsCodeRel(platform),
+    'claude-code': CLAUDE_CODE_REL,
+    'gemini-cli': GEMINI_CLI_REL,
     codex: CODEX_REL,
     continue: CONTINUE_REL,
     goose: resolveGooseRel(platform),
@@ -308,8 +322,13 @@ function readExistingJsonObject(filePath: string): Record<string, unknown> {
   if (!fs.existsSync(filePath)) {
     return {};
   }
-  return asPlainObject(JSON.parse(fs.readFileSync(filePath, 'utf8')));
+  return parseJsoncObject(fs.readFileSync(filePath, 'utf8'), filePath);
 }
+
+const JSON_ROOT_KEY_BY_CLIENT: Readonly<Partial<Record<SingleClient, string>>> = Object.freeze({
+  zed: 'context_servers',
+  vscode: 'servers',
+});
 
 function mergeOpenCodeContent(
   existing: Record<string, unknown>,
@@ -333,7 +352,7 @@ function mergeJsonConfigContent(
   if (client === 'opencode') {
     return mergeOpenCodeContent(existing, npxArgs);
   }
-  const rootKey = client === 'zed' ? 'context_servers' : 'mcpServers';
+  const rootKey = JSON_ROOT_KEY_BY_CLIENT[client] ?? 'mcpServers';
   const group = asPlainObject(existing[rootKey]);
   group[MCP_SERVER_KEY] = { command: 'npx', args: [...npxArgs], env: ENV_PLACEHOLDERS };
   return `${JSON.stringify({ ...existing, [rootKey]: group }, null, 2)}\n`;

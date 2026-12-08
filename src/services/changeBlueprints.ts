@@ -15,6 +15,7 @@ export const BLUEPRINT_NAMES = [
   'dhcp_static_lease',
   'dns_static_record',
   'ntp_client_hardening',
+  'remote_syslog_siem',
 ] as const;
 
 export type BlueprintName = (typeof BLUEPRINT_NAMES)[number];
@@ -43,7 +44,7 @@ export class ChangeBlueprintError extends Error {
   }
 }
 
-const SAFE_IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/;
+const SAFE_IDENT_RE = /^[A-Za-z0-9][A-Za-z0-9._+-]{0,63}$/;
 const ROUTEROS_ID_RE = /^\*[0-9A-Fa-f]+$/;
 const STRICT_IPV4_CHARS_RE = /^[\d.]+$/;
 const STRICT_IP_CHARS_RE = /^[0-9a-fA-F.:]+$/;
@@ -259,6 +260,30 @@ function isValidIpOrHostname(value: string): boolean {
   return isValidStrictIp(value) || isValidHostname(value);
 }
 
+const UNSPECIFIED_OR_LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
+  '0.0.0.0',
+  '::',
+  '::1',
+  '0:0:0:0:0:0:0:0',
+  '0:0:0:0:0:0:0:1',
+  'localhost',
+]);
+
+function isLoopbackOrUnspecifiedTarget(lower: string): boolean {
+  if (UNSPECIFIED_OR_LOOPBACK_HOSTS.has(lower)) {
+    return true;
+  }
+  return lower.startsWith('127.') || lower.startsWith('::ffff:127.');
+}
+
+export function isValidNonLoopbackSyslogTarget(value: string): boolean {
+  const trimmed = value.trim();
+  if (!isValidIpOrHostname(trimmed)) {
+    return false;
+  }
+  return !isLoopbackOrUnspecifiedTarget(trimmed.toLowerCase());
+}
+
 const SAFE_IDENT_SCHEMA = z
   .string()
   .min(1)
@@ -415,6 +440,27 @@ const DNS_STATIC_RECORD_SCHEMA = z
   })
   .strict();
 
+const SYSLOG_TARGET_SCHEMA = z
+  .string()
+  .refine(
+    isValidNonLoopbackSyslogTarget,
+    'Must be a valid non-loopback IPv4/IPv6 literal or RFC 1123 hostname.'
+  );
+
+const REMOTE_SYSLOG_SIEM_SCHEMA = z
+  .object({
+    action_name: SAFE_IDENT_SCHEMA.default('siem'),
+    remote_address: SYSLOG_TARGET_SCHEMA,
+    remote_port: z.number().int().min(1).max(65535).default(514),
+    topics: z
+      .array(z.enum(['critical', 'error', 'warning', 'account']))
+      .min(1)
+      .max(4)
+      .default(['critical', 'error', 'account']),
+    bsd_syslog: z.boolean().default(true),
+  })
+  .strict();
+
 const NTP_CLIENT_HARDENING_SCHEMA = z
   .object({
     servers: z.array(IP_OR_HOSTNAME_SCHEMA).min(1).max(4),
@@ -452,14 +498,30 @@ function parseBlueprintParams<T>(
 
 type FirewallAddressListInput = z.infer<typeof FIREWALL_ADDRESS_LIST_SCHEMA>;
 
-function assertAddressListRemoveId(itemId: string | undefined): string {
-  if (!itemId) {
+function hasAddressListAddOnlyFields(data: FirewallAddressListInput): boolean {
+  return (
+    data.list !== undefined ||
+    data.address !== undefined ||
+    data.timeout !== undefined ||
+    data.disabled !== undefined ||
+    data.comment !== undefined
+  );
+}
+
+function assertAddressListRemoveParams(data: FirewallAddressListInput): string {
+  if (!data.item_id) {
     throw new ChangeBlueprintError(
       'INVALID_BLUEPRINT_PARAMS',
       'firewall_address_list_entry requires item_id when action="remove".'
     );
   }
-  return itemId;
+  if (hasAddressListAddOnlyFields(data)) {
+    throw new ChangeBlueprintError(
+      'INVALID_BLUEPRINT_PARAMS',
+      'firewall_address_list_entry forbids add-only fields (list, address, timeout, disabled, comment) when action="remove".'
+    );
+  }
+  return data.item_id;
 }
 
 function resolveIpVersionFamily(ipVersion: 'ipv4' | 'ipv6'): IpVersionFamily {
@@ -495,7 +557,7 @@ function compileFirewallAddressList(raw: Record<string, unknown>): SafeModeStepI
   const menu =
     data.ip_version === 'ipv6' ? 'ipv6/firewall/address-list' : 'ip/firewall/address-list';
   if (data.action === 'remove') {
-    const id = assertAddressListRemoveId(data.item_id);
+    const id = assertAddressListRemoveParams(data);
     return [{ rosPath: `${menu}/${id}`, httpMethod: 'DELETE', payload: {} }];
   }
   const { list, address } = assertAddressListAddParams(data);
@@ -586,6 +648,9 @@ function compileNatPortForward(raw: Record<string, unknown>): SafeModeStepInput[
     'to-addresses': data.to_addresses,
   };
   assignNatOptionalFields(payload, data);
+  if (data.place_before !== undefined) {
+    return [{ rosPath: 'ip/firewall/nat/add', httpMethod: 'POST', payload }];
+  }
   return [{ rosPath: 'ip/firewall/nat', httpMethod: 'PUT', payload }];
 }
 
@@ -615,51 +680,80 @@ function compileDhcpStaticLease(raw: Record<string, unknown>): SafeModeStepInput
   return [{ rosPath: 'ip/dhcp-server/lease', httpMethod: 'PUT', payload }];
 }
 
-function assertValidDnsA(address: string | undefined): void {
-  if (!address || !isValidStrictIpv4(address)) {
+type DnsStaticRecordInput = z.infer<typeof DNS_STATIC_RECORD_SCHEMA>;
+
+function assertNoForbiddenDnsFields(forbiddenPresent: boolean, message: string): void {
+  if (forbiddenPresent) {
+    throw new ChangeBlueprintError('INVALID_BLUEPRINT_PARAMS', message);
+  }
+}
+
+function assertValidDnsA(data: DnsStaticRecordInput): void {
+  if (!data.address || !isValidStrictIpv4(data.address)) {
     throw new ChangeBlueprintError(
       'INVALID_BLUEPRINT_PARAMS',
       'dns_static_record type="A" requires a strict IPv4 address.'
     );
   }
+  assertNoForbiddenDnsFields(
+    data.cname !== undefined || data.text !== undefined,
+    'dns_static_record type="A" forbids cname and text fields.'
+  );
 }
 
-function assertValidDnsAaaa(address: string | undefined): void {
-  if (!address || !isValidStrictIpv6(address)) {
+function assertValidDnsAaaa(data: DnsStaticRecordInput): void {
+  if (!data.address || !isValidStrictIpv6(data.address)) {
     throw new ChangeBlueprintError(
       'INVALID_BLUEPRINT_PARAMS',
       'dns_static_record type="AAAA" requires a strict IPv6 address.'
     );
   }
+  assertNoForbiddenDnsFields(
+    data.cname !== undefined || data.text !== undefined,
+    'dns_static_record type="AAAA" forbids cname and text fields.'
+  );
 }
 
-type DnsStaticRecordInput = z.infer<typeof DNS_STATIC_RECORD_SCHEMA>;
-
-function assertValidDnsNonAddress(data: DnsStaticRecordInput): void {
-  if (data.type === 'CNAME' && !data.cname) {
+function assertValidDnsCname(data: DnsStaticRecordInput): void {
+  if (!data.cname) {
     throw new ChangeBlueprintError(
       'INVALID_BLUEPRINT_PARAMS',
       'dns_static_record type="CNAME" requires cname target hostname.'
     );
   }
-  if (data.type === 'TXT' && !data.text) {
+  assertNoForbiddenDnsFields(
+    data.address !== undefined || data.text !== undefined,
+    'dns_static_record type="CNAME" forbids address and text fields.'
+  );
+}
+
+function assertValidDnsTxt(data: DnsStaticRecordInput): void {
+  if (!data.text) {
     throw new ChangeBlueprintError(
       'INVALID_BLUEPRINT_PARAMS',
       'dns_static_record type="TXT" requires text value.'
     );
   }
+  assertNoForbiddenDnsFields(
+    data.address !== undefined || data.cname !== undefined,
+    'dns_static_record type="TXT" forbids address and cname fields.'
+  );
 }
 
 function assertValidDnsTarget(data: DnsStaticRecordInput): void {
   if (data.type === 'A') {
-    assertValidDnsA(data.address);
+    assertValidDnsA(data);
     return;
   }
   if (data.type === 'AAAA') {
-    assertValidDnsAaaa(data.address);
+    assertValidDnsAaaa(data);
     return;
   }
-  assertValidDnsNonAddress(data);
+  if (data.type === 'CNAME') {
+    assertValidDnsCname(data);
+    return;
+  }
+  assertValidDnsTxt(data);
 }
 
 function compileDnsStaticRecord(raw: Record<string, unknown>): SafeModeStepInput[] {
@@ -684,6 +778,32 @@ function compileNtpClientHardening(raw: Record<string, unknown>): SafeModeStepIn
   };
   assignOptional(payload, 'vrf', data.vrf);
   return [{ rosPath: 'system/ntp/client/set', httpMethod: 'POST', payload }];
+}
+
+function compileRemoteSyslogSiem(raw: Record<string, unknown>): SafeModeStepInput[] {
+  const data = parseBlueprintParams('remote_syslog_siem', REMOTE_SYSLOG_SIEM_SCHEMA, raw);
+  return [
+    {
+      rosPath: 'system/logging/action',
+      httpMethod: 'PUT',
+      payload: {
+        name: data.action_name,
+        target: 'remote',
+        remote: data.remote_address,
+        'remote-port': String(data.remote_port),
+        'bsd-syslog': formatRouterOsBool(data.bsd_syslog),
+      },
+    },
+    {
+      rosPath: 'system/logging',
+      httpMethod: 'PUT',
+      payload: {
+        topics: data.topics.join(','),
+        action: data.action_name,
+        disabled: 'false',
+      },
+    },
+  ];
 }
 
 interface BlueprintSpec {
@@ -789,6 +909,17 @@ const BLUEPRINT_REGISTRY: Readonly<Record<BlueprintName, BlueprintSpec>> = Objec
       optional_params: ['enabled', 'mode', 'vrf'],
     },
     compile: compileNtpClientHardening,
+  },
+  remote_syslog_siem: {
+    descriptor: {
+      name: 'remote_syslog_siem',
+      summary:
+        'Configure a non-loopback remote SIEM syslog target in /system/logging/action and bind security topics in /system/logging.',
+      target_menus: ['system/logging/action', 'system/logging'],
+      required_params: ['remote_address'],
+      optional_params: ['action_name', 'remote_port', 'topics', 'bsd_syslog'],
+    },
+    compile: compileRemoteSyslogSiem,
   },
 });
 

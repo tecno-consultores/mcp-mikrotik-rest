@@ -164,6 +164,8 @@ const TOOLSET_PROFILE_SCHEMA = z.enum(TOOLSET_PROFILE_NAMES);
 export interface HttpRuntimeConfig {
   readonly host: string;
   readonly port: number;
+  readonly publicUrl?: string;
+  readonly requestTimeoutMs: number;
   readonly bearerToken?: string;
   readonly scopedTokensFile?: string;
   readonly jwtPubkeyPath?: string;
@@ -187,11 +189,8 @@ export interface RuntimeEnvConfig {
   readonly baselinePubkeyPath?: string;
   readonly nvdApiKey?: string;
   readonly logLevel: LogLevel;
-  readonly httpScopedTokensFile?: string;
-  readonly httpJwtPubkeyPath?: string;
-  readonly httpJwtIssuer?: string;
-  readonly httpJwtAudience?: string;
   readonly otlpEndpoint?: string;
+  readonly otlpHeaders?: Readonly<Record<string, string>>;
   readonly http: HttpRuntimeConfig;
 }
 
@@ -234,6 +233,71 @@ function parseToolsetProfile(raw: string | undefined): ToolsetProfileName {
 
 function isNonEmptyOtlpRaw(raw: string | undefined): raw is string {
   return raw !== undefined && (hasControlCharacters(raw) || raw.trim() !== '');
+}
+
+const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
+
+function parseOtlpHeaderPair(rawPair: string): readonly [string, string] {
+  const eqIdx = rawPair.indexOf('=');
+  if (eqIdx <= 0) {
+    throw new ConfigValidationError(`Invalid MCP_OTLP_HEADERS entry '${rawPair}'; expected k=v.`);
+  }
+  const key = rawPair.slice(0, eqIdx).trim().toLowerCase();
+  const value = rawPair.slice(eqIdx + 1).trim();
+  if (!HEADER_NAME_RE.test(key) || value.length === 0) {
+    throw new ConfigValidationError(`Invalid MCP_OTLP_HEADERS key/value in '${rawPair}'.`);
+  }
+  return [key, value];
+}
+
+function isBlankOptionalValue(raw: string | undefined): boolean {
+  return raw === undefined || (!hasControlCharacters(raw) && raw.trim() === '');
+}
+
+function parseOptionalOtlpHeaders(
+  raw: string | undefined
+): Readonly<Record<string, string>> | undefined {
+  if (isBlankOptionalValue(raw)) {
+    return undefined;
+  }
+  assertNoControlChars(raw!, 'MCP_OTLP_HEADERS');
+  const pairs = raw!
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+  const out: Record<string, string> = {};
+  for (const part of pairs) {
+    const [key, value] = parseOtlpHeaderPair(part);
+    out[key] = value;
+  }
+  return Object.keys(out).length > 0 ? out : undefined;
+}
+
+function parseUrlOrThrow(cleaned: string): URL {
+  try {
+    return new URL(cleaned);
+  } catch {
+    throw new ConfigValidationError(`Invalid MCP_HTTP_PUBLIC_URL '${cleaned}'.`);
+  }
+}
+
+function isValidPublicHttpUrl(parsed: URL): boolean {
+  const validScheme = parsed.protocol === 'https:' || parsed.protocol === 'http:';
+  return validScheme && parsed.username === '' && parsed.password === '';
+}
+
+function parseOptionalPublicUrl(raw: string | undefined): string | undefined {
+  const cleaned = parseOptionalClean(raw, 'MCP_HTTP_PUBLIC_URL');
+  if (cleaned === undefined) {
+    return undefined;
+  }
+  const parsed = parseUrlOrThrow(cleaned);
+  if (!isValidPublicHttpUrl(parsed)) {
+    throw new ConfigValidationError(
+      'MCP_HTTP_PUBLIC_URL must use http(s):// without embedded credentials.'
+    );
+  }
+  return parsed.origin;
 }
 
 function parseOptionalOtlpEndpoint(raw: string | undefined): string | undefined {
@@ -337,12 +401,20 @@ function parseHttpConfig(
 ): HttpRuntimeConfig {
   const host = parseOptionalClean(env.MCP_HTTP_HOST, 'MCP_HTTP_HOST') ?? '127.0.0.1';
   const port = cliPort ?? parsePortNumber(env.MCP_HTTP_PORT, 'MCP_HTTP_PORT') ?? 3000;
+  const publicUrl = parseOptionalPublicUrl(env.MCP_HTTP_PUBLIC_URL);
+  const requestTimeoutMs = parseBoundedInt(
+    env.MCP_HTTP_REQUEST_TIMEOUT_MS,
+    { defaultValue: 60_000, min: 100, max: 300_000 },
+    'MCP_HTTP_REQUEST_TIMEOUT_MS'
+  );
   const bearerToken = parseOptionalClean(env.MCP_HTTP_BEARER_TOKEN, 'MCP_HTTP_BEARER_TOKEN');
   const allowedCidrs = parseOptionalClean(env.MCP_HTTP_ALLOWED_CIDRS, 'MCP_HTTP_ALLOWED_CIDRS');
   const auditLogPath = parseOptionalPath(env.MCP_HTTP_AUDIT_LOG_PATH, 'MCP_HTTP_AUDIT_LOG_PATH');
   return {
     host,
     port,
+    ...optionalProp('publicUrl', publicUrl),
+    requestTimeoutMs,
     ...optionalProp('bearerToken', bearerToken),
     ...optionalProp('scopedTokensFile', authFields.scopedTokensFile),
     ...optionalProp('jwtPubkeyPath', authFields.jwtPubkeyPath),
@@ -399,11 +471,8 @@ export function parseRuntimeEnv(
     ),
     ...optionalProp('nvdApiKey', parseOptionalClean(env.NVD_API_KEY, 'NVD_API_KEY')),
     logLevel: parseLogLevel(env.LOG_LEVEL),
-    ...optionalProp('httpScopedTokensFile', httpAuth.scopedTokensFile),
-    ...optionalProp('httpJwtPubkeyPath', httpAuth.jwtPubkeyPath),
-    ...optionalProp('httpJwtIssuer', httpAuth.jwtIssuer),
-    ...optionalProp('httpJwtAudience', httpAuth.jwtAudience),
     ...optionalProp('otlpEndpoint', parseOptionalOtlpEndpoint(env.MCP_OTLP_ENDPOINT)),
+    ...optionalProp('otlpHeaders', parseOptionalOtlpHeaders(env.MCP_OTLP_HEADERS)),
     http: parseHttpConfig(env, httpAuth, cliOptions.httpPort),
   };
 }

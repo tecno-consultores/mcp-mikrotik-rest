@@ -139,17 +139,24 @@ export function resolveJsonClientRelPath(
   return JSON_CLIENT_RESOLVERS[client](platform);
 }
 
+const JSON_CLIENT_FALLBACKS: Readonly<Partial<Record<JsonMcpClient, string>>> = Object.freeze({
+  antigravity: ANTIGRAVITY_FALLBACK_REL,
+  cline: CLINE_CLI_REL,
+  'kilo-code': KILO_CODE_GLOBAL_REL,
+});
+
 export function resolveActiveJsonClientRelPath(
   client: JsonMcpClient,
   homeDir: string,
   platform: NodeJS.Platform = process.platform
 ): string {
   const canonical = resolveJsonClientRelPath(client, platform);
+  const fallback = JSON_CLIENT_FALLBACKS[client];
   const needsFallback =
-    client === 'antigravity' &&
+    fallback !== undefined &&
     !fs.existsSync(path.join(homeDir, canonical)) &&
-    fs.existsSync(path.join(homeDir, ANTIGRAVITY_FALLBACK_REL));
-  return needsFallback ? ANTIGRAVITY_FALLBACK_REL : canonical;
+    fs.existsSync(path.join(homeDir, fallback));
+  return needsFallback ? fallback : canonical;
 }
 
 export function getDoctorIdeMcpTargets(

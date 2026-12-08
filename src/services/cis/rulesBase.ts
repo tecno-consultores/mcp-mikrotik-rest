@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import { parseRouterOsBool, parseRouterOsNumber } from '../../mikrotik/normalizers.js';
+import { isValidNonLoopbackSyslogTarget } from '../changeBlueprints.js';
 import {
   hasNonEmptyRestriction,
   isEnabledOrAuto,
@@ -103,32 +104,78 @@ function hasWeakTlsVersion(svc: Record<string, unknown>): boolean {
   return tlsVer === '' || !STRONG_TLS_VERSIONS.has(tlsVer);
 }
 
-function isTlsServiceMisconfigured(svc: Record<string, unknown>): boolean {
-  const cert = readStr(svc, 'certificate');
-  return cert === '' || cert === 'none' || hasWeakTlsVersion(svc);
+function isWeakRsaCert(cert: Record<string, unknown>): boolean {
+  const keyType = readStr(cert, 'key-type').toLowerCase();
+  const keySize = parseRouterOsNumber(cert['key-size']);
+  return (keyType === '' || keyType === 'rsa') && keySize !== null && keySize < 2048;
+}
+
+function isCertificateUnhealthy(cert: Record<string, unknown> | undefined): boolean {
+  if (!cert) {
+    return false;
+  }
+  return parseRouterOsBool(cert.expired) || parseRouterOsBool(cert.revoked) || isWeakRsaCert(cert);
+}
+
+function indexCertificatesByName(
+  rows: readonly Record<string, unknown>[]
+): Map<string, Record<string, unknown>> {
+  const map = new Map<string, Record<string, unknown>>();
+  for (const row of rows) {
+    const name = readStr(row, 'name');
+    if (name.length > 0) {
+      map.set(name, row);
+    }
+  }
+  return map;
+}
+
+function isTlsServiceMisconfigured(
+  svc: Record<string, unknown>,
+  certsByName: ReadonlyMap<string, Record<string, unknown>>
+): boolean {
+  const certName = readStr(svc, 'certificate');
+  if (certName === '' || certName === 'none' || hasWeakTlsVersion(svc)) {
+    return true;
+  }
+  return isCertificateUnhealthy(certsByName.get(certName));
+}
+
+async function fetchCertIndexForCis105(
+  ctx: CisAuditContext
+): Promise<Map<string, Record<string, unknown>>> {
+  const rows = await ctx.client
+    .print<Record<string, unknown>>('certificate', {
+      proplist: ['.id', 'name', 'expired', 'revoked', 'key-type', 'key-size'],
+    })
+    .catch(() => []);
+  return indexCertificatesByName(rows);
 }
 
 async function evalCis105(
   ctx: CisAuditContext,
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
-  const services = await ctx.client.print<Record<string, unknown>>('ip/service');
+  const [services, certsByName] = await Promise.all([
+    ctx.client.print<Record<string, unknown>>('ip/service'),
+    fetchCertIndexForCis105(ctx),
+  ]);
   const activeTls = services.filter(
     (s) => TLS_SERVICES.has(readStr(s, 'name')) && isNonDynamicActive(s)
   );
-  const bad = activeTls.filter(isTlsServiceMisconfigured);
+  const bad = activeTls.filter((s) => isTlsServiceMisconfigured(s, certsByName));
   if (bad.length > 0) {
     return makeFinding(
       meta,
       'FAIL',
-      'Encrypted management service missing valid TLS certificate or allows weak TLS version.',
+      'Encrypted management service missing valid/healthy TLS certificate or allows weak TLS version.',
       bad
     );
   }
   return makeFinding(
     meta,
     'PASS',
-    'Active TLS management services enforce certificates and modern TLS.',
+    'Active TLS management services enforce healthy certificates and modern TLS.',
     activeTls
   );
 }
@@ -298,12 +345,43 @@ async function evalCis114(
   );
 }
 
-function hasConfiguredRemoteSyslog(action: Record<string, unknown>): boolean {
-  if (readStr(action, 'target') !== 'remote') {
+const SECURITY_SYSLOG_TOPICS: ReadonlySet<string> = new Set([
+  'critical',
+  'error',
+  'account',
+  'system',
+]);
+
+function extractRuleTopicTokens(rule: Record<string, unknown>): string[] {
+  const raw = rule.topics;
+  const list = Array.isArray(raw) ? raw.map(String) : readStr(rule, 'topics').split(',');
+  return list.map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0);
+}
+
+function hasSecuritySyslogTopics(rule: Record<string, unknown>): boolean {
+  const tokens = extractRuleTopicTokens(rule);
+  if (tokens.includes('!critical')) {
     return false;
   }
-  const remote = readStr(action, 'remote');
-  return remote !== '' && remote !== '0.0.0.0' && remote !== '::';
+  return tokens.some((tok) => SECURITY_SYSLOG_TOPICS.has(tok));
+}
+
+function hasConfiguredRemoteSyslog(action: Record<string, unknown>): boolean {
+  if (!isNonDynamicActive(action) || readStr(action, 'target') !== 'remote') {
+    return false;
+  }
+  return isValidNonLoopbackSyslogTarget(readStr(action, 'remote'));
+}
+
+function isActiveSecuritySyslogRule(
+  rule: Record<string, unknown>,
+  remoteNames: ReadonlySet<string>
+): boolean {
+  return (
+    isNonDynamicActive(rule) &&
+    remoteNames.has(readStr(rule, 'action')) &&
+    hasSecuritySyslogTopics(rule)
+  );
 }
 
 async function evalCis115(
@@ -316,24 +394,22 @@ async function evalCis115(
   ]);
   const remotes = actions.filter(hasConfiguredRemoteSyslog);
   const remoteNames = new Set(remotes.map((a) => readStr(a, 'name')).filter(Boolean));
-  const activeRules = rules.filter(
-    (r) => !parseRouterOsBool(r.disabled) && remoteNames.has(readStr(r, 'action'))
-  );
+  const activeRules = rules.filter((r) => isActiveSecuritySyslogRule(r, remoteNames));
   if (remotes.length === 0) {
-    return makeFinding(meta, 'FAIL', 'No remote syslog target configured.');
+    return makeFinding(meta, 'FAIL', 'No valid non-loopback remote syslog target configured.');
   }
   if (activeRules.length === 0) {
     return makeFinding(
       meta,
       'FAIL',
-      'Remote syslog action exists but no active /system/logging rule sends logs to it.',
+      'Remote syslog action exists but no active /system/logging rule sends critical/error/account logs to it.',
       remotes
     );
   }
   return makeFinding(
     meta,
     'PASS',
-    'Remote syslog target configured and bound to logging rule(s).',
+    'Remote syslog target configured and bound to security logging rule(s).',
     [...remotes, ...activeRules]
   );
 }
@@ -347,12 +423,16 @@ function hasNoAddressOrPortScope(rule: Record<string, unknown>): boolean {
   );
 }
 
+function hasNoInterfaceScope(rule: Record<string, unknown>): boolean {
+  return readStr(rule, 'in-interface') === '' && readStr(rule, 'in-interface-list') === '';
+}
+
 function hasNoProtoOrInterfaceScope(rule: Record<string, unknown>): boolean {
   return (
     readStr(rule, 'protocol') === '' &&
     readStr(rule, 'connection-state') === '' &&
     readStr(rule, 'dst-port') === '' &&
-    readStr(rule, 'in-interface') === ''
+    hasNoInterfaceScope(rule)
   );
 }
 
@@ -367,7 +447,7 @@ function isUnscopedInputRule(rule: Record<string, unknown>, action: string): boo
 }
 
 function isDropShadowedByAccept(dropIdx: number, acceptAllIdx: number): boolean {
-  return acceptAllIdx !== -1 && (dropIdx === -1 || acceptAllIdx < dropIdx);
+  return dropIdx !== -1 && acceptAllIdx !== -1 && acceptAllIdx < dropIdx;
 }
 
 async function evalCis116(
@@ -376,9 +456,7 @@ async function evalCis116(
 ): Promise<CisDirectiveFinding> {
   const rules = await ctx.client.print<Record<string, unknown>>('ip/firewall/filter');
   const dropIdx = rules.findIndex((r) => isUnscopedInputRule(r, 'drop'));
-  const acceptAllIdx = rules.findIndex(
-    (r) => isUnscopedInputRule(r, 'accept') && readStr(r, 'in-interface-list') === ''
-  );
+  const acceptAllIdx = rules.findIndex((r) => isUnscopedInputRule(r, 'accept'));
   const shadowed = isDropShadowedByAccept(dropIdx, acceptAllIdx);
   if (dropIdx !== -1 && !shadowed) {
     return makeFinding(meta, 'PASS', 'Explicit non-dynamic default input drop rule present.', [

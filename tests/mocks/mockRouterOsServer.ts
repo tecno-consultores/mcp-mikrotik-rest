@@ -3,9 +3,11 @@
 
 import { execFileSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
+import * as dgram from 'node:dgram';
 import * as fs from 'node:fs';
 import * as https from 'node:https';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import {
@@ -36,6 +38,30 @@ const CHR_UNSUPPORTED_PREFIXES = [
   'system/health',
 ];
 
+const STRICT_SINGLETON_MENUS = new Set<string>([
+  'ip/dns',
+  'system/ntp/client',
+  'ip/settings',
+  'ipv6/settings',
+  'ip/ssh',
+  'user/settings',
+  'ip/proxy',
+  'ip/socks',
+  'tool/romon',
+  'tool/bandwidth-server',
+  'ip/neighbor/discovery-settings',
+  'ip/cloud',
+  'ip/smb',
+  'ip/upnp',
+  'snmp',
+  'system/identity',
+  'system/clock',
+  'system/routerboard/settings',
+  'tool/mac-server',
+  'tool/mac-server/mac-winbox',
+  'tool/mac-server/ping',
+]);
+
 function asStr(value: unknown, fallback = ''): string {
   if (typeof value === 'string') {
     return value;
@@ -56,6 +82,44 @@ function isValidRpnToken(token: string): boolean {
     token.startsWith('<') ||
     token.startsWith('>')
   );
+}
+
+function compareNumericOrLexical(actualRaw: unknown, expectedRaw: string, op: '<' | '>'): boolean {
+  const actualStr = asStr(actualRaw);
+  const actualNum = Number(actualStr);
+  const expectedNum = Number(expectedRaw);
+  if (
+    actualStr !== '' &&
+    expectedRaw !== '' &&
+    Number.isFinite(actualNum) &&
+    Number.isFinite(expectedNum)
+  ) {
+    return op === '<' ? actualNum < expectedNum : actualNum > expectedNum;
+  }
+  return op === '<' ? actualStr < expectedRaw : actualStr > expectedRaw;
+}
+
+function evaluateRpnComparison(row: MockRow, token: string): boolean {
+  const op = token[0] as '<' | '>';
+  const rest = token.slice(1);
+  const eqIdx = rest.indexOf('=');
+  if (eqIdx === -1) {
+    return false;
+  }
+  const key = rest.slice(0, eqIdx);
+  const expected = rest.slice(eqIdx + 1);
+  return compareNumericOrLexical(row[key], expected, op);
+}
+
+function evaluateRpnEquality(row: MockRow, token: string): boolean {
+  const rest = token.slice(1);
+  const eqIdx = rest.indexOf('=');
+  if (eqIdx === -1) {
+    return Boolean(row[rest]);
+  }
+  const key = rest.slice(0, eqIdx);
+  const expected = rest.slice(eqIdx + 1);
+  return asStr(row[key]) === expected;
 }
 
 function evaluateRpnQuery(row: MockRow, query: readonly string[]): boolean {
@@ -79,15 +143,9 @@ function evaluateRpnQuery(row: MockRow, query: readonly string[]): boolean {
       const key = token.slice(1);
       stack.push(Object.hasOwn(row, key) && row[key] !== undefined && row[key] !== '');
     } else if (token.startsWith('=')) {
-      const rest = token.slice(1);
-      const eqIdx = rest.indexOf('=');
-      if (eqIdx === -1) {
-        stack.push(Boolean(row[rest]));
-      } else {
-        const key = rest.slice(0, eqIdx);
-        const expected = rest.slice(eqIdx + 1);
-        stack.push(asStr(row[key]) === expected);
-      }
+      stack.push(evaluateRpnEquality(row, token));
+    } else if (token.startsWith('<') || token.startsWith('>')) {
+      stack.push(evaluateRpnComparison(row, token));
     } else {
       stack.push(false);
     }
@@ -117,6 +175,292 @@ function projectProplist(row: MockRow, proplist: unknown): MockRow {
   return out;
 }
 
+function unescapeRouterOsValue(raw: string): string {
+  const trimmed = raw.trim();
+  if (trimmed.length >= 2 && trimmed.startsWith('"') && trimmed.endsWith('"')) {
+    return trimmed
+      .slice(1, -1)
+      .replaceAll('\\"', '"')
+      .replaceAll('\\$', '$')
+      .replaceAll('\\\\', '\\');
+  }
+  return trimmed;
+}
+
+function splitTopLevelSemicolons(script: string): string[] {
+  const parts: string[] = [];
+  let current = '';
+  let depthBrace = 0;
+  let depthBracket = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (const ch of script) {
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inQuotes) {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      current += ch;
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === '{') depthBrace += 1;
+      else if (ch === '}') depthBrace = Math.max(0, depthBrace - 1);
+      else if (ch === '[') depthBracket += 1;
+      else if (ch === ']') depthBracket = Math.max(0, depthBracket - 1);
+      else if (ch === ';' && depthBrace === 0 && depthBracket === 0) {
+        const trimmed = current.trim();
+        if (trimmed.length > 0) parts.push(trimmed);
+        current = '';
+        continue;
+      }
+    }
+    current += ch;
+  }
+  const tail = current.trim();
+  if (tail.length > 0) parts.push(tail);
+  return parts;
+}
+
+function extractBalancedBlock(
+  src: string,
+  openIndex: number
+): { readonly content: string; readonly endIndex: number } | null {
+  if (src[openIndex] !== '{') {
+    return null;
+  }
+  let depth = 0;
+  let inQuotes = false;
+  let escaped = false;
+  for (let i = openIndex; i < src.length; i += 1) {
+    const ch = src[i]!;
+    if (escaped) {
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inQuotes) {
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === '{') depth += 1;
+      else if (ch === '}') {
+        depth -= 1;
+        if (depth === 0) {
+          return { content: src.slice(openIndex + 1, i), endIndex: i };
+        }
+      }
+    }
+  }
+  return null;
+}
+
+function parseIfCondition(trimmed: string): {
+  readonly menu: string;
+  readonly findExpr: string;
+  readonly operator: '=' | '>';
+  readonly threshold: number;
+  readonly afterDoIdx: number;
+} | null {
+  const m =
+    /^:if\s*\(\[:len\s+\[\/([a-zA-Z0-9/_-]+)\s+find\s+([^\]]+)\]\]\s*([=>])\s*(\d+)\)\s*do=/.exec(
+      trimmed
+    );
+  if (!m) {
+    return null;
+  }
+  return {
+    menu: m[1]!,
+    findExpr: `[find ${m[2]!.trim()}]`,
+    operator: m[3] as '=' | '>',
+    threshold: Number.parseInt(m[4]!, 10),
+    afterDoIdx: m[0].length,
+  };
+}
+
+function parseIfStatement(trimmed: string): {
+  readonly menu: string;
+  readonly findExpr: string;
+  readonly operator: '=' | '>';
+  readonly threshold: number;
+  readonly thenBody: string;
+  readonly elseBody?: string;
+} | null {
+  const cond = parseIfCondition(trimmed);
+  if (!cond) {
+    return null;
+  }
+  const thenBlock = extractBalancedBlock(trimmed, cond.afterDoIdx);
+  if (!thenBlock) {
+    return null;
+  }
+  const tail = trimmed.slice(thenBlock.endIndex + 1).trim();
+  if (!tail.startsWith('else=')) {
+    return { ...cond, thenBody: thenBlock.content };
+  }
+  const elseBlock = extractBalancedBlock(tail, 'else='.length);
+  return elseBlock
+    ? { ...cond, thenBody: thenBlock.content, elseBody: elseBlock.content }
+    : { ...cond, thenBody: thenBlock.content };
+}
+
+function unwrapDoBlock(statement: string): string[] {
+  const trimmed = statement.trim();
+  const doMatch = /^:do\s*\{([\s\S]*)\}\s*on-error=\{\s*\}$/.exec(trimmed);
+  if (doMatch?.[1] !== undefined) {
+    return splitTopLevelSemicolons(doMatch[1]).flatMap(unwrapDoBlock);
+  }
+  return [trimmed];
+}
+
+function parseRollbackBlocks(onEvent: string): string[] {
+  return splitTopLevelSemicolons(onEvent).flatMap(unwrapDoBlock);
+}
+
+function tokenizeCliArgs(input: string): string[] {
+  const tokens: string[] = [];
+  let current = '';
+  let inQuotes = false;
+  let depthBracket = 0;
+  let escaped = false;
+  for (const ch of input) {
+    if (escaped) {
+      current += ch;
+      escaped = false;
+      continue;
+    }
+    if (ch === '\\' && inQuotes) {
+      current += ch;
+      escaped = true;
+      continue;
+    }
+    if (ch === '"') {
+      inQuotes = !inQuotes;
+      current += ch;
+      continue;
+    }
+    if (!inQuotes) {
+      if (ch === '[') depthBracket += 1;
+      else if (ch === ']') depthBracket = Math.max(0, depthBracket - 1);
+      else if (/\s/.test(ch) && depthBracket === 0) {
+        if (current.length > 0) {
+          tokens.push(current);
+          current = '';
+        }
+        continue;
+      }
+    }
+    current += ch;
+  }
+  if (current.length > 0) tokens.push(current);
+  return tokens;
+}
+
+function matchFindExpression(row: MockRow, findExpr: string): boolean {
+  const inner = findExpr
+    .replace(/^\[find\s+/i, '')
+    .replace(/\]$/, '')
+    .trim();
+  const tildeMatch = /^([a-zA-Z0-9._-]+)~(.+)$/.exec(inner);
+  if (tildeMatch) {
+    const key = tildeMatch[1]!;
+    const pattern = unescapeRouterOsValue(tildeMatch[2]!);
+    return asStr(row[key]).includes(pattern);
+  }
+  const eqMatch = /^([a-zA-Z0-9._-]+)=(.+)$/.exec(inner);
+  if (eqMatch) {
+    const key = eqMatch[1]!;
+    const expected = unescapeRouterOsValue(eqMatch[2]!);
+    return asStr(row[key]) === expected;
+  }
+  return false;
+}
+
+const CLI_BOOL_REST_KEYS = new Set<string>(['disabled', 'blackhole']);
+
+function normalizeCliAttrValue(key: string, val: string): string {
+  if (!CLI_BOOL_REST_KEYS.has(key)) {
+    return val;
+  }
+  if (val === 'yes') return 'true';
+  if (val === 'no') return 'false';
+  return val;
+}
+
+const DEFAULT_DISABLED_FALSE_MENUS = new Set<string>([
+  'ip/dns/static',
+  'ip/firewall/address-list',
+  'ip/firewall/filter',
+  'ip/route',
+  'interface/wireguard',
+  'interface/wireguard/peers',
+]);
+
+function applyRouterOsRowDefaults(menu: string, row: MockRow): void {
+  if (DEFAULT_DISABLED_FALSE_MENUS.has(menu) && !Object.hasOwn(row, 'disabled')) {
+    row.disabled = 'false';
+  }
+  if (menu !== 'interface/wireguard') {
+    return;
+  }
+  const existingPriv = typeof row['private-key'] === 'string' ? row['private-key'] : '';
+  const privateKey =
+    existingPriv.length > 0 ? existingPriv : crypto.randomBytes(32).toString('base64');
+  row['private-key'] = privateKey;
+  row['public-key'] = crypto.createHash('sha256').update(privateKey).digest('base64');
+}
+
+function parseCliKeyValueTokens(tokens: readonly string[]): {
+  readonly attrs: MockRow;
+  readonly placeBefore?: string;
+} {
+  const attrs: MockRow = {};
+  let placeBefore: string | undefined;
+  for (const tok of tokens) {
+    const eqIdx = tok.indexOf('=');
+    if (eqIdx === -1) {
+      attrs[tok] = 'true';
+      continue;
+    }
+    const key = tok.slice(0, eqIdx);
+    const val = unescapeRouterOsValue(tok.slice(eqIdx + 1));
+    if (key === 'place-before') {
+      placeBefore = val;
+    } else {
+      attrs[key] = normalizeCliAttrValue(key, val);
+    }
+  }
+  return placeBefore !== undefined ? { attrs, placeBefore } : { attrs };
+}
+
+function insertRowPositionally(
+  rows: MockRow[],
+  created: MockRow,
+  placeBefore?: string
+): { readonly ok: true } | { readonly ok: false; readonly detail: string } {
+  if (placeBefore === undefined || placeBefore === '') {
+    rows.push(created);
+    return { ok: true };
+  }
+  const idx = rows.findIndex((r) => r['.id'] === placeBefore);
+  if (idx === -1) {
+    return { ok: false, detail: `no such item (${placeBefore})` };
+  }
+  rows.splice(idx, 0, created);
+  return { ok: true };
+}
+
 function generateSelfSignedCert(): {
   readonly certDir: string;
   readonly certPath: string;
@@ -134,7 +478,9 @@ function generateSelfSignedCert(): {
       'req',
       '-x509',
       '-newkey',
-      'rsa:2048',
+      'ec',
+      '-pkeyopt',
+      'ec_paramgen_curve:prime256v1',
       '-keyout',
       keyPath,
       '-out',
@@ -156,18 +502,53 @@ function generateSelfSignedCert(): {
   return { certDir, certPath, keyPath, certPem, keyPem, fingerprintSha256 };
 }
 
+export interface SyslogSinkOverride {
+  readonly host: string;
+  readonly port: number;
+  readonly protocol: 'udp' | 'tcp';
+}
+
+function sendUdpSyslogPacket(host: string, port: number, payload: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const socket = dgram.createSocket('udp4');
+    socket.send(Buffer.from(payload, 'utf8'), port, host, (err) => {
+      socket.close();
+      if (err) {
+        reject(err);
+      } else {
+        resolve();
+      }
+    });
+  });
+}
+
+function sendTcpSyslogPacket(host: string, port: number, payload: string): Promise<void> {
+  return new Promise((resolve, reject) => {
+    const sock = net.createConnection({ host, port }, () => {
+      sock.end(`${payload}\n`, 'utf8', () => resolve());
+    });
+    sock.once('error', (err) => {
+      sock.destroy();
+      reject(err);
+    });
+  });
+}
+
 export class MockRouterOsServer {
   readonly state: MockRouterState;
   readonly requests: RecordedRequest[] = [];
   readonly username: string;
   readonly password: string;
+  private syslogSinkOverride: SyslogSinkOverride | null = null;
   chrMode: boolean;
+  strictSingletonUnset = true;
   simulateBlackoutOnPath: string | null = null;
   oversizedResponsePath: string | null = null;
   exportTruncate4k = false;
   pingDropSizeThreshold: number | null = null;
   readonly forcedStatusByPath = new Map<string, number>();
   readonly customPostHandlers = new Map<string, (body: Record<string, unknown>) => unknown>();
+  private readonly policyDeniedPaths = new Set<string>();
 
   private server: https.Server | null = null;
   private certDir = '';
@@ -198,6 +579,180 @@ export class MockRouterOsServer {
 
   get origin(): string {
     return `https://${this.host}:${this.port}`;
+  }
+
+  setSimulatedPolicyDeniedPaths(paths: readonly string[]): void {
+    this.policyDeniedPaths.clear();
+    for (const p of paths) {
+      this.policyDeniedPaths.add(p.replace(/^\/+|\/+$/g, ''));
+    }
+  }
+
+  triggerDueSchedulers(schedulerName?: string): number {
+    const schedulers = [...(this.state.tables['system/scheduler'] ?? [])];
+    let executed = 0;
+    for (const entry of schedulers) {
+      const name = asStr(entry.name);
+      if (schedulerName !== undefined && name !== schedulerName) {
+        continue;
+      }
+      if (asStr(entry.disabled) === 'true' || asStr(entry.disabled) === 'yes') {
+        continue;
+      }
+      const onEvent = asStr(entry['on-event']);
+      for (const stmt of parseRollbackBlocks(onEvent)) {
+        this.applyRollbackCommand(stmt);
+      }
+      executed += 1;
+    }
+    return executed;
+  }
+
+  private applyRollbackCommand(stmt: string): void {
+    const trimmed = stmt.trim();
+    const parsedIf = parseIfStatement(trimmed);
+    if (parsedIf) {
+      const rows = this.state.tables[parsedIf.menu] ?? [];
+      const matchCount = rows.filter((r) => matchFindExpression(r, parsedIf.findExpr)).length;
+      const holds =
+        parsedIf.operator === '='
+          ? matchCount === parsedIf.threshold
+          : matchCount > parsedIf.threshold;
+      const chosen = holds ? parsedIf.thenBody : parsedIf.elseBody;
+      if (chosen !== undefined) {
+        for (const inner of parseRollbackBlocks(chosen)) {
+          this.applyRollbackCommand(inner);
+        }
+      }
+      return;
+    }
+
+    const tokens = tokenizeCliArgs(trimmed);
+    if (tokens.length < 2 || !tokens[0]!.startsWith('/')) {
+      return;
+    }
+    const menu = tokens[0]!.slice(1);
+    const verb = tokens[1]!;
+    const rest = tokens.slice(2);
+
+    if (verb === 'add') {
+      this.applyCliAdd(menu, rest);
+    } else if (verb === 'set') {
+      this.applyCliSet(menu, rest);
+    } else if (verb === 'remove') {
+      this.applyCliRemove(menu, rest);
+    } else if (verb === 'unset') {
+      this.applyCliUnset(menu, rest);
+    }
+  }
+
+  setSyslogSinkOverride(sink: SyslogSinkOverride | null): void {
+    this.syslogSinkOverride = sink;
+  }
+
+  async emitSyslogEvent(topics: string, message: string): Promise<void> {
+    const actions = this.state.tables['system/logging/action'] ?? [];
+    const rules = this.state.tables['system/logging'] ?? [];
+    const incomingTopics = topics
+      .split(',')
+      .map((t) => t.trim().toLowerCase())
+      .filter(Boolean);
+    const matchingRule = rules.find((r) => {
+      if (asStr(r.disabled) === 'true') {
+        return false;
+      }
+      const ruleTopics = asStr(r.topics)
+        .split(',')
+        .map((t) => t.trim().toLowerCase());
+      return incomingTopics.some((t) => ruleTopics.includes(t));
+    });
+    if (!matchingRule) {
+      return;
+    }
+    const actionName = asStr(matchingRule.action);
+    const remoteAction = actions.find(
+      (a) => asStr(a.name) === actionName && asStr(a.target) === 'remote'
+    );
+    if (!remoteAction) {
+      return;
+    }
+    const host = this.syslogSinkOverride?.host ?? asStr(remoteAction.remote);
+    const port = this.syslogSinkOverride?.port ?? Number(asStr(remoteAction['remote-port'], '514'));
+    const protocol = this.syslogSinkOverride?.protocol ?? 'udp';
+    if (host !== '127.0.0.1' && host !== '::1') {
+      return;
+    }
+    const identity = asStr(this.state.singletons['system/identity']?.name, 'MikroTik');
+    const bsd = asStr(remoteAction['bsd-syslog'], 'true') === 'true';
+    const packet = bsd
+      ? `<134>${new Date().toISOString()} ${identity} ${topics}: ${message}`
+      : `<134>1 ${new Date().toISOString()} ${identity} routeros - - [${topics}] ${message}`;
+    if (protocol === 'tcp') {
+      await sendTcpSyslogPacket(host, port, packet);
+    } else {
+      await sendUdpSyslogPacket(host, port, packet);
+    }
+  }
+
+  private applyCliAdd(menu: string, rest: readonly string[]): void {
+    const rows = this.state.tables[menu] ?? [];
+    const { attrs, placeBefore } = parseCliKeyValueTokens(rest);
+    const newId = `*${(++this.state.nextIdCounter).toString(16).toUpperCase()}`;
+    const created: MockRow = { '.id': newId, ...attrs };
+    applyRouterOsRowDefaults(menu, created);
+    insertRowPositionally(rows, created, placeBefore);
+    this.state.tables[menu] = rows;
+  }
+
+  private applyCliSet(menu: string, rest: readonly string[]): void {
+    const hasFind = rest[0]?.startsWith('[find ') ?? false;
+    const findExpr = hasFind ? rest[0]! : undefined;
+    const attrTokens = hasFind ? rest.slice(1) : rest;
+    const { attrs } = parseCliKeyValueTokens(attrTokens);
+    if (Object.hasOwn(this.state.singletons, menu)) {
+      this.state.singletons[menu] = { ...this.state.singletons[menu], ...attrs };
+      return;
+    }
+    const rows = this.state.tables[menu] ?? [];
+    for (const row of rows) {
+      if (findExpr === undefined || matchFindExpression(row, findExpr)) {
+        Object.assign(row, attrs);
+      }
+    }
+  }
+
+  private applyCliRemove(menu: string, rest: readonly string[]): void {
+    const findExpr = rest[0];
+    if (!findExpr?.startsWith('[find ')) {
+      return;
+    }
+    const rows = this.state.tables[menu];
+    if (!rows) {
+      return;
+    }
+    this.state.tables[menu] = rows.filter((r) => !matchFindExpression(r, findExpr));
+  }
+
+  private applyCliUnset(menu: string, rest: readonly string[]): void {
+    if (this.isSingletonMenu(menu)) {
+      return;
+    }
+    const hasFind = rest[0]?.startsWith('[find ') ?? false;
+    const findExpr = hasFind ? rest[0]! : undefined;
+    const attrName = hasFind ? rest[1] : rest[0];
+    if (!attrName) {
+      return;
+    }
+    const rows = this.state.tables[menu] ?? [];
+    for (const row of rows) {
+      if (findExpr === undefined || matchFindExpression(row, findExpr)) {
+        delete row[attrName];
+      }
+    }
+  }
+
+  private isSingletonMenu(menu: string): boolean {
+    return Object.hasOwn(this.state.singletons, menu) || STRICT_SINGLETON_MENUS.has(menu);
   }
 
   async start(): Promise<void> {
@@ -285,6 +840,15 @@ export class MockRouterOsServer {
     if (this.oversizedResponsePath === restPath) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify({ blob: 'A'.repeat(6 * 1024 * 1024) }));
+      return;
+    }
+
+    if (this.policyDeniedPaths.has(restPath)) {
+      this.sendJson(res, 500, {
+        error: 500,
+        message: 'Internal Server Error',
+        detail: 'std failure: not allowed (9)',
+      });
       return;
     }
 
@@ -497,13 +1061,23 @@ export class MockRouterOsServer {
         return;
       }
       const iface = asStr(body.numbers, 'sfp-sfpplus1');
+      const names = iface
+        .split(',')
+        .map((n) => n.trim())
+        .filter((n) => n.length > 0);
       if (this.chrMode) {
-        this.sendJson(res, 200, [{ name: iface, status: 'link-ok', rate: '1Gbps' }]);
+        this.sendJson(
+          res,
+          200,
+          names.map((name) => ({ name, status: 'link-ok', rate: '1Gbps' }))
+        );
         return;
       }
-      this.sendJson(res, 200, [
-        {
-          name: iface,
+      this.sendJson(
+        res,
+        200,
+        names.map((name) => ({
+          name,
           status: 'link-ok',
           rate: '10Gbps',
           'sfp-module-present': 'true',
@@ -513,8 +1087,8 @@ export class MockRouterOsServer {
           'sfp-temperature': '41',
           'sfp-supply-voltage': '3.31',
           'sfp-vendor-name': 'MikroTik',
-        },
-      ]);
+        }))
+      );
       return;
     }
 
@@ -527,15 +1101,21 @@ export class MockRouterOsServer {
         return;
       }
       const iface = asStr(body.interface, 'ether1');
-      this.sendJson(res, 200, [
-        {
-          name: iface,
+      const names = iface
+        .split(',')
+        .map((n) => n.trim())
+        .filter((n) => n.length > 0);
+      this.sendJson(
+        res,
+        200,
+        names.map((name) => ({
+          name,
           'rx-bits-per-second': '12500000',
           'tx-bits-per-second': '8400000',
           'rx-packets-per-second': '1400',
           'tx-packets-per-second': '980',
-        },
-      ]);
+        }))
+      );
       return;
     }
 
@@ -581,11 +1161,44 @@ export class MockRouterOsServer {
       return;
     }
 
+    if (restPath.endsWith('/unset')) {
+      const menu = restPath.slice(0, -'/unset'.length);
+      if (this.strictSingletonUnset && this.isSingletonMenu(menu)) {
+        this.sendJson(res, 400, {
+          error: 400,
+          message: 'Bad Request',
+          detail: 'bad command name unset',
+        });
+        return;
+      }
+      const targetId = asStr(body['.id'] ?? body.numbers);
+      const valueName = asStr(body['value-name']);
+      const rows = this.state.tables[menu];
+      const existing = rows?.find((r) => r['.id'] === targetId);
+      if (existing && valueName) {
+        delete existing[valueName];
+        this.sendJson(res, 200, []);
+        return;
+      }
+      this.sendJson(res, 400, { error: 400, detail: `Invalid unset on ${menu}` });
+      return;
+    }
+
     if (restPath.endsWith('/add')) {
       const menu = restPath.slice(0, -'/add'.length);
       const rows = this.state.tables[menu] ?? [];
+      const rowData: MockRow = { ...body };
+      const placeBefore =
+        typeof rowData['place-before'] === 'string' ? rowData['place-before'] : undefined;
+      delete rowData['place-before'];
       const newId = `*${(++this.state.nextIdCounter).toString(16).toUpperCase()}`;
-      rows.push({ '.id': newId, ...body });
+      const created: MockRow = { '.id': newId, ...rowData };
+      applyRouterOsRowDefaults(menu, created);
+      const inserted = insertRowPositionally(rows, created, placeBefore);
+      if (!inserted.ok) {
+        this.sendJson(res, 400, { error: 400, message: 'Bad Request', detail: inserted.detail });
+        return;
+      }
       this.state.tables[menu] = rows;
       // Real RouterOS v7 POST /<menu>/add returns HTTP 200 { "ret": "*XX" }
       this.sendJson(res, 200, { ret: newId });
@@ -595,7 +1208,15 @@ export class MockRouterOsServer {
     if (restPath.endsWith('/set')) {
       const menu = restPath.slice(0, -'/set'.length);
       if (Object.hasOwn(this.state.singletons, menu)) {
-        this.state.singletons[menu] = { ...this.state.singletons[menu], ...body };
+        const merged = { ...this.state.singletons[menu], ...body };
+        if (
+          menu === 'system/ntp/client' &&
+          asStr(merged.enabled) === 'true' &&
+          asStr(merged.servers).trim().length > 0
+        ) {
+          merged.status = 'synchronized';
+        }
+        this.state.singletons[menu] = merged;
         // Real RouterOS v7 POST /<menu>/set returns HTTP 200 []
         this.sendJson(res, 200, []);
         return;
@@ -617,9 +1238,18 @@ export class MockRouterOsServer {
 
   private handlePut(menu: string, body: MockRow, res: ServerResponse): void {
     const rows = this.state.tables[menu] ?? [];
+    const rowData: MockRow = { ...body };
+    const placeBefore =
+      typeof rowData['place-before'] === 'string' ? rowData['place-before'] : undefined;
+    delete rowData['place-before'];
     const newId = `*${(++this.state.nextIdCounter).toString(16).toUpperCase()}`;
-    const created: MockRow = { '.id': newId, ...body };
-    rows.push(created);
+    const created: MockRow = { '.id': newId, ...rowData };
+    applyRouterOsRowDefaults(menu, created);
+    const inserted = insertRowPositionally(rows, created, placeBefore);
+    if (!inserted.ok) {
+      this.sendJson(res, 400, { error: 400, message: 'Bad Request', detail: inserted.detail });
+      return;
+    }
     this.state.tables[menu] = rows;
     this.sendJson(res, 201, created);
   }

@@ -11,6 +11,7 @@ import {
 } from '../../services/certLifecycle.js';
 import { CIS_METADATA_ALLOWLIST, runCisAudit } from '../../services/cisAudit.js';
 import {
+  ComplianceExportError,
   exportFleetCompliance,
   type ComplianceCertificateFinding,
   type ExportFleetComplianceOptions,
@@ -113,13 +114,58 @@ export async function auditCertificatesForCompliance(
   return report.findings.map((finding) => toComplianceCertFinding(routerId, finding));
 }
 
-function assertExportFileScope(ctx: ToolRuntimeContext, source: string | undefined): void {
-  if (source === 'export_file' && !principalHasScope(ctx.principal, 'mikrotik:mutate')) {
+function assertMutateScope(ctx: ToolRuntimeContext, actionLabel: string): void {
+  if (!principalHasScope(ctx.principal, 'mikrotik:mutate')) {
+    const id = ctx.principal?.principalId ?? 'unknown';
     throw new McpError(
       ErrorCode.InvalidRequest,
-      `Principal '${ctx.principal?.principalId ?? 'unknown'}' lacks required scope 'mikrotik:mutate' for source='export_file'.`
+      `Principal '${id}' lacks required scope 'mikrotik:mutate' for ${actionLabel}.`
     );
   }
+}
+
+function assertDiskWriteAuthorized(ctx: ToolRuntimeContext, actionLabel: string): void {
+  const cfg = ctx.inventory.runtimeConfig;
+  if (!cfg.enableMutations || cfg.readOnlyMode) {
+    throw new McpError(
+      ErrorCode.InvalidRequest,
+      `WRITE_GATE_DENIED: ${actionLabel} requires MIKROTIK_ENABLE_MUTATIONS=true and non-read-only mode.`
+    );
+  }
+  assertMutateScope(ctx, actionLabel);
+}
+
+function assertDiffMutationGates(
+  ctx: ToolRuntimeContext,
+  args: {
+    readonly source?: string | undefined;
+    readonly save_golden_snapshot?: boolean | undefined;
+  }
+): void {
+  if (args.save_golden_snapshot === true) {
+    assertDiskWriteAuthorized(ctx, 'mikrotik_diff_config(save_golden_snapshot=true)');
+  }
+  if (args.source === 'export_file') {
+    assertMutateScope(ctx, "source='export_file'");
+  }
+}
+
+function resolveComplianceOutputBaseDir(
+  ctx: ToolRuntimeContext,
+  outputFile: string | undefined
+): string | undefined {
+  if (outputFile === undefined) {
+    return undefined;
+  }
+  assertDiskWriteAuthorized(ctx, 'mikrotik_export_compliance_sarif(output_file)');
+  const baselinesDir = ctx.inventory.runtimeConfig.baselinesDir;
+  if (!baselinesDir) {
+    throw new ComplianceExportError(
+      'EXPORT_DIR_NOT_CONFIGURED',
+      'MIKROTIK_BASELINES_DIR must be configured before writing output_file from MCP.'
+    );
+  }
+  return baselinesDir;
 }
 
 function buildDiffParams(ctx: ToolRuntimeContext, rest: Record<string, unknown>): DiffConfigParams {
@@ -144,12 +190,14 @@ function buildComplianceExportOptions(
   args: z.infer<typeof EXPORT_COMPLIANCE_SCHEMA>
 ): ExportFleetComplianceOptions {
   const { format, output_file, ...rest } = args;
+  const outputBaseDir = resolveComplianceOutputBaseDir(ctx, output_file);
   return {
     ...(stripUndefinedKeys(rest) as Partial<ExportFleetComplianceOptions>),
     format: format ?? 'sarif',
     cve_cache: ctx.cveCache,
     auditCertificates: auditCertificatesForCompliance,
     ...(output_file !== undefined ? { output_path: output_file } : {}),
+    ...(outputBaseDir !== undefined ? { output_base_dir: outputBaseDir } : {}),
     ...buildComplianceRuntimeRefs(ctx),
   };
 }
@@ -262,7 +310,7 @@ export const SECURITY_AND_DOCS_TOOLS: readonly RegisteredToolSpec[] = [
     },
     handler: async (ctx, rawArgs) => {
       const { router_id, ...rest } = parseStrictToolArgs(DIFF_SCHEMA, rawArgs);
-      assertExportFileScope(ctx, rest.source);
+      assertDiffMutationGates(ctx, rest);
       const client = getAuthorizedRouterClient(ctx, router_id);
       const data = await diffRouterConfig(ctx.inventory, client, buildDiffParams(ctx, rest));
       return toDualToolResult(data);

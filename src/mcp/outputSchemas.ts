@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import type { Tool } from '@modelcontextprotocol/sdk/types.js';
+import { validateStructuredPayloadAgainstSchema, type JsonSchemaNode } from './outputValidator.js';
 
 export type ToolOutputSchema = NonNullable<Tool['outputSchema']>;
 
@@ -234,6 +235,8 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
       sampled: BOOL,
       sample_truncated_by_size_limit: BOOL,
       ignored_broadcast_entries: INT,
+      protocol_breakdown: OBJ,
+      tcp_state_breakdown: OBJ,
       source_spikes: OBJ_ARR,
       destination_spikes: OBJ_ARR,
     },
@@ -247,8 +250,10 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
       'destination_spikes',
     ]
   ),
-  mikrotik_inspect_isp_services: buildOutputSchema(
-    {
+  mikrotik_inspect_isp_services: {
+    type: 'object',
+    properties: {
+      ...ERROR_OUTPUT_PROPERTIES,
       router_id: STR,
       scope: {
         type: 'string',
@@ -262,9 +267,105 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
         ],
       },
       limit: INT,
+      active_sessions_count: INT,
+      active_sessions: OBJ_ARR,
+      configured_secrets_count: INT,
+      configured_secrets: OBJ_ARR,
+      pools: OBJ_ARR,
+      pool_used_count: INT,
+      pool_used: OBJ_ARR,
+      dhcp_servers: OBJ_ARR,
+      dhcp_networks: OBJ_ARR,
+      leases_count: INT,
+      leases: OBJ_ARR,
+      simple_queues: OBJ_ARR,
+      queue_trees: OBJ_ARR,
+      bridges: OBJ_ARR,
+      bridge_ports: OBJ_ARR,
+      bridge_vlans: OBJ_ARR,
+      dhcp_alerts: OBJ_ARR,
+      wireguard_interfaces: OBJ_ARR,
+      wireguard_peers: OBJ_ARR,
+      ipsec_active_peers: OBJ_ARR,
+      supported: BOOL,
+      reason: STR,
+      interfaces: OBJ_ARR,
+      capsman: OBJ_OR_NULL,
+      remote_caps: OBJ_ARR,
+      registration_table: OBJ_ARR,
     },
-    ['router_id', 'scope', 'limit']
-  ),
+    anyOf: [
+      {
+        properties: { scope: { const: 'ppp_bras' } },
+        required: [
+          'router_id',
+          'scope',
+          'limit',
+          'active_sessions_count',
+          'active_sessions',
+          'configured_secrets_count',
+          'configured_secrets',
+        ],
+      },
+      {
+        properties: { scope: { const: 'ipam_pools' } },
+        required: [
+          'router_id',
+          'scope',
+          'limit',
+          'pools',
+          'pool_used_count',
+          'pool_used',
+          'dhcp_servers',
+          'dhcp_networks',
+          'leases_count',
+          'leases',
+        ],
+      },
+      {
+        properties: { scope: { const: 'qos_queues' } },
+        required: ['router_id', 'scope', 'limit', 'simple_queues', 'queue_trees'],
+      },
+      {
+        properties: { scope: { const: 'switching_rogue_dhcp' } },
+        required: [
+          'router_id',
+          'scope',
+          'limit',
+          'bridges',
+          'bridge_ports',
+          'bridge_vlans',
+          'dhcp_alerts',
+        ],
+      },
+      {
+        properties: { scope: { const: 'sdwan_tunnels' } },
+        required: [
+          'router_id',
+          'scope',
+          'limit',
+          'wireguard_interfaces',
+          'wireguard_peers',
+          'ipsec_active_peers',
+        ],
+      },
+      {
+        properties: { scope: { const: 'wifi_rf' } },
+        required: [
+          'router_id',
+          'scope',
+          'limit',
+          'supported',
+          'interfaces',
+          'capsman',
+          'remote_caps',
+          'registration_table',
+        ],
+      },
+      { required: ['error', 'code'] },
+    ],
+    additionalProperties: true,
+  },
   mikrotik_get_router_logs: buildOutputSchema(
     {
       router_id: STR,
@@ -503,6 +604,8 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
     [
       'status',
       'router_mutated',
+      'plan_mode',
+      'steps_count',
       'proposal_id',
       'confirmation_code',
       'expires_at',
@@ -539,8 +642,17 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
       },
       planned_by: OBJ,
       applied_by: OBJ,
+      operator_note: STR,
     },
-    ['status', 'proposal_id', 'router_id', 'proposal_consumed']
+    [
+      'status',
+      'proposal_id',
+      'router_id',
+      'proposal_consumed',
+      'plan_mode',
+      'steps_count',
+      'router_mutated',
+    ]
   ),
   mikrotik_reconnect_pppoe_session: buildOutputSchema(
     {
@@ -566,6 +678,7 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
       safety_stop_threshold_percent: NUM,
       safety_gate: OBJ,
       cycle_detected: BOOL,
+      unknown_poe_load_parents: STR_ARR,
       warnings: STR_ARR,
       partial_plan: BOOL,
       unreachable_routers: OBJ_ARR,
@@ -579,6 +692,7 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
       'safety_stop_threshold_percent',
       'safety_gate',
       'cycle_detected',
+      'unknown_poe_load_parents',
       'waves',
       'routers',
     ]
@@ -629,4 +743,16 @@ export function getToolOutputSchema(toolName: string): ToolOutputSchema {
     throw new Error(`Missing outputSchema definition for MCP tool '${toolName}'.`);
   }
   return schema;
+}
+
+export function validateStructuredToolOutput(
+  toolName: string,
+  structuredContent: Record<string, unknown>
+): void {
+  const schema = getToolOutputSchema(toolName);
+  validateStructuredPayloadAgainstSchema(
+    toolName,
+    schema as unknown as JsonSchemaNode,
+    structuredContent
+  );
 }

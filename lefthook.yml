@@ -7,12 +7,12 @@ pre-commit:
   parallel: false
   commands:
     lint-and-typecheck:
-      run: docker run --rm --restart=no --network none --security-opt=no-new-privileges:true --cap-drop=ALL -u "$(id -u):$(id -g)" -e HOME=/tmp -e NPM_CONFIG_CACHE=/tmp/.npm -e PNPM_HOME=/tmp/.pnpm -e pnpm_config_store_dir=/tmp/.pnpm-store -e pnpm_config_manage_package_manager_versions=false -v "$PWD:/app" -w /app sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4 sh -c "pnpm run typecheck && pnpm run lint"
+      run: QA_UID="$(id -u)" QA_GID="$(id -g)" docker compose -f docker-compose.qa.yml run --rm -T qa-runner sh -c "pnpm run typecheck && pnpm run lint"
     format-check:
-      run: docker run --rm --restart=no --network none --security-opt=no-new-privileges:true --cap-drop=ALL -u "$(id -u):$(id -g)" -e HOME=/tmp -e NPM_CONFIG_CACHE=/tmp/.npm -e PNPM_HOME=/tmp/.pnpm -e pnpm_config_store_dir=/tmp/.pnpm-store -e pnpm_config_manage_package_manager_versions=false -v "$PWD:/app" -w /app sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4 pnpm run format:check
+      run: QA_UID="$(id -u)" QA_GID="$(id -g)" docker compose -f docker-compose.qa.yml run --rm -T qa-runner pnpm run format:check
 
 pre-push:
   parallel: false
   commands:
     unit-and-bats:
-      run: docker run --rm --restart=no --network none --security-opt=no-new-privileges:true --cap-drop=ALL -u "$(id -u):$(id -g)" -e HOME=/tmp -e NPM_CONFIG_CACHE=/tmp/.npm -e PNPM_HOME=/tmp/.pnpm -e pnpm_config_store_dir=/tmp/.pnpm-store -e pnpm_config_manage_package_manager_versions=false -v "$PWD:/app" -w /app sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4 pnpm run test:unit
+      run: QA_UID="$(id -u)" QA_GID="$(id -g)" docker compose -f docker-compose.qa.yml run --rm -T qa-runner pnpm run test:unit && QA_UID="$(id -u)" QA_GID="$(id -g)" docker compose -f docker-compose.qa.yml run --rm -T qa-bash && ./scripts/verificar-secretos.sh

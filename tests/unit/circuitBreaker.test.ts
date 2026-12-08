@@ -208,16 +208,16 @@ describe('RouterCircuitBreaker state machine & error classification', () => {
       ).toBe(false);
     }
 
-    // Local / non-transport errors MUST NOT trip circuit
+    // Non-tripping errors (oversized body and RouterOS policy denials including HTTP 500 not allowed (9)) MUST NOT trip circuit
     expect(isCircuitTrippingError(new ResponseTooLargeError(1024))).toBe(false);
     expect(
       isCircuitTrippingError(
-        new MikrotikRestError({ code: 'INVALID_REST_PATH', message: 'bad', routerId: 'r1' })
-      )
-    ).toBe(false);
-    expect(
-      isCircuitTrippingError(
-        new CircuitBreakerOpenError({ routerId: 'r1', openUntilMs: 2000, retryAfterMs: 1000 })
+        new MikrotikRestError({
+          code: 'INSUFFICIENT_POLICY',
+          status: 500,
+          message: 'std failure: not allowed (9)',
+          routerId: 'r1',
+        })
       )
     ).toBe(false);
   });

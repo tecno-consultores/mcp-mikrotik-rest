@@ -5,36 +5,26 @@
   "testRunner": "vitest",
   "coverageAnalysis": "perTest",
   "vitest": {
-    "configFile": "vitest.config.ts"
+    "configFile": "vitest.stryker.config.ts"
   },
   "mutate": [
-    "src/security/**/*.ts",
-    "src/mikrotik/circuitBreaker.ts",
-    "src/mikrotik/client.ts",
-    "src/mikrotik/consoleInspect.ts",
-    "src/mikrotik/normalizers.ts",
-    "src/mikrotik/readonlyGuard.ts",
-    "src/mikrotik/safeMode.ts",
-    "src/config/env.ts",
-    "src/config/inventory.ts",
-    "src/services/certLifecycle.ts",
-    "src/services/changeBlueprints.ts",
-    "src/services/cis/evaluator.ts",
-    "src/services/cis/remediation.ts",
-    "src/services/complianceExport.ts",
-    "src/services/configDiff.ts",
-    "src/services/cveMatcher.ts",
-    "src/services/mutationPlanner.ts",
-    "src/utils/pathGuard.ts",
+    "src/**/*.ts",
+    "!src/**/*.d.ts",
+    "!src/**/types.ts",
+    "!src/mcp/tools/annotations.ts",
+    "!src/services/cis/catalog.ts",
+    "!src/mcp/outputSchemas.ts",
     "!src/**/*.{unit,spec,test}.*"
   ],
+  "incremental": true,
+  "incrementalFile": ".agents/.cache/stryker/incremental.json",
   "ignoreStatic": true,
   "reporters": ["clear-text", "progress", "json"],
   "jsonReporter": {
     "fileName": ".agents/.cache/stryker/mutation.json"
   },
   "concurrency": 4,
-  "timeoutMS": 15000,
+  "timeoutMS": 5000,
   "thresholds": {
     "high": 85,
     "low": 80,

@@ -96,6 +96,7 @@ export const MUTATING_VERB_PREFIXES: readonly string[] = Object.freeze([
 export const HIGH_CARDINALITY_TABLES: ReadonlySet<string> = new Set([
   'ip/route',
   'ipv6/route',
+  'routing/route',
   'ip/firewall/connection',
   'ppp/active',
   'ip/arp',
@@ -103,7 +104,93 @@ export const HIGH_CARDINALITY_TABLES: ReadonlySet<string> = new Set([
   'ip/dhcp-server/lease',
   'interface/bridge/host',
   'ip/firewall/address-list',
+  'interface/wifi/registration-table',
 ]);
+
+export const FILTER_REQUIRED_HIGH_CARDINALITY_TABLES: ReadonlySet<string> = new Set([
+  'routing/route',
+  'ip/firewall/connection',
+]);
+
+export const DEFAULT_HIGH_CARDINALITY_PROPLISTS: Readonly<Record<string, readonly string[]>> =
+  Object.freeze({
+    'ip/route': Object.freeze([
+      '.id',
+      'dst-address',
+      'gateway',
+      'distance',
+      'active',
+      'dynamic',
+      'routing-table',
+      'comment',
+    ]),
+    'ipv6/route': Object.freeze([
+      '.id',
+      'dst-address',
+      'gateway',
+      'distance',
+      'active',
+      'dynamic',
+      'routing-table',
+      'comment',
+    ]),
+    'routing/route': Object.freeze([
+      '.id',
+      'afi',
+      'dst-address',
+      'gateway',
+      'distance',
+      'active',
+      'routing-table',
+      'belongs-to',
+    ]),
+    'ip/firewall/connection': Object.freeze([
+      '.id',
+      'protocol',
+      'src-address',
+      'dst-address',
+      'tcp-state',
+      'timeout',
+      'orig-packets',
+      'repl-packets',
+    ]),
+    'ppp/active': Object.freeze(['.id', 'name', 'service', 'address', 'caller-id', 'uptime']),
+    'ip/arp': Object.freeze(['.id', 'address', 'mac-address', 'interface', 'status', 'dynamic']),
+    'ipv6/neighbor': Object.freeze(['.id', 'address', 'mac-address', 'interface', 'status']),
+    'ip/dhcp-server/lease': Object.freeze([
+      '.id',
+      'address',
+      'mac-address',
+      'host-name',
+      'status',
+      'server',
+      'dynamic',
+    ]),
+    'interface/bridge/host': Object.freeze([
+      '.id',
+      'mac-address',
+      'interface',
+      'bridge',
+      'vid',
+      'dynamic',
+    ]),
+    'ip/firewall/address-list': Object.freeze([
+      '.id',
+      'list',
+      'address',
+      'timeout',
+      'disabled',
+      'comment',
+    ]),
+    'interface/wifi/registration-table': Object.freeze([
+      '.id',
+      'interface',
+      'mac-address',
+      'ssid',
+      'signal',
+      'uptime',
+    ]),
+  });
 
 const VALID_SEGMENT_RE = /^[a-z0-9-]+$/;
 const MAX_HIGH_CARDINALITY_LIMIT = 100;
@@ -175,16 +262,26 @@ function trimEdgeSlashes(value: string): string {
   return value.slice(start, end);
 }
 
-function assertValidSegments(segments: readonly string[]): void {
-  if (segments.some((seg) => seg === '.' || seg === '..' || seg === '')) {
-    throw new ReadonlyGuardError('PATH_TRAVERSAL', 'Path traversal segment detected in ros_path.');
-  }
+function assertNoReservedEndpoints(segments: readonly string[]): void {
   if (segments[0] === 'rest' || segments.at(-1) === 'rest') {
     throw new ReadonlyGuardError(
       'INVALID_PATH',
       'Do not include "rest/" prefix or suffix in ros_path.'
     );
   }
+  if (segments.at(-1) === 'print') {
+    throw new ReadonlyGuardError(
+      'INVALID_PATH',
+      'Do not include trailing "/print" in ros_path; the server appends /print automatically.'
+    );
+  }
+}
+
+function assertValidSegments(segments: readonly string[]): void {
+  if (segments.some((seg) => seg === '.' || seg === '..' || seg === '')) {
+    throw new ReadonlyGuardError('PATH_TRAVERSAL', 'Path traversal segment detected in ros_path.');
+  }
+  assertNoReservedEndpoints(segments);
   if (!segments.every((seg) => VALID_SEGMENT_RE.test(seg))) {
     throw new ReadonlyGuardError(
       'INVALID_PATH',
@@ -240,6 +337,15 @@ export interface HighCardinalityPolicy {
   readonly highCardinality: boolean;
   readonly effectiveLimit: number;
   readonly hasFilters: boolean;
+  readonly defaultProplist?: readonly string[];
+}
+
+function resolveEffectiveRowLimit(requestedLimit: number | undefined): number {
+  const baseLimit =
+    requestedLimit !== undefined && Number.isFinite(requestedLimit)
+      ? Math.trunc(requestedLimit)
+      : DEFAULT_READONLY_LIMIT;
+  return Math.min(Math.max(1, baseLimit), MAX_HIGH_CARDINALITY_LIMIT);
 }
 
 export function evaluateHighCardinalityPolicy(
@@ -249,12 +355,19 @@ export function evaluateHighCardinalityPolicy(
 ): HighCardinalityPolicy {
   const highCardinality = HIGH_CARDINALITY_TABLES.has(normalizedPath);
   const hasFilters = filters !== undefined && Object.keys(filters).length > 0;
-  const baseLimit =
-    requestedLimit !== undefined && Number.isFinite(requestedLimit)
-      ? Math.trunc(requestedLimit)
-      : DEFAULT_READONLY_LIMIT;
-  const effectiveLimit = Math.min(Math.max(1, baseLimit), MAX_HIGH_CARDINALITY_LIMIT);
-  return { highCardinality, effectiveLimit, hasFilters };
+  if (FILTER_REQUIRED_HIGH_CARDINALITY_TABLES.has(normalizedPath) && !hasFilters) {
+    throw new ReadonlyGuardError(
+      'HIGH_CARDINALITY_FILTERS_REQUIRED',
+      `High-cardinality table '${normalizedPath}' requires at least one entry in 'filters' to prevent router OOM.`
+    );
+  }
+  const defaultProplist = DEFAULT_HIGH_CARDINALITY_PROPLISTS[normalizedPath];
+  return {
+    highCardinality,
+    effectiveLimit: resolveEffectiveRowLimit(requestedLimit),
+    hasFilters,
+    ...(defaultProplist !== undefined ? { defaultProplist } : {}),
+  };
 }
 
 export function applyRowCapAndRedact<T>(

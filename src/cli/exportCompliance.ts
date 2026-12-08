@@ -1,6 +1,8 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import * as os from 'node:os';
+import * as path from 'node:path';
 import { ROUTER_ID_REGEX, parseRuntimeEnv } from '../config/env.js';
 import { loadFleetInventory } from '../config/inventory.js';
 import { auditCertificatesForCompliance } from '../mcp/tools/security.js';
@@ -211,17 +213,34 @@ function formatComplianceCliOutput(
   return { exitCode, output: `${result.serialized_json}\n` };
 }
 
+function resolveHomeDirectory(env: NodeJS.ProcessEnv): string {
+  return env.HOME ?? env.USERPROFILE ?? os.homedir();
+}
+
+function expandLeadingTilde(filePath: string, env: NodeJS.ProcessEnv): string {
+  if (filePath === '~') {
+    return resolveHomeDirectory(env);
+  }
+  if (filePath.startsWith('~/') || filePath.startsWith('~\\')) {
+    return path.join(resolveHomeDirectory(env), filePath.slice(2));
+  }
+  return filePath;
+}
+
 function buildCliExportOptions(
   parsed: ParsedExportComplianceArgs,
+  env: NodeJS.ProcessEnv,
   fetchFn?: typeof fetch
 ): Parameters<typeof exportFleetCompliance>[2] {
+  const expandedOutput =
+    parsed.output !== undefined ? expandLeadingTilde(parsed.output, env) : undefined;
   return {
     format: parsed.format,
     cis_profile: parsed.profile,
     offline_cve_only: !parsed.onlineCve,
     auditCertificates: auditCertificatesForCompliance,
     ...(parsed.routerId !== undefined ? { router_id: parsed.routerId } : {}),
-    ...(parsed.output !== undefined ? { output_path: parsed.output } : {}),
+    ...(expandedOutput !== undefined ? { output_path: expandedOutput } : {}),
     ...(fetchFn ? { nvd_fetch_fn: fetchFn } : {}),
   };
 }
@@ -238,7 +257,7 @@ async function executeExportCompliance(
     const result = await exportFleetCompliance(
       inventory,
       clients,
-      buildCliExportOptions(parsed, deps.fetchFn)
+      buildCliExportOptions(parsed, env, deps.fetchFn)
     );
     return formatComplianceCliOutput(result, parsed.failOnCritical);
   } finally {

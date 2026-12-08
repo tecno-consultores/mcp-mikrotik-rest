@@ -6,6 +6,36 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [1.4.0] - 2026-12-08
+
+### Added
+
+- **9th Typed Blueprint (`remote_syslog_siem`), Expanded CIS Auto-Remediation & `mikrotik://mutation/blueprints` (`src/services/changeBlueprints.ts`, `src/services/cis/`, `src/mcp/resources.ts`):**
+  - Added the 9th typed Safe Mode blueprint `remote_syslog_siem` (provisions `/system/logging/action` remote target + `/system/logging` rule with Safe Mode `name=` / `prefix~=` rollback anchors).
+  - Expanded `mikrotik_plan_cis_remediation` auto-translators across `CIS-1.05`, `CIS-1.15`, `CIS-1.16`, `CIS-3.10` (`place-before`), dual-scope authorization (`mikrotik:audit` + `mikrotik:mutate`), and deduplicated `CIS-2.10`/`3.02`/`3.03` scoring in `profile="all"`.
+  - Added 6th MCP resource `mikrotik://mutation/blueprints` (exposed only when mutations are enabled and authorized by RBAC; `5` read-only / `6` read-write resources, `9` read-only / `10` read-write SOP prompts).
+- **Accessible Interactive MCP Widgets & Headless Chromium + `axe-core` E2E (`src/mcp/uiWidgets.ts`, `tests/e2e/uiWidgets.playwright.mjs`, `Dockerfile.qa`):**
+  - Upgraded `mikrotik://ui/topology-l2` and `mikrotik://ui/cis-scorecard` with SHA-256 CSP (`script-src 'sha256-...'`, omitting `frame-ancestors`), WCAG 2.1 AA dark/light contrast, keyboard-focusable scrollable tables, SVG `<line>`/`<path>` graphs, live filters, 50-row finding pagination, and `Refresh` `postMessage` trigger; verified by 24 Playwright Chromium + `axe-core` assertions (`make qa-e2e`).
+- **JSONC-Compatible CLI, Live `upgrade`, `doctor --strict`, `install-skill` Typo Guard & Offline CycloneDX 1.5 SBOM (`src/utils/jsonc.ts`, `src/cli/`, `scripts/generar-sbom-cyclonedx.sh`):**
+  - Added `src/utils/jsonc.ts` supporting comments and trailing commas in `mcp-config --install` and `uninstall` across **21** supported IDE clients (backing up original files with comments to `.bak` and enforcing `0600`), plus `doctor --strict`, live npmjs `upgrade` execution, `install-skill` Levenshtein typo guard, and subcommand-scoped `bash`/`zsh`/`fish` completions.
+  - Added deterministic offline CycloneDX `1.5` JSON SBOM generator (`scripts/generar-sbom-cyclonedx.sh` / `make qa-sbom`) and QA-11X Enterprise governance pillars (`.github/CODEOWNERS`, `.agents/scripts/certify_task_completion.sh`, Spec 19 bilingual parity).
+
+### Changed
+
+- **`npmjs`-Only Release Policy (`server.json`, `.github/workflows/publish.yml`, `Dockerfile`, `Makefile`):**
+  - Removed the GHCR `oci` package entry and `publish-oci-ghcr` workflow job; `server.json` declares strictly 1 `npm` package (`stdio`), while `Dockerfile` remains available for local self-builds with live HTTP/stdio `HEALTHCHECK` (`UID 10001`).
+- **Tool Classification & `unknown_poe_load_parents` (`src/mcp/tools/annotations.ts`, `src/services/topology.ts`):**
+  - Reclassified `mikrotik_plan_poe_aware_upgrade` to read-only (`25` read-only + `4` opt-in mutation tools = `29` total) and promoted switches with unknown PoE loads (`unknown_poe_load_parents`) to the final upgrade wave with explicit warnings.
+- **Full-Repo Quality Bar (`vitest.config.ts`, `stryker.config.json`, `docker-compose.qa.yml`):**
+  - Enforced `perFile: true` coverage thresholds (`>= 95%` lines/statements/functions, `>= 90%` branches across all measured `src/` files) and expanded Stryker mutation testing to all **71** `src/**/*.ts` files (`MSI >= 80%`, zero mutators excluded).
+  - Removed `pumba` / `/var/run/docker.sock` from `docker-compose.qa.yml`; pinned `Dockerfile.qa` (`qa-bash` with `bash`/`zsh`/`fish`/`node` and `qa-e2e` Playwright + `axe-core`) and upgraded `scripts/live-chr-suite.mjs` (`35/35` automated scenarios + `--self-test-mock` + 6-col/10-col CSV).
+
+### Fixed
+
+- **P0 Security, HTTP Slowloris, Safe Mode Multi-DELETE & Runtime Diagnostics (`src/security/`, `src/mikrotik/safeMode.ts`, `src/server.ts`, `src/services/`):**
+  - Enforced Zero-Trust disk write path guards (`output_file`, `save_golden_snapshot`), IPv6 `%zone` CIDR normalization, 9 forbidden CLI secret flags, pre/post-auth composite rate limiting, chunked `413`, `504` request timeout (`MCP_HTTP_REQUEST_TIMEOUT_MS`), RFC 9728 absolute URLs with bracketed IPv6 (`MCP_HTTP_PUBLIC_URL`), and Slowloris `connectionsCheckingInterval` in `http.createServer()`.
+  - Hardened Safe Mode multi-DELETE restoration (ascending position order + idempotent nested `:if` + candidate anchors + `SAFE_MODE_ALREADY_REVERTED` + `AbortSignal`), wired `outputValidator.ts` into `dispatchToolCall`, enforced 11 high-cardinality anti-OOM tables, and preserved 54 global + 2 route-scoped runtime attributes in `configDiff.ts`.
+
 ## [1.3.0] - 2026-12-07
 
 ### Added

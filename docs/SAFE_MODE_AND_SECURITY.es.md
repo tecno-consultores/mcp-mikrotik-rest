@@ -21,7 +21,7 @@ Cada consulta REST genérica atraviesa cinco barreras independientes en `src/mik
    - `import`, `export`, `console`, `system/console`
    > **Nota:** `/console` permanece bloqueado permanentemente en `mikrotik_query_readonly`. La inspección de esquemas (`mikrotik_inspect_menu_schema` y pre-vuelo) consulta únicamente `/rest/console/inspect` (`request: "syntax" | "child"`), y la auditoría TLS (`certLifecycle.ts`) consulta `/certificate` usando un `.proplist` estricto sin claves privadas.
 3. **Barrera de Verbos y Prefijos Mutantes:** Rechaza los **35 verbos mutantes exactos** (`add`, `set`, `remove`, `enable`, `disable`, `reset`, `run`, `install`, `load`, `save`, `export`, `import`, `upgrade`, `downgrade`, `reboot`, `shutdown`, `flush`, `clear`, `start`, `stop`, `kill`, `disconnect`, `reconnect`, `send`, `sign`, `release`, `renew`, `cancel`, `make-static`, `reset-counters`, `force-update`, `check-for-updates`, `format-drive`, `wg-import`, `show-client-config`) y **12 prefijos mutantes** (`add-`, `set-`, `remove-`, `delete-`, `reset-`, `clear-`, `flush-`, `enable-`, `disable-`, `format-`, `import-`, `export-`).
-4. **Compuerta Anti-OOM de 9 Tablas y Paginación Compacta:** Exige `.proplist` o `filters` e impone un tope estricto (`limit <= 100`, protegido contra `NaN`) en `ip/route`, `ipv6/route`, `ip/firewall/connection`, `ppp/active`, `ip/arp`, `ipv6/neighbor`, `ip/dhcp-server/lease`, `interface/bridge/host` e `ip/firewall/address-list`, soportando además `offset`, `total_available`, `has_more`, `compact: true` (limpieza de contadores volátiles) y `proplist_hint`.
+4. **Compuerta Anti-OOM de 11 Tablas y Paginación Compacta:** Exige `.proplist` o `filters` (filtros obligatorios en `routing/route` e `ip/firewall/connection`) e impone un tope estricto (`limit <= 100`, protegido contra `NaN`) en `ip/route`, `ipv6/route`, `routing/route`, `ip/firewall/connection`, `ppp/active`, `ip/arp`, `ipv6/neighbor`, `ip/dhcp-server/lease`, `interface/bridge/host`, `ip/firewall/address-list` e `interface/wifi/registration-table`, soportando además `offset`, `total_available`, `has_more`, `compact: true` (limpieza de contadores volátiles) y `proplist_hint`.
 5. **Redacción Recursiva de Secretos:** Toda respuesta REST y carga `structuredContent` (incluyendo `err.cause` y grafos DAG) pasa por `redactSecrets()` antes de devolverse al LLM, censurando **28** subcadenas secretas normalizadas (`password`, `passphrase`, `secret`, `private_key`, `preshared_key`, `enc_key`, `static_key`, `cak`, `token`, `community`, `jwt`, credenciales URL incluso con `@`, etc.), preservando metadatos CIS no secretos (`minimum-password-length`, `password-authentication`).
 
 ---
@@ -53,7 +53,7 @@ Incluso con el Doble Candado activo, estos menús se rechazan siempre (`DESTRUCT
 
 ```text
 1. mikrotik_plan_network_change (o mikrotik_plan_cis_remediation) — Fase 1 (cero mutaciones en el router)
-   ├── Modos: clásico (1 paso) | multi-paso (steps: 1..10) | 8 blueprints tipados | auto-remediación CIS
+   ├── Modos: clásico (1 paso) | multi-paso (steps: 1..10) | 9 blueprints tipados (incl. remote_syslog_siem) | auto-remediación CIS
    ├── Validación pre-vuelo de atributos vía /rest/console/inspect (caché LRU + fallback 7.13..7.25+)
    ├── Rechaza filas dinámicas [D], menús destructivos y caracteres de inyección CLI
    ├── Tablas ordenadas (firewall filter/nat/mangle/raw, routing/filter/rule, queue/simple): captura .id siguiente para place-before=*NEXT_ID
@@ -76,9 +76,9 @@ Incluso con el Doble Candado activo, estos menús se rechazan siempre (`DESTRUCT
 ### Garantías de Rollback Verificadas en Vivo (RouterOS v7.21.5 / v7.25.2)
 
 - **Aislamiento LIFO (`:do {} on-error={}`):** Cada sentencia CLI inversa corre dentro de `:do { ... } on-error={}` en orden inverso (`paso N .. paso 1`), seguida siempre por `/system/scheduler remove [find name="..."]` para evitar que un fallo parcial detenga undos anteriores o deje tareas huérfanas.
-- **Restauración de Posición (`place-before=*NEXT_ID`):** Borrar una regla en una tabla ordenada captura el `.id` siguiente al planificar e inyecta `place-before=*NEXT_ID` en el `add` de rollback (omitiéndolo al borrar la última regla).
+- **Restauración de Posición (`place-before=*NEXT_ID`):** Borrar una o más reglas en una tabla ordenada captura las anclas `.id` candidatas en orden ascendente al planificar y emite comandos `:if` anidados idempotentes con `place-before=*NEXT_ID` en el `add` de rollback (omitiéndolo al borrar la última regla).
 - **Mapeo Booleano, Claves con Punto y Flags sin Valor:** Convierte booleanos a `yes`/`no`, soporta claves v7 con punto (`output.filter-chain`, `security.wps`), emite `unset` para claves recién agregadas y emite flags sin valor (`blackhole`) limpiamente.
-- **Depuración de Atributos Solo Lectura y Defensa contra Inyección CLI:** Limpia 44 atributos volátiles/solo-lectura antes de reconstruir comandos `DELETE`, rechaza CR/LF/NUL y escapa `\`, `"`, `$`, `?` neutralizando `$[...]`.
+- **Depuración de Atributos Solo Lectura y Defensa contra Inyección CLI:** Limpia **54** atributos volátiles/solo-lectura globales más **2** por ruta antes de reconstruir comandos `DELETE`, rechaza CR/LF/NUL y escapa `\`, `"`, `$`, `?` neutralizando `$[...]`.
 
 ---
 

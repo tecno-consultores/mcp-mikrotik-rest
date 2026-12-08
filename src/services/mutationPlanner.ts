@@ -93,6 +93,7 @@ export interface ApprovalProposalSummary {
 export interface HumanApprovalDecision {
   readonly approved: boolean;
   readonly reason?: string;
+  readonly operatorNote?: string;
 }
 
 export type HumanApprovalCallback = (
@@ -128,6 +129,8 @@ export interface PlanCisRemediationOptions {
   readonly management_cidr?: string;
   readonly mgmt_interface_list?: string;
   readonly ntp_servers?: readonly string[];
+  readonly syslog_server?: string;
+  readonly syslog_port?: number;
   readonly justification?: string;
   readonly verify_ping_target?: string;
   readonly strict_schema_validation?: boolean;
@@ -419,10 +422,23 @@ function buildApprovalSummary(
   };
 }
 
+interface ApprovalOutcome {
+  readonly approvalMethod: ApprovalMethodUsed;
+  readonly operatorNote?: string;
+}
+
+function normalizeOptionalOperatorNote(note: string | undefined): string | undefined {
+  if (typeof note !== 'string') {
+    return undefined;
+  }
+  const trimmed = note.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 async function runHumanApprovalCallback(
   callback: HumanApprovalCallback,
   summary: ApprovalProposalSummary
-): Promise<void> {
+): Promise<string | undefined> {
   const decision = await callback(summary);
   if (!decision.approved) {
     const suffix = decision.reason ? `: ${redactErrorMessage(decision.reason)}` : '.';
@@ -431,15 +447,16 @@ async function runHumanApprovalCallback(
       `Human operator declined planned change '${summary.proposal_id}'${suffix}`
     );
   }
+  return normalizeOptionalOperatorNote(decision.operatorNote);
 }
 
 async function enforceApprovalPolicy(
   mode: ApprovalMode,
   callback: HumanApprovalCallback | undefined,
   summary: ApprovalProposalSummary
-): Promise<ApprovalMethodUsed> {
+): Promise<ApprovalOutcome> {
   if (mode === 'code-only') {
-    return 'confirmation_code';
+    return { approvalMethod: 'confirmation_code' };
   }
   if (callback === undefined) {
     if (mode === 'elicitation-required') {
@@ -448,10 +465,13 @@ async function enforceApprovalPolicy(
         'Human-in-the-loop elicitation is required by MIKROTIK_APPROVAL_MODE=elicitation-required, but this transport does not support interactive approval.'
       );
     }
-    return 'confirmation_code';
+    return { approvalMethod: 'confirmation_code' };
   }
-  await runHumanApprovalCallback(callback, summary);
-  return 'elicitation+confirmation_code';
+  const operatorNote = await runHumanApprovalCallback(callback, summary);
+  return {
+    approvalMethod: 'elicitation+confirmation_code',
+    ...(operatorNote !== undefined ? { operatorNote } : {}),
+  };
 }
 
 function buildOptionalProposalMeta(entry: StoredProposal): Record<string, unknown> {
@@ -471,6 +491,8 @@ function buildDryRunResponse(
       status: 'DRY_RUN_PREVIEW',
       proposal_consumed: false,
       router_mutated: false,
+      plan_mode: 'single_step',
+      steps_count: 1,
       proposal_id: entry.proposalId,
       router_id: entry.routerId,
       http_method: entry.httpMethod,
@@ -506,14 +528,27 @@ function buildCisVersionAndFilterOpts(
   };
 }
 
+function buildCisSyslogOpts(
+  options: PlanCisRemediationOptions
+): Pick<CisRemediationOptions, 'syslogServer' | 'syslogPort'> {
+  return {
+    ...(options.syslog_server !== undefined ? { syslogServer: options.syslog_server } : {}),
+    ...(options.syslog_port !== undefined ? { syslogPort: options.syslog_port } : {}),
+  };
+}
+
 function buildCisNetworkOpts(
   options: PlanCisRemediationOptions
-): Pick<CisRemediationOptions, 'managementCidr' | 'mgmtInterfaceList' | 'ntpServers'> {
+): Pick<
+  CisRemediationOptions,
+  'managementCidr' | 'mgmtInterfaceList' | 'ntpServers' | 'syslogServer' | 'syslogPort'
+> {
   const { management_cidr: cidr, mgmt_interface_list: list, ntp_servers: ntp } = options;
   return {
     ...(cidr !== undefined ? { managementCidr: cidr } : {}),
     ...(list !== undefined ? { mgmtInterfaceList: list } : {}),
     ...(ntp !== undefined ? { ntpServers: ntp } : {}),
+    ...buildCisSyslogOpts(options),
   };
 }
 
@@ -644,6 +679,9 @@ async function executeSingleStepSafeMode(
     ...result,
     proposal_id: entry.proposalId,
     router_id: entry.routerId,
+    plan_mode: 'single_step',
+    steps_count: 1,
+    router_mutated: true,
     proposal_consumed: true,
     mutation_result: redactSecrets(result.mutation_result),
     ...actorMeta,
@@ -668,6 +706,8 @@ async function executeMultiStepProposal(
     proposal_id: entry.proposalId,
     router_id: entry.routerId,
     plan_mode: entry.planMode,
+    steps_count: entry.steps.length,
+    router_mutated: true,
     ...pickDefined({ blueprint: entry.blueprint }),
     proposal_consumed: true,
     step_results: redactSecrets(result.step_results),
@@ -753,6 +793,8 @@ export class MutationPlanner {
     return {
       status: 'PLANNED',
       router_mutated: false,
+      plan_mode: 'single_step',
+      steps_count: 1,
       proposal_id: meta.proposalId,
       confirmation_code: meta.confirmationCode,
       expires_at: new Date(meta.expiresAtMs).toISOString(),
@@ -912,14 +954,14 @@ export class MutationPlanner {
   private executeProposalMutation(
     entry: StoredProposal,
     safemodeSeconds: number,
-    approvalMethod: ApprovalMethodUsed,
+    approval: ApprovalOutcome,
     appliedBy?: MutationActorMetadata
   ): Promise<Record<string, unknown>> {
     const client = this.clients.getClient(entry.routerId);
     const actorMeta = {
       ...buildOptionalProposalMeta(entry),
-      ...pickDefined({ applied_by: appliedBy }),
-      approval_method: approvalMethod,
+      ...pickDefined({ applied_by: appliedBy, operator_note: approval.operatorNote }),
+      approval_method: approval.approvalMethod,
     };
     if (entry.planMode === 'single_step') {
       return executeSingleStepSafeMode(client, entry, safemodeSeconds, actorMeta);
@@ -942,14 +984,14 @@ export class MutationPlanner {
     }
     const approvalMode = this.resolveApplyApprovalMode(params.approvalMode);
     const approvalSummary = buildApprovalSummary(entry, safemodeSeconds);
-    const approvalMethod = await enforceApprovalPolicy(
+    const approval = await enforceApprovalPolicy(
       approvalMode,
       params.requestHumanApproval,
       approvalSummary
     );
     this.consumeProposalAtomically(entry.proposalId);
     const appliedBy = resolveActorMetadata(params.principal, params.actor);
-    return this.executeProposalMutation(entry, safemodeSeconds, approvalMethod, appliedBy);
+    return this.executeProposalMutation(entry, safemodeSeconds, approval, appliedBy);
   }
 
   private async loadAuditReportForCis(

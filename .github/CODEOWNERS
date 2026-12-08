@@ -1,0 +1,11 @@
+# SPDX-License-Identifier: MIT
+# Copyright (C) 2026 Tecno Consultores
+# Default code owners for @sinfallas/mcp-mikrotik-rest
+
+* @sinfallas
+/.github/ @sinfallas
+/src/security/ @sinfallas
+/src/mikrotik/safeMode.ts @sinfallas
+/architecture/ @sinfallas
+/Dockerfile* @sinfallas
+/docker-compose.qa.yml @sinfallas

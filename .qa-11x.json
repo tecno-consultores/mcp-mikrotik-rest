@@ -2,14 +2,10 @@
   "schemaVersion": 3,
   "tier": "enterprise",
   "tierConfirmedByUser": true,
-  "lang": "en",
+  "lang": "auto",
   "stacks": ["node-backend"],
   "governanceDocs": {
-    "readme": "README.md",
-    "changelog": "CHANGELOG.md",
-    "testing": "TESTING.md",
-    "security": "SECURITY.md",
-    "roadmap": "ROADMAP.md"
+    "ROADMAP.md": "legacy_preserved"
   },
   "ruleZeroEphemeralDocker": true
 }

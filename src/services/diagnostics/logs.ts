@@ -24,7 +24,18 @@ export interface RouterLogsFilter {
   readonly limit?: number;
   readonly severity_min?: LogSeverity;
   readonly topic_contains?: string;
+  readonly topics?: string | readonly string[];
   readonly search_text?: string;
+}
+
+function normalizeTopicsString(rawTopics: unknown): string {
+  if (typeof rawTopics === 'string') {
+    return rawTopics;
+  }
+  if (Array.isArray(rawTopics)) {
+    return rawTopics.filter((t): t is string => typeof t === 'string').join(',');
+  }
+  return '';
 }
 
 function inferLogSeverityRank(topics: string): number {
@@ -49,21 +60,47 @@ function containsCaseInsensitive(haystack: unknown, needle: string | undefined):
   return str.toLowerCase().includes(needle.toLowerCase());
 }
 
-function matchesLogText(row: Record<string, unknown>, filter: RouterLogsFilter): boolean {
+function normalizeTopicQueryTokens(topics: string | readonly string[] | undefined): string[] {
+  if (topics === undefined) {
+    return [];
+  }
+  const list = typeof topics === 'string' ? topics.split(',') : topics;
+  return list.map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0);
+}
+
+function matchesTopicsFilter(
+  topicsText: string,
+  topics: string | readonly string[] | undefined
+): boolean {
+  const wanted = normalizeTopicQueryTokens(topics);
+  if (wanted.length === 0) {
+    return true;
+  }
+  const lower = topicsText.toLowerCase();
+  return wanted.some((token) => lower.includes(token));
+}
+
+function matchesLogText(
+  row: Record<string, unknown>,
+  topicsText: string,
+  filter: RouterLogsFilter
+): boolean {
   return (
-    containsCaseInsensitive(row.topics, filter.topic_contains) &&
+    containsCaseInsensitive(topicsText, filter.topic_contains) &&
+    matchesTopicsFilter(topicsText, filter.topics) &&
     containsCaseInsensitive(row.message, filter.search_text)
   );
 }
 
 function matchesLogRow(row: Record<string, unknown>, filter: RouterLogsFilter): boolean {
-  if (filter.severity_min) {
-    const topics = typeof row.topics === 'string' ? row.topics : '';
-    if (inferLogSeverityRank(topics) < SEVERITY_RANK[filter.severity_min]) {
-      return false;
-    }
+  const topicsText = normalizeTopicsString(row.topics);
+  if (
+    filter.severity_min &&
+    inferLogSeverityRank(topicsText) < SEVERITY_RANK[filter.severity_min]
+  ) {
+    return false;
   }
-  return matchesLogText(row, filter);
+  return matchesLogText(row, topicsText, filter);
 }
 
 export async function getRouterLogs(
@@ -154,6 +191,13 @@ function buildPrintBody(
   return body;
 }
 
+function resolveEffectiveProplist(
+  requested: readonly string[] | undefined,
+  defaultProplist: readonly string[] | undefined
+): readonly string[] | undefined {
+  return requested?.length ? requested : defaultProplist;
+}
+
 export async function executeReadonlyQuery(
   client: MikrotikRestClient,
   params: ReadonlyQueryParams
@@ -161,9 +205,10 @@ export async function executeReadonlyQuery(
   const normalizedPath = assertReadonlyPathAllowed(params.ros_path);
   const policy = evaluateHighCardinalityPolicy(normalizedPath, params.filters, params.limit);
   const query = buildRpnQueryFromFilters(params.filters);
+  const effectiveProplist = resolveEffectiveProplist(params.proplist, policy.defaultProplist);
   const raw = await client.postCommand<unknown>(
     `${normalizedPath}/print`,
-    buildPrintBody(params.proplist, query)
+    buildPrintBody(effectiveProplist, query)
   );
   const rows = normalizePrintRows(raw);
   const offset = normalizeOffset(params.offset);
@@ -171,7 +216,7 @@ export async function executeReadonlyQuery(
   const capped = applyRowCapAndRedact(pagedRows, policy.effectiveLimit);
   const compactEnabled = params.compact === true;
   const items = compactEnabled ? stripVolatileReadonlyCounters(capped.items) : capped.items;
-  const proplistHint = buildProplistHint(params.proplist, items);
+  const proplistHint = buildProplistHint(effectiveProplist, items);
   return {
     router_id: client.router.router_id,
     ros_path: normalizedPath,

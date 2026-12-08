@@ -1,5 +1,6 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Tecno Consultores
+# Local self-built production runtime image (distribution is exclusively via npmjs.org; no GHCR OCI publishing).
 
 FROM sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4 AS builder
 
@@ -37,7 +38,7 @@ ENV NODE_ENV=production \
 USER 10001:10001
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD ["node", "/app/dist/cli.js", "--version"]
+  CMD ["node", "-e", "const port = process.env.MCP_HTTP_PORT; if (port) { fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST', signal: AbortSignal.timeout(3000) }).then((r) => process.exit([200, 401, 405].includes(r.status) ? 0 : 1)).catch(() => process.exit(1)); } else { const fs = require('node:fs'); process.exit(fs.existsSync('/app/dist/cli.js') && fs.readFileSync('/proc/1/cmdline', 'utf8').includes('cli.js') ? 0 : 1); }"]
 
 ENTRYPOINT ["node", "/app/dist/cli.js"]
 CMD ["serve", "--transport", "stdio"]

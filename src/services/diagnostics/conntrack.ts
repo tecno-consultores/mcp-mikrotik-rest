@@ -63,15 +63,31 @@ function readPacketPair(row: Record<string, unknown>): {
   };
 }
 
+function incrementCounter(counts: Record<string, number>, raw: unknown): void {
+  if (typeof raw !== 'string') {
+    return;
+  }
+  const key = raw.trim().toLowerCase();
+  if (key.length > 0) {
+    counts[key] = (counts[key] ?? 0) + 1;
+  }
+}
+
 function aggregateConnections(rows: readonly Record<string, unknown>[]): {
   readonly bySrc: Map<string, IpAggregate>;
   readonly byDst: Map<string, IpAggregate>;
   readonly ignoredBroadcastEntries: number;
+  readonly protocolBreakdown: Record<string, number>;
+  readonly tcpStateBreakdown: Record<string, number>;
 } {
   const bySrc = new Map<string, IpAggregate>();
   const byDst = new Map<string, IpAggregate>();
+  const protocolBreakdown: Record<string, number> = {};
+  const tcpStateBreakdown: Record<string, number> = {};
   let ignoredBroadcastEntries = 0;
   for (const row of rows) {
+    incrementCounter(protocolBreakdown, row.protocol);
+    incrementCounter(tcpStateBreakdown, row['tcp-state']);
     const srcIp = stripPortFromEndpoint(row['src-address']);
     const dstIp = stripPortFromEndpoint(row['dst-address']);
     if (isNoiseEndpoint(srcIp, dstIp)) {
@@ -82,7 +98,7 @@ function aggregateConnections(rows: readonly Record<string, unknown>[]): {
     addAggregate(bySrc, srcIp, pkts.orig);
     addAggregate(byDst, dstIp, pkts.orig + pkts.repl);
   }
-  return { bySrc, byDst, ignoredBroadcastEntries };
+  return { bySrc, byDst, ignoredBroadcastEntries, protocolBreakdown, tcpStateBreakdown };
 }
 
 function compareSpikes(
@@ -136,7 +152,14 @@ async function fetchConntrackSample(
 ): Promise<{ readonly rows: readonly Record<string, unknown>[]; readonly sizeTruncated: boolean }> {
   try {
     const rows = await client.print<Record<string, unknown>>('ip/firewall/connection', {
-      proplist: ['src-address', 'dst-address', 'orig-packets', 'repl-packets'],
+      proplist: [
+        'src-address',
+        'dst-address',
+        'protocol',
+        'tcp-state',
+        'orig-packets',
+        'repl-packets',
+      ],
       timeoutTier: 'diagnostic',
     });
     return { rows, sizeTruncated: false };
@@ -169,7 +192,8 @@ export async function detectTrafficAnomalies(
   ]);
   const conntrack = buildConntrackStats(tracking, sampleRes.rows.length);
   const sample = sampleRes.rows.slice(0, MAX_CONNTRACK_SAMPLE_ROWS);
-  const { bySrc, byDst, ignoredBroadcastEntries } = aggregateConnections(sample);
+  const { bySrc, byDst, ignoredBroadcastEntries, protocolBreakdown, tcpStateBreakdown } =
+    aggregateConnections(sample);
   const truncatedFlag = sampleRes.sizeTruncated ? { sample_truncated_by_size_limit: true } : {};
   return {
     router_id: client.router.router_id,
@@ -178,6 +202,8 @@ export async function detectTrafficAnomalies(
     sampled: conntrack.total_entries > sample.length || sampleRes.sizeTruncated,
     ...truncatedFlag,
     ignored_broadcast_entries: ignoredBroadcastEntries,
+    protocol_breakdown: protocolBreakdown,
+    tcp_state_breakdown: tcpStateBreakdown,
     source_spikes: extractSpikes(bySrc, thresholds.conns, thresholds.packets),
     destination_spikes: extractSpikes(byDst, thresholds.conns, thresholds.packets),
   };

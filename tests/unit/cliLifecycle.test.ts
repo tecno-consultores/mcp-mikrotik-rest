@@ -245,7 +245,7 @@ describe('CLI Lifecycle Subcommands & QA-CLI-TTY-01', () => {
     expect(runMcpConfigCli(['--help']).exitCode).toBe(0);
   });
 
-  it('prunes exclusive & shared npx caches in upgrade and preserves router inventories in uninstall', () => {
+  it('prunes exclusive & shared npx caches in upgrade and preserves router inventories in uninstall', async () => {
     const home = makeTempDir('mcp-upg-home-');
     const cwd = makeTempDir('mcp-upg-cwd-');
     const npxRoot = path.join(home, '.npm', '_npx');
@@ -272,11 +272,14 @@ describe('CLI Lifecycle Subcommands & QA-CLI-TTY-01', () => {
       JSON.stringify({ dependencies: { [PACKAGE_NAME]: '0.9.0', other: '1.0.0' } })
     );
 
-    const dryUpg = runUpgradeCli(['--dry-run', '--cache-only', '--json'], { homeDir: home, cwd });
+    const dryUpg = await runUpgradeCli(['--dry-run', '--cache-only', '--offline', '--json'], {
+      homeDir: home,
+      cwd,
+    });
     expect(dryUpg.exitCode).toBe(0);
     expect(JSON.parse(dryUpg.output).targeted_paths.length).toBe(3);
 
-    const upg = runUpgradeCli(['--target', 'agents', '--offline'], { homeDir: home, cwd });
+    const upg = await runUpgradeCli(['--target', 'agents', '--offline'], { homeDir: home, cwd });
     expect(upg.exitCode).toBe(0);
     expect(fs.existsSync(exclHash)).toBe(false);
     expect(fs.existsSync(sharedHash)).toBe(true);
@@ -308,8 +311,8 @@ describe('CLI Lifecycle Subcommands & QA-CLI-TTY-01', () => {
     const cursorAfter = JSON.parse(fs.readFileSync(path.join(home, '.cursor', 'mcp.json'), 'utf8'));
     expect(cursorAfter.mcpServers[MCP_SERVER_KEY]).toBeUndefined();
 
-    expect(runUpgradeCli(['--help']).exitCode).toBe(0);
-    expect(runUpgradeCli(['--bad']).exitCode).toBe(1);
+    expect((await runUpgradeCli(['--help'])).exitCode).toBe(0);
+    expect((await runUpgradeCli(['--bad'])).exitCode).toBe(1);
     expect(runUninstallCli(['--help']).exitCode).toBe(0);
     expect(runUninstallCli(['--scope', 'invalid']).exitCode).toBe(1);
   });
@@ -374,7 +377,7 @@ describe('CLI Lifecycle Subcommands & QA-CLI-TTY-01', () => {
         MIKROTIK_TLS_FINGERPRINT_SHA256: 'f'.repeat(64),
       },
     });
-    expect(badPinText.exitCode).toBe(0);
+    expect(badPinText.exitCode).toBe(1);
     expect(badPinText.output).toContain('reachable=false');
     expect(badPinText.output).toContain('error="');
 

@@ -48,21 +48,33 @@ function isAsciiLetter(ch: string): boolean {
 function flushUptimeToken(state: { total: number; numBuf: string; unitBuf: string }): void {
   const mult = UPTIME_UNIT_SECONDS[state.unitBuf] ?? 0;
   if (mult > 0 && state.numBuf.length > 0) {
-    state.total += Number.parseInt(state.numBuf, 10) * mult;
+    const val = Number.parseFloat(state.numBuf);
+    if (Number.isFinite(val)) {
+      state.total += Math.trunc(val * mult);
+    }
   }
   state.numBuf = '';
   state.unitBuf = '';
+}
+
+function consumeUptimeDigitOrDot(
+  ch: string,
+  state: { total: number; numBuf: string; unitBuf: string }
+): void {
+  if (state.unitBuf.length > 0) {
+    flushUptimeToken(state);
+  }
+  if (ch !== '.' || !state.numBuf.includes('.')) {
+    state.numBuf += ch;
+  }
 }
 
 function consumeUptimeChar(
   ch: string,
   state: { total: number; numBuf: string; unitBuf: string }
 ): void {
-  if (isAsciiDigit(ch)) {
-    if (state.unitBuf.length > 0) {
-      flushUptimeToken(state);
-    }
-    state.numBuf += ch;
+  if (isAsciiDigit(ch) || ch === '.') {
+    consumeUptimeDigitOrDot(ch, state);
     return;
   }
   if (isAsciiLetter(ch)) {
@@ -72,13 +84,48 @@ function consumeUptimeChar(
   flushUptimeToken(state);
 }
 
-export function parseRouterOsUptimeSeconds(raw: string): number {
+function parseUnitDurationSeconds(lower: string): number {
   const state = { total: 0, numBuf: '', unitBuf: '' };
-  for (const ch of raw.toLowerCase()) {
+  for (const ch of lower) {
     consumeUptimeChar(ch, state);
   }
   flushUptimeToken(state);
   return state.total;
+}
+
+const HMS_PART_RE = /^\d{1,3}$/;
+
+function parseColonHmsSeconds(token: string): number | null {
+  const whole = token.split('.', 1)[0] ?? '';
+  const parts = whole.split(':');
+  if (parts.length !== 3 || !parts.every((p) => HMS_PART_RE.test(p))) {
+    return null;
+  }
+  return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2]);
+}
+
+function parseColonUptimeSeconds(trimmedLower: string): number {
+  const tokens = trimmedLower.split(/\s+/).filter((t) => t.length > 0);
+  const last = tokens.at(-1);
+  const hms = last !== undefined ? parseColonHmsSeconds(last) : null;
+  if (hms === null) {
+    return parseUnitDurationSeconds(trimmedLower);
+  }
+  const prefixTotal = tokens
+    .slice(0, -1)
+    .reduce((sum, tok) => sum + parseUnitDurationSeconds(tok), 0);
+  return prefixTotal + hms;
+}
+
+export function parseRouterOsUptimeSeconds(raw: unknown): number {
+  if (typeof raw !== 'string') {
+    return 0;
+  }
+  const lower = raw.trim().toLowerCase();
+  if (lower.length === 0) {
+    return 0;
+  }
+  return lower.includes(':') ? parseColonUptimeSeconds(lower) : parseUnitDurationSeconds(lower);
 }
 
 export function parseMultiLaneNumbers(value: unknown): number[] {

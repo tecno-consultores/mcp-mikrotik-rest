@@ -9,13 +9,20 @@ import {
 } from '../../mikrotik/safeMode.js';
 import { hasControlCharacters, isSecretKey } from '../../security/redactor.js';
 import {
+  compileChangeBlueprint,
   isValidHostname,
+  isValidNonLoopbackSyslogTarget,
   isValidRouterOsId,
   isValidStrictCidr,
   isValidStrictIp,
 } from '../changeBlueprints.js';
 import type { CisAuditReport } from './evaluator.js';
-import { hasNonEmptyRestriction, isVersionAtLeast724, readStr } from './helpers.js';
+import {
+  getFindingFullEvidence,
+  hasNonEmptyRestriction,
+  isVersionAtLeast724,
+  readStr,
+} from './helpers.js';
 import type { CisDirectiveFinding, CisDirectiveStatus } from './types.js';
 
 export type ManualDirectiveCategory =
@@ -46,6 +53,8 @@ export interface CisRemediationOptions {
   readonly managementCidr?: string;
   readonly mgmtInterfaceList?: string;
   readonly ntpServers?: readonly string[];
+  readonly syslogServer?: string;
+  readonly syslogPort?: number;
 }
 
 export interface CisRemediationPlanResult {
@@ -104,25 +113,10 @@ const STATIC_MANUAL_RULES: Readonly<Record<string, ManualRuleMeta>> = Object.fre
     affected_menu: 'ip/ssh',
     reason: 'Hardening /ip/ssh requires manual verification to preserve remote admin access.',
   },
-  'CIS-1.09': {
-    category: 'manual_configuration',
-    affected_menu: 'ip/neighbor/discovery-settings',
-    reason: 'Restrict /ip/neighbor/discovery-settings discover-interface-list manually.',
-  },
-  'CIS-1.10': {
-    category: 'manual_configuration',
-    affected_menu: 'tool/bandwidth-server',
-    reason: 'Disable /tool/bandwidth-server (enabled=no) manually on production routers.',
-  },
   'CIS-1.13': {
     category: 'protected_menu',
     affected_menu: 'system/routerboard',
     reason: 'Protected /system/routerboard/settings requires physical hardware confirmation.',
-  },
-  'CIS-1.15': {
-    category: 'manual_configuration',
-    affected_menu: 'system/logging/action',
-    reason: 'Remote syslog requires organization SIEM server address and logging policy.',
   },
   'CIS-1.16': {
     category: 'high_risk',
@@ -158,11 +152,6 @@ const STATIC_MANUAL_RULES: Readonly<Record<string, ManualRuleMeta>> = Object.fre
     category: 'high_risk',
     affected_menu: 'ip/firewall/filter',
     reason: 'Control-plane rate-limiting requires site-specific MGMT lists and traffic budgets.',
-  },
-  'CIS-3.03': {
-    category: 'manual_configuration',
-    affected_menu: 'ip/proxy',
-    reason: 'Disable /ip/proxy and /ip/socks manually via RouterOS CLI.',
   },
   'CIS-3.04': {
     category: 'high_risk',
@@ -310,12 +299,37 @@ function inferManagementCidrFromReport(auditReport: CisAuditReport): string | un
   return undefined;
 }
 
+function validateOptionalSyslogServer(raw: string | undefined): string | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  if (!isValidNonLoopbackSyslogTarget(raw)) {
+    throw new SafeModeError(
+      'INVALID_SYSLOG_SERVER',
+      'syslogServer must be a valid non-loopback IPv4/IPv6 literal or RFC 1123 hostname.'
+    );
+  }
+  return raw.trim();
+}
+
+function validateOptionalSyslogPort(raw: number | undefined): number {
+  if (raw === undefined) {
+    return 514;
+  }
+  if (!Number.isInteger(raw) || raw < 1 || raw > 65535) {
+    throw new SafeModeError('INVALID_SYSLOG_PORT', 'syslogPort must be an integer 1..65535.');
+  }
+  return raw;
+}
+
 interface RemediationContext {
   readonly isAtLeast724: boolean;
   readonly routerosVersion: string;
   readonly managementCidr: string | undefined;
   readonly mgmtInterfaceList: string;
   readonly ntpServers: readonly string[] | undefined;
+  readonly syslogServer: string | undefined;
+  readonly syslogPort: number;
 }
 
 interface ControlTranslationOutput {
@@ -370,7 +384,10 @@ function buildRowBasedRemediation(
   buildStep: (id: string, row: Record<string, unknown>) => CisRemediationProposal,
   affectedMenu: string
 ): ControlTranslationOutput {
-  const { proposals, missingIdCount } = collectRowProposals(finding.evidence, buildStep);
+  const { proposals, missingIdCount } = collectRowProposals(
+    getFindingFullEvidence(finding),
+    buildStep
+  );
   if (proposals.length > 0 && missingIdCount === 0) {
     return { proposals, manualDirectives: [] };
   }
@@ -527,10 +544,40 @@ function makeSingletonProposal(
   };
 }
 
+function remediateCis109(
+  finding: CisDirectiveFinding,
+  ctx: RemediationContext
+): ControlTranslationOutput {
+  return makeSingletonProposal(
+    finding,
+    `Restrict /ip/neighbor/discovery-settings to "${ctx.mgmtInterfaceList}".`,
+    'ip/neighbor/discovery-settings/set',
+    { 'discover-interface-list': ctx.mgmtInterfaceList }
+  );
+}
+
+function hasExistingNtpServers(finding: CisDirectiveFinding): boolean {
+  const row = finding.evidence[0];
+  return row !== undefined && readStr(row, 'servers').length > 0;
+}
+
 function remediateCis114(
   finding: CisDirectiveFinding,
   ctx: RemediationContext
 ): ControlTranslationOutput {
+  if (ctx.ntpServers === undefined && !hasExistingNtpServers(finding)) {
+    return {
+      proposals: [],
+      manualDirectives: [
+        makeManualDirective(finding, {
+          category: 'manual_configuration',
+          affected_menu: 'system/ntp/client',
+          reason:
+            'Provide ntp_servers (1..4 IPs or hostnames) because router has no NTP servers configured.',
+        }),
+      ],
+    };
+  }
   const payload: Record<string, unknown> = { enabled: 'true' };
   if (ctx.ntpServers !== undefined) {
     payload.servers = ctx.ntpServers.join(',');
@@ -543,48 +590,84 @@ function remediateCis114(
   );
 }
 
-function collectEnabledManualServicesCis210(
-  ev: Record<string, unknown> | undefined
-): readonly string[] {
-  const names: string[] = [];
-  const entries: readonly [string, string][] = [
-    ['proxy', '/ip/proxy'],
-    ['socks', '/ip/socks'],
-    ['romon', '/tool/romon'],
-  ];
-  for (const [key, menu] of entries) {
-    const rec = readSubRecord(ev, key);
+function remediateCis115(
+  finding: CisDirectiveFinding,
+  ctx: RemediationContext
+): ControlTranslationOutput {
+  if (ctx.syslogServer === undefined) {
+    return {
+      proposals: [],
+      manualDirectives: [
+        makeManualDirective(finding, {
+          category: 'manual_configuration',
+          affected_menu: 'system/logging/action',
+          reason:
+            'Provide syslog_server (non-loopback SIEM address) to auto-configure remote syslog.',
+        }),
+      ],
+    };
+  }
+  const compiled = compileChangeBlueprint('remote_syslog_siem', {
+    remote_address: ctx.syslogServer,
+    remote_port: ctx.syslogPort,
+  });
+  return {
+    proposals: compiled.steps.map((step, idx) => ({
+      control_id: finding.id,
+      title: finding.title,
+      description:
+        idx === 0
+          ? `Create remote syslog action pointing to ${ctx.syslogServer}:${ctx.syslogPort}.`
+          : 'Bind critical, error, and account logging topics to remote SIEM action.',
+      step,
+    })),
+    manualDirectives: [],
+  };
+}
+
+const EDGE_SERVICE_SINGLETONS: readonly {
+  readonly key: string;
+  readonly rosPath: string;
+  readonly label: string;
+}[] = [
+  { key: 'upnp', rosPath: 'ip/upnp/set', label: '/ip/upnp' },
+  { key: 'proxy', rosPath: 'ip/proxy/set', label: '/ip/proxy' },
+  { key: 'socks', rosPath: 'ip/socks/set', label: '/ip/socks' },
+  { key: 'romon', rosPath: 'tool/romon/set', label: '/tool/romon' },
+];
+
+function collectEnabledSingletonProposals(
+  finding: CisDirectiveFinding,
+  entries: readonly { readonly key: string; readonly rosPath: string; readonly label: string }[]
+): CisRemediationProposal[] {
+  const ev = finding.evidence[0];
+  const proposals: CisRemediationProposal[] = [];
+  for (const item of entries) {
+    const rec = readSubRecord(ev, item.key);
     if (rec === undefined || parseRouterOsBool(rec.enabled)) {
-      names.push(menu);
+      proposals.push({
+        control_id: finding.id,
+        title: finding.title,
+        description: `Disable ${item.label} (enabled=false).`,
+        step: { rosPath: item.rosPath, httpMethod: 'POST', payload: { enabled: 'false' } },
+      });
     }
   }
-  return names;
+  return proposals;
 }
 
 function remediateCis210(finding: CisDirectiveFinding): ControlTranslationOutput {
-  const ev = finding.evidence[0];
-  const upnp = readSubRecord(ev, 'upnp');
-  const proposals: CisRemediationProposal[] = [];
-  if (upnp === undefined || parseRouterOsBool(upnp.enabled)) {
-    proposals.push({
-      control_id: finding.id,
-      title: finding.title,
-      description: 'Disable /ip/upnp (enabled=false) on ISP edge.',
-      step: { rosPath: 'ip/upnp/set', httpMethod: 'POST', payload: { enabled: 'false' } },
-    });
-  }
-  const manualMenus = collectEnabledManualServicesCis210(ev);
-  const manualDirectives =
-    manualMenus.length > 0
-      ? [
-          makeManualDirective(finding, {
-            category: 'manual_configuration',
-            affected_menu: manualMenus.join(', '),
-            reason: `Disable remaining edge services manually: ${manualMenus.join(', ')}.`,
-          }),
-        ]
-      : [];
-  return { proposals, manualDirectives };
+  return {
+    proposals: collectEnabledSingletonProposals(finding, EDGE_SERVICE_SINGLETONS),
+    manualDirectives: [],
+  };
+}
+
+function remediateCis303(finding: CisDirectiveFinding): ControlTranslationOutput {
+  return {
+    proposals: collectEnabledSingletonProposals(finding, EDGE_SERVICE_SINGLETONS.slice(1, 3)),
+    manualDirectives: [],
+  };
 }
 
 function remediateCis306(finding: CisDirectiveFinding): ControlTranslationOutput {
@@ -627,6 +710,23 @@ function remediateCis309(finding: CisDirectiveFinding): ControlTranslationOutput
   );
 }
 
+function buildCis310FilterStep(firstAcceptId: string | undefined): SafeModeStepInput {
+  const basePayload: Record<string, unknown> = {
+    chain: 'forward',
+    action: 'drop',
+    'connection-state': 'invalid',
+    comment: 'CIS-3.10 drop invalid forward',
+  };
+  if (firstAcceptId !== undefined) {
+    return {
+      rosPath: 'ip/firewall/filter/add',
+      httpMethod: 'POST',
+      payload: { ...basePayload, 'place-before': firstAcceptId },
+    };
+  }
+  return { rosPath: 'ip/firewall/filter', httpMethod: 'PUT', payload: basePayload };
+}
+
 function remediateCis310(finding: CisDirectiveFinding): ControlTranslationOutput {
   if (finding.reason.toLowerCase().includes('shadowed')) {
     return {
@@ -640,22 +740,18 @@ function remediateCis310(finding: CisDirectiveFinding): ControlTranslationOutput
       ],
     };
   }
+  const firstAcceptRow = getFindingFullEvidence(finding)[0];
+  const firstAcceptId = firstAcceptRow ? readRowId(firstAcceptRow) : undefined;
   return {
     proposals: [
       {
         control_id: finding.id,
         title: finding.title,
-        description: 'Add forward chain rule dropping connection-state=invalid.',
-        step: {
-          rosPath: 'ip/firewall/filter',
-          httpMethod: 'PUT',
-          payload: {
-            chain: 'forward',
-            action: 'drop',
-            'connection-state': 'invalid',
-            comment: 'CIS-3.10 drop invalid forward',
-          },
-        },
+        description:
+          firstAcceptId !== undefined
+            ? `Insert forward chain invalid drop rule before ${firstAcceptId}.`
+            : 'Add forward chain rule dropping connection-state=invalid.',
+        step: buildCis310FilterStep(firstAcceptId),
       },
     ],
     manualDirectives: [],
@@ -679,6 +775,10 @@ const AUTO_TRANSLATORS: Readonly<Record<string, AutoTranslator>> = Object.freeze
   'CIS-1.04': remediateCis104,
   'CIS-1.06': remediateCis106,
   'CIS-1.08': remediateCis108,
+  'CIS-1.09': remediateCis109,
+  'CIS-1.10': singletonTranslator('Disable /tool/bandwidth-server.', 'tool/bandwidth-server/set', {
+    enabled: 'false',
+  }),
   'CIS-1.11': singletonTranslator('Disable DNS allow-remote-requests.', 'ip/dns/set', {
     'allow-remote-requests': 'false',
   }),
@@ -686,6 +786,7 @@ const AUTO_TRANSLATORS: Readonly<Record<string, AutoTranslator>> = Object.freeze
     'ddns-enabled': 'false',
   }),
   'CIS-1.14': remediateCis114,
+  'CIS-1.15': remediateCis115,
   'CIS-2.01': singletonTranslator('Enable rp-filter=loose in /ip/settings.', 'ip/settings/set', {
     'rp-filter': 'loose',
   }),
@@ -703,6 +804,7 @@ const AUTO_TRANSLATORS: Readonly<Record<string, AutoTranslator>> = Object.freeze
   'CIS-3.02': singletonTranslator('Disable UPnP in /ip/upnp.', 'ip/upnp/set', {
     enabled: 'false',
   }),
+  'CIS-3.03': remediateCis303,
   'CIS-3.06': remediateCis306,
   'CIS-3.09': remediateCis309,
   'CIS-3.10': remediateCis310,
@@ -742,7 +844,27 @@ interface BatchAccumulator {
   readonly manualDirectives: ManualRemediationDirective[];
   readonly deferredControls: Set<string>;
   readonly seenSteps: Set<string>;
+  readonly disabledServicePaths: Set<string>;
   readonly maxSteps: number;
+}
+
+function isRedundantCis106OnDisabledService(
+  proposal: CisRemediationProposal,
+  acc: BatchAccumulator
+): boolean {
+  if (proposal.control_id !== 'CIS-1.06') {
+    return false;
+  }
+  return acc.disabledServicePaths.has(normalizeStepPath(proposal.step.rosPath));
+}
+
+function trackDisabledServiceIfCis104(
+  proposal: CisRemediationProposal,
+  acc: BatchAccumulator
+): void {
+  if (proposal.control_id === 'CIS-1.04' && proposal.step.payload.disabled === 'true') {
+    acc.disabledServicePaths.add(normalizeStepPath(proposal.step.rosPath));
+  }
 }
 
 function recordProposalIntoBatch(
@@ -761,7 +883,7 @@ function recordProposalIntoBatch(
     return;
   }
   const sig = buildStepSignature(proposal.step);
-  if (acc.seenSteps.has(sig)) {
+  if (acc.seenSteps.has(sig) || isRedundantCis106OnDisabledService(proposal, acc)) {
     return;
   }
   if (acc.proposals.length >= acc.maxSteps) {
@@ -769,6 +891,7 @@ function recordProposalIntoBatch(
     return;
   }
   acc.seenSteps.add(sig);
+  trackDisabledServiceIfCis104(proposal, acc);
   acc.proposals.push(proposal);
 }
 
@@ -846,12 +969,15 @@ export function buildCisRemediationSteps(
     managementCidr,
     mgmtInterfaceList: validateOptionalMgmtList(options.mgmtInterfaceList),
     ntpServers: validateOptionalNtpServers(options.ntpServers),
+    syslogServer: validateOptionalSyslogServer(options.syslogServer),
+    syslogPort: validateOptionalSyslogPort(options.syslogPort),
   };
   const acc: BatchAccumulator = {
     proposals: [],
     manualDirectives: [],
     deferredControls: new Set<string>(),
     seenSteps: new Set<string>(),
+    disabledServicePaths: new Set<string>(),
     maxSteps,
   };
   const targetFindings = selectTargetFindings(auditReport.findings, options.controlIds);

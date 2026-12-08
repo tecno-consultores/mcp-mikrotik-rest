@@ -486,6 +486,7 @@ describe('Full 25-Tool & 10-Prompt MCP Surface + Edge Branch Coverage', () => {
         name: 'ether9',
         running: 'true',
         disabled: 'false',
+        'auto-negotiation': 'no',
         speed: '100Mbps',
         'rx-fcs-error': '7',
       });

@@ -21,7 +21,7 @@ Every generic read request passes through five independent barriers in `src/mikr
    - `import`, `export`, `console`, `system/console`
    > **Note:** `/console` stays permanently blocked inside `mikrotik_query_readonly`. Schema inspection (`mikrotik_inspect_menu_schema` & pre-flight validation) calls only read-only `/rest/console/inspect` (`request: "syntax" | "child"`), and TLS lifecycle checks (`certLifecycle.ts`) query `/certificate` strictly with a zero-private-key `.proplist`.
 3. **Mutating Verb & Prefix Barrier:** Rejects all **35 exact mutating verbs** (`add`, `set`, `remove`, `enable`, `disable`, `reset`, `run`, `install`, `load`, `save`, `export`, `import`, `upgrade`, `downgrade`, `reboot`, `shutdown`, `flush`, `clear`, `start`, `stop`, `kill`, `disconnect`, `reconnect`, `send`, `sign`, `release`, `renew`, `cancel`, `make-static`, `reset-counters`, `force-update`, `check-for-updates`, `format-drive`, `wg-import`, `show-client-config`) and **12 mutating prefixes** (`add-`, `set-`, `remove-`, `delete-`, `reset-`, `clear-`, `flush-`, `enable-`, `disable-`, `format-`, `import-`, `export-`).
-4. **9-Table Anti-OOM Cardinality Gate & Compact Pagination:** Requires a `.proplist` or `filters` and enforces a strict cap (`limit <= 100`, `NaN`-safe) on high-cardinality tables (`ip/route`, `ipv6/route`, `ip/firewall/connection`, `ppp/active`, `ip/arp`, `ipv6/neighbor`, `ip/dhcp-server/lease`, `interface/bridge/host`, `ip/firewall/address-list`), while supporting `offset`, `total_available`, `has_more`, `compact: true` (volatile-counter stripping), and `proplist_hint`.
+4. **11-Table Anti-OOM Cardinality Gate & Compact Pagination:** Requires a `.proplist` or `filters` (filters mandatory on `routing/route` and `ip/firewall/connection`) and enforces a strict cap (`limit <= 100`, `NaN`-safe) on high-cardinality tables (`ip/route`, `ipv6/route`, `routing/route`, `ip/firewall/connection`, `ppp/active`, `ip/arp`, `ipv6/neighbor`, `ip/dhcp-server/lease`, `interface/bridge/host`, `ip/firewall/address-list`, `interface/wifi/registration-table`), while supporting `offset`, `total_available`, `has_more`, `compact: true` (volatile-counter stripping), and `proplist_hint`.
 5. **Recursive Secret Redaction:** Every REST response and MCP `structuredContent` payload (including nested `err.cause` and DAG object graphs) passes through `redactSecrets()` before returning to the LLM, scrubbing **28** normalized secret key substrings (`password`, `passphrase`, `secret`, `private_key`, `preshared_key`, `enc_key`, `static_key`, `cak`, `token`, `community`, `jwt`, URL credentials even with `@` in passwords, etc.) while preserving non-secret CIS metadata (`minimum-password-length`, `password-authentication`).
 
 ---
@@ -53,7 +53,7 @@ Even with Double-Lock armed, the following menus are permanently rejected (`DEST
 
 ```text
 1. mikrotik_plan_network_change (or mikrotik_plan_cis_remediation) — Phase 1 (zero router mutation)
-   ├── Modes: classic single-step | multi-step (steps: 1..10) | 8 typed blueprints | CIS remediation
+   ├── Modes: classic single-step | multi-step (steps: 1..10) | 9 typed blueprints (incl. remote_syslog_siem) | CIS remediation
    ├── Pre-flight /rest/console/inspect payload attribute validation (LRU cache + 7.13..7.25+ fallback)
    ├── Rejects dynamic [D] rows, destructive menus, and CLI injection characters
    ├── Ordered chains (firewall filter/nat/mangle/raw, routing/filter/rule, queue/simple): captures next .id for place-before=*NEXT_ID
@@ -76,9 +76,9 @@ Even with Double-Lock armed, the following menus are permanently rejected (`DEST
 ### Live-Verified RouterOS v7.21.5 / v7.25.2 Rollback Guarantees
 
 - **LIFO Error Isolation (`:do {} on-error={}`):** Each inverse CLI statement runs inside `:do { ... } on-error={}` in reverse order (`step N .. step 1`), followed unconditionally by `/system/scheduler remove [find name="..."]` so a mid-batch partial execution never aborts prior undos or leaks a scheduler job.
-- **Ordered-Chain Restoration (`place-before=*NEXT_ID`):** Deleting a rule from an ordered table captures its immediately following sibling `.id` during planning and injects `place-before=*NEXT_ID` into the rollback `add` command (omitted cleanly when deleting the last rule in the table).
+- **Ordered-Chain Restoration (`place-before=*NEXT_ID`):** Deleting one or more rules from an ordered table captures ascending sibling `.id` candidate anchors during planning and emits idempotent nested `:if` rollback `add ... place-before=*NEXT_ID` commands (omitted cleanly when deleting the last rule in the table).
 - **Boolean, Dotted-Key & Bare-Flag Mapping:** Converts boolean attributes to unquoted RouterOS CLI `yes`/`no`, handles v7 dotted keys (`output.filter-chain`, `security.wps`), emits `unset` for newly added attributes, and renders valueless flags (`blackhole`) cleanly.
-- **Read-Only & Per-Menu Attribute Stripping:** Strips 44 volatile/read-only runtime attributes (`.id`, `dynamic`, `running`, `invalid`, `creation-time`, `immediate-gw`, `local-address`, `static`, `ecmp`, `hw-offloaded`, `last-handshake`, `rx`, `tx`, etc.) plus per-menu read-only fields before reconstructing `DELETE` rollback commands.
+- **Read-Only & Per-Menu Attribute Stripping:** Strips **54** global volatile/read-only runtime attributes (`.id`, `dynamic`, `running`, `invalid`, `creation-time`, `immediate-gw`, `local-address`, `static`, `ecmp`, `hw-offloaded`, `last-handshake`, `rx`, `tx`, etc.) plus **2** route-scoped read-only fields before reconstructing `DELETE` rollback commands.
 - **CLI Injection Defense:** Rejects ASCII control characters (CR/LF/NUL) and escapes `\`, `"`, `$`, `?` inside RouterOS double-quoted values while neutralizing `$[...]` command substitution via `\$`.
 
 ---

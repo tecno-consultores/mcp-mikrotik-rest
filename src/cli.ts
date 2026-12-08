@@ -16,6 +16,7 @@ import { createStderrLogger } from './utils/logger.js';
 import { PACKAGE_VERSION } from './utils/version.js';
 import {
   detectForbiddenSecretFlag,
+  formatCliErrorOutput,
   formatUnknownOptionError,
   hasHelpFlag,
   matchFlagValue,
@@ -132,6 +133,9 @@ function assertConsistentServeFlags(parsed: ParsedServeArgs): void {
   if (parsed.explicitStdio && parsed.transport === 'http') {
     throw new Error('Cannot combine --stdio with --transport http.');
   }
+  if (parsed.transport === 'stdio' && parsed.port !== undefined) {
+    throw new Error('Cannot use --port with --transport stdio. Specify --transport http.');
+  }
 }
 
 async function launchServeTransport(
@@ -160,14 +164,11 @@ function shouldShowTtyHelp(parsed: ParsedServeArgs, isTTY: boolean): boolean {
   return parsed.transport === 'stdio' && !parsed.explicitStdio && isTTY;
 }
 
-async function runServeCommand(
+async function executeServeCommand(
   args: readonly string[],
   env: NodeJS.ProcessEnv,
-  isTTY = false
+  isTTY: boolean
 ): Promise<CliCommandOutput | null> {
-  if (hasHelpFlag(args)) {
-    return { exitCode: 0, output: renderSubcommandHelpText('serve') };
-  }
   const parsed = parseServeArgs(args);
   assertConsistentServeFlags(parsed);
   if (shouldShowTtyHelp(parsed, isTTY)) {
@@ -181,6 +182,21 @@ async function runServeCommand(
   const bundle = createMikrotikRuntimeBundle(loadFleetInventory(cfg, env, logger), { logger });
   await launchServeTransport(parsed, bundle);
   return null;
+}
+
+async function runServeCommand(
+  args: readonly string[],
+  env: NodeJS.ProcessEnv,
+  isTTY = false
+): Promise<CliCommandOutput | null> {
+  if (hasHelpFlag(args)) {
+    return { exitCode: 0, output: renderSubcommandHelpText('serve') };
+  }
+  try {
+    return await executeServeCommand(args, env, isTTY);
+  } catch (err) {
+    return formatCliErrorOutput('serve', err);
+  }
 }
 
 function buildUnknownCommandOutput(subName: string): CliCommandOutput {
@@ -293,21 +309,66 @@ export function isDirectExecution(
   return safeRealPath(modulePath) === safeRealPath(entryArg);
 }
 
-if (isDirectExecution()) {
-  void runCli(process.argv.slice(2))
-    .then((result) => {
-      if (!result) {
-        return;
-      }
-      if (result.isError) {
-        process.stderr.write(result.output);
-      } else {
-        process.stdout.write(result.output);
-      }
-      process.exit(result.exitCode);
+export interface DirectCliIo {
+  readonly stdout?: (chunk: string) => void;
+  readonly stderr?: (chunk: string) => void;
+  readonly exit?: (code: number) => void;
+  readonly runner?: (argv: readonly string[]) => Promise<CliCommandOutput | null>;
+}
+
+function writeDirectCliResult(result: CliCommandOutput, io: DirectCliIo): void {
+  if (result.isError) {
+    (
+      io.stderr ??
+      ((s: string): void => {
+        process.stderr.write(s);
+      })
+    )(result.output);
+  } else {
+    (
+      io.stdout ??
+      ((s: string): void => {
+        process.stdout.write(s);
+      })
+    )(result.output);
+  }
+  (
+    io.exit ??
+    ((code: number): void => {
+      process.exit(code);
     })
-    .catch((err: unknown) => {
-      process.stderr.write(`Fatal error: ${redactErrorMessage(err)}\n`);
-      process.exit(1);
-    });
+  )(result.exitCode);
+}
+
+function handleDirectCliFatal(err: unknown, io: DirectCliIo): void {
+  (
+    io.stderr ??
+    ((s: string): void => {
+      process.stderr.write(s);
+    })
+  )(`Fatal error: ${redactErrorMessage(err)}\n`);
+  (
+    io.exit ??
+    ((code: number): void => {
+      process.exit(code);
+    })
+  )(1);
+}
+
+export async function runDirectCliEntrypoint(
+  argv: readonly string[],
+  io: DirectCliIo = {}
+): Promise<void> {
+  try {
+    const result = await (io.runner ?? ((a: readonly string[]) => runCli(a)))(argv);
+    if (result) {
+      writeDirectCliResult(result, io);
+    }
+  } catch (err: unknown) {
+    handleDirectCliFatal(err, io);
+  }
+}
+
+if (isDirectExecution()) {
+  void runDirectCliEntrypoint(process.argv.slice(2));
 }

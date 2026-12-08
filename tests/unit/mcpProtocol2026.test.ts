@@ -153,11 +153,11 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
     await mock.close();
   });
 
-  it('registers exactly 29 tools (24 read-only + 5 mutation), 5 resources, 9 CLI commands, and strict outputSchemas', () => {
-    expect(READONLY_TOOL_SPECS).toHaveLength(24);
+  it('registers exactly 29 tools (25 read-only + 4 mutation), 6 resources, 9 CLI commands, and strict outputSchemas', () => {
+    expect(READONLY_TOOL_SPECS).toHaveLength(25);
     expect(ALL_TOOL_SPECS).toHaveLength(29);
-    expect(MUTATION_TOOL_NAMES.size).toBe(5);
-    expect(MIKROTIK_RESOURCES).toHaveLength(5);
+    expect(MUTATION_TOOL_NAMES.size).toBe(4);
+    expect(MIKROTIK_RESOURCES).toHaveLength(6);
     expect(CLI_COMMAND_CATALOG).toHaveLength(9);
 
     for (const spec of ALL_TOOL_SPECS) {
@@ -178,8 +178,8 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
     const workDir = makeTempDir('mcp-2026-tools-');
     const baselinesDir = path.join(workDir, 'baselines');
     fs.mkdirSync(baselinesDir, { recursive: true });
-    const sarifOut = path.join(workDir, 'fleet.sarif');
-    const bundleOut = path.join(workDir, 'rosgrid.json');
+    const sarifOut = path.join(baselinesDir, 'fleet.sarif');
+    const bundleOut = path.join(baselinesDir, 'rosgrid.json');
 
     // Prepare signed Ed25519 baseline + SHA-256 verification
     const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
@@ -411,7 +411,7 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
     expect(isToolAllowedInProfile('mikrotik_run_cis_audit', 'noc-l1')).toBe(false);
     expect(isToolAllowedInProfile('mikrotik_inspect_routing_bgp_ospf', 'core-routing')).toBe(true);
     expect(isToolAllowedInProfile('mikrotik_inspect_isp_services', 'isp-bras')).toBe(true);
-    expect(listExposedTools(false)).toHaveLength(24);
+    expect(listExposedTools(false)).toHaveLength(25);
     expect(listExposedTools(true)).toHaveLength(29);
 
     const env = buildEnv(mock, true, { MIKROTIK_TOOLSET_PROFILE: 'noc-l1' });
@@ -480,7 +480,8 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
       ],
       unreachable_routers: [{ router_id: 'r2', error: '<img src=x onerror=alert(1)>' }],
     });
-    expect(xssTopo).not.toContain('<script>');
+    expect(xssTopo).not.toContain('<script>alert');
+    expect(xssTopo.match(/<script>/g)).toHaveLength(1);
     expect(xssTopo).not.toContain('<svg/onload');
     expect(xssTopo).not.toContain('<img src=x');
     expect(xssTopo).toContain('&lt;script&gt;alert(&quot;xss&quot;)&lt;/script&gt;');
@@ -492,7 +493,8 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
     const xssCis = renderCisScorecardWidgetHtml([
       { router_id: 'r-off', name: xssPayload, status: 'offline', error: attrPayload },
     ]);
-    expect(xssCis).not.toContain('<script>');
+    expect(xssCis).not.toContain('<script>alert');
+    expect(xssCis.match(/<script>/g)).toHaveLength(1);
     expect(xssCis).not.toContain('<svg/onload');
     expect(xssCis).toContain('&lt;script&gt;');
 
@@ -520,7 +522,8 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
       const topoHtml = (topoWidget.contents[0] as { text: string }).text;
       expect(topoWidget.contents[0]?.mimeType).toBe('text/html');
       expect(topoHtml).toContain(WIDGET_CSP_POLICY);
-      expect(topoHtml).not.toContain('<script>');
+      expect(topoHtml).not.toContain('<script>alert');
+      expect(topoHtml.match(/<script>/g)).toHaveLength(1);
       expect(topoHtml).not.toContain('<svg/onload');
       expect(topoHtml).toContain('&lt;script&gt;');
 
@@ -528,7 +531,8 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
       const cisHtml = (cisWidget.contents[0] as { text: string }).text;
       expect(cisWidget.contents[0]?.mimeType).toBe('text/html');
       expect(cisHtml).toContain(WIDGET_CSP_POLICY);
-      expect(cisHtml).not.toContain('<script>');
+      expect(cisHtml).not.toContain('<script>alert');
+      expect(cisHtml.match(/<script>/g)).toHaveLength(1);
     } finally {
       mock.state.singletons['system/identity']!.name = origId;
       mock.state.tables['ip/neighbor']![0]!.identity = origNeighbor;

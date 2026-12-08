@@ -80,13 +80,19 @@ describe('Adversarial Security Suite', () => {
     }
   });
 
-  it('enforces 9 high-cardinality anti-OOM tables cap <= 100 and recursive redaction', () => {
-    expect(HIGH_CARDINALITY_TABLES.size).toBe(9);
+  it('enforces 11 high-cardinality anti-OOM tables cap <= 100, required filters, and recursive redaction', () => {
+    expect(HIGH_CARDINALITY_TABLES.size).toBe(11);
     for (const table of HIGH_CARDINALITY_TABLES) {
-      const policy = evaluateHighCardinalityPolicy(table, undefined, 999);
+      const policy = evaluateHighCardinalityPolicy(table, { active: 'true' }, 999);
       expect(policy.highCardinality).toBe(true);
       expect(policy.effectiveLimit).toBe(100);
     }
+    expect(() => evaluateHighCardinalityPolicy('routing/route', undefined, 50)).toThrow(
+      ReadonlyGuardError
+    );
+    expect(() => evaluateHighCardinalityPolicy('ip/firewall/connection', undefined, 50)).toThrow(
+      ReadonlyGuardError
+    );
     const rows = Array.from({ length: 120 }, (_, i) => ({
       id: i,
       'tcp-md5-key': `key-${i}`,
@@ -102,7 +108,7 @@ describe('Adversarial Security Suite', () => {
     for (const bad of ['line1\n/system reboot', 'a\rb', 'null\x00byte', 'ctrl\x1b']) {
       expect(() => escapeRouterOsCliValue(bad)).toThrow(SafeModeError);
     }
-    expect(DESTRUCTIVE_MUTATION_DENYLIST).toHaveLength(14);
+    expect(DESTRUCTIVE_MUTATION_DENYLIST).toHaveLength(17);
     for (const denied of DESTRUCTIVE_MUTATION_DENYLIST) {
       expect(() => validateMutationTarget(denied, 'PUT', { name: 'x' })).toThrow(SafeModeError);
     }

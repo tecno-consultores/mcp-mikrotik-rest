@@ -519,7 +519,9 @@ describe('Precision Branch Coverage Suite', () => {
     expect((await runDoctorCli(['--bad-flag'], { homeDir: home })).exitCode).toBe(1);
 
     // Upgrade: non-existent _npx, file inside _npx, devDependencies in _npx
-    expect(runUpgradeCli(['--cache-only'], { homeDir: home, cwd }).exitCode).toBe(0);
+    expect(
+      (await runUpgradeCli(['--cache-only', '--offline'], { homeDir: home, cwd })).exitCode
+    ).toBe(0);
     const npxRoot = path.join(home, '.npm', '_npx');
     fs.mkdirSync(npxRoot, { recursive: true });
     fs.writeFileSync(path.join(npxRoot, 'not-a-dir'), 'x');
@@ -534,7 +536,10 @@ describe('Precision Branch Coverage Suite', () => {
         devDependencies: { vitest: '3.0.0' },
       })
     );
-    expect(runUpgradeCli(['--cache-only', '--dry-run'], { homeDir: home, cwd }).exitCode).toBe(0);
+    expect(
+      (await runUpgradeCli(['--cache-only', '--dry-run', '--offline'], { homeDir: home, cwd }))
+        .exitCode
+    ).toBe(0);
 
     // mcp-config: --print, --pin-version, idempotent 2nd codex & goose install, opencode merge, unknown flag
     expect(

@@ -3,6 +3,7 @@
 
 import * as http from 'node:http';
 import type { IncomingMessage, ServerResponse } from 'node:http';
+import * as net from 'node:net';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
@@ -29,12 +30,13 @@ import {
   listExposedTools,
   type ToolRuntimeContext,
 } from './mcp/tools.js';
-import { MikrotikClientRegistry } from './mikrotik/client.js';
+import { MikrotikClientRegistry, runWithRequestAbortSignal } from './mikrotik/client.js';
 import { ConsoleSchemaInspector } from './mikrotik/consoleInspect.js';
 import {
   HttpAuditLogger,
   HttpRequestAuthenticator,
   SlidingWindowRateLimiter,
+  canonicalizeClientIp,
   isIpAllowed,
   parseCidrList,
   resolveClientIp,
@@ -57,10 +59,18 @@ import { OtlpSpanRecorder, type ActiveOtlpSpan } from './utils/otlpExporter.js';
 import { PACKAGE_NAME, PACKAGE_VERSION } from './utils/version.js';
 
 const MAX_HTTP_JSON_BYTES = 1024 * 1024;
+const MAX_JSONRPC_BATCH_SIZE = 20;
+const PRE_AUTH_RATE_LIMIT_PER_MIN = 120;
 const HTTP_HEADERS_TIMEOUT_MS = 15_000;
-const HTTP_REQUEST_TIMEOUT_MS = 40_000;
 const OAUTH_METADATA_PATH = '/.well-known/oauth-protected-resource';
-const OAUTH_BEARER_CHALLENGE = `Bearer resource_metadata="${OAUTH_METADATA_PATH}"`;
+const OAUTH_METADATA_PATHS: ReadonlySet<string> = new Set([
+  OAUTH_METADATA_PATH,
+  `${OAUTH_METADATA_PATH}/mcp`,
+]);
+const LOOPBACK_BIND_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', '::1', 'localhost']);
+const HOSTNAME_LABEL_RE = /^[a-zA-Z0-9-]+$/;
+const ALNUM_EDGE_RE = /^[a-zA-Z0-9]$/;
+const PORT_DIGITS_RE = /^\d{1,5}$/;
 
 type RawMcpServer = McpServer['server'];
 
@@ -91,8 +101,10 @@ function createOtlpRecorder(
     return options.otlpRecorder;
   }
   const endpoint = inventory.runtimeConfig.otlpEndpoint;
+  const headers = inventory.runtimeConfig.otlpHeaders;
   return new OtlpSpanRecorder({
     ...(endpoint !== undefined ? { endpoint } : {}),
+    ...(headers !== undefined ? { headers } : {}),
     ...(options.externalFetchFn ? { fetchFn: options.externalFetchFn } : {}),
   });
 }
@@ -102,13 +114,13 @@ export function createMikrotikRuntimeBundle(
   options: RuntimeBundleOptions = {}
 ): MikrotikServerBundle {
   const logger = options.logger ?? createStderrLogger(inventory.runtimeConfig.logLevel);
-  const clients = new MikrotikClientRegistry(inventory, logger);
+  const otlpRecorder = createOtlpRecorder(inventory, options);
+  const clients = new MikrotikClientRegistry(inventory, logger, otlpRecorder);
   const statusCache = new FleetStatusCache();
   const cveCache = new CveFeedCache();
   const docsCache = new DocsIndexCache();
   const schemaInspector = new ConsoleSchemaInspector();
   const mutationPlanner = new MutationPlanner(inventory, clients, { schemaInspector });
-  const otlpRecorder = createOtlpRecorder(inventory, options);
   const ctx: ToolRuntimeContext = {
     inventory,
     clients,
@@ -228,6 +240,14 @@ function handleToolExecutionError(
   return formatted;
 }
 
+function extractOperatorNoteFromResult(result: Record<string, unknown>): string | undefined {
+  const sc = result.structuredContent;
+  if (typeof sc !== 'object' || sc === null) {
+    return undefined;
+  }
+  return readNonEmptyStringProp(sc as Record<string, unknown>, 'operator_note');
+}
+
 async function handleToolExecution(
   ctx: ToolRuntimeContext,
   name: string,
@@ -240,7 +260,14 @@ async function handleToolExecution(
   );
   try {
     const result = (await dispatchToolCall(ctx, name, args)) as unknown as Record<string, unknown>;
-    span?.end({ status: 'ok', attributes: { 'mcp.outcome': 'ok' } });
+    const operatorNote = extractOperatorNoteFromResult(result);
+    span?.end({
+      status: 'ok',
+      attributes: {
+        'mcp.outcome': 'ok',
+        ...(operatorNote !== undefined ? { 'mcp.operator_note': operatorNote } : {}),
+      },
+    });
     return result;
   } catch (err) {
     return handleToolExecutionError(err, span);
@@ -294,13 +321,24 @@ function buildElicitationFormParams(proposal: ApprovalProposalSummary): ElicitRe
   };
 }
 
+function extractTrimmedOperatorNote(content: ElicitResult['content']): string | undefined {
+  const raw = content?.operator_note;
+  if (typeof raw !== 'string') {
+    return undefined;
+  }
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+}
+
 function interpretElicitationResult(result: ElicitResult): HumanApprovalDecision {
   if (result.action !== 'accept') {
     return { approved: false, reason: `Operator ${result.action}ed elicitation prompt.` };
   }
-  return result.content?.approve === true
-    ? { approved: true }
-    : { approved: false, reason: 'Operator did not check the approval confirmation box.' };
+  if (result.content?.approve !== true) {
+    return { approved: false, reason: 'Operator did not check the approval confirmation box.' };
+  }
+  const operatorNote = extractTrimmedOperatorNote(result.content);
+  return operatorNote !== undefined ? { approved: true, operatorNote } : { approved: true };
 }
 
 async function sendFormElicitationRequest(
@@ -338,6 +376,29 @@ function resolveCallContext(
   return { ...baseCtx, requestHumanApproval: createElicitationApprovalCallback(rawServer) };
 }
 
+async function handleResourceRead(
+  ctx: ToolRuntimeContext,
+  uri: string
+): Promise<Awaited<ReturnType<typeof readMikrotikResource>>> {
+  const span = ctx.otlpRecorder?.startSpan(
+    'mcp.resources.read',
+    {
+      'mcp.method': 'resources/read',
+      'mcp.transport': ctx.transportMode ?? 'stdio',
+      ...buildPrincipalSpanAttributes(ctx.principal),
+    },
+    'server'
+  );
+  try {
+    const result = await readMikrotikResource(ctx, uri);
+    span?.end({ status: 'ok', attributes: { 'mcp.outcome': 'ok' } });
+    return result;
+  } catch (err) {
+    recordToolErrorSpan(span, 'RESOURCE_READ_ERROR', redactErrorMessage(err));
+    return rethrowRedactedMcpError(err);
+  }
+}
+
 export function buildMcpServerInstance(
   ctx: ToolRuntimeContext,
   options: McpServerInstanceOptions = {}
@@ -368,28 +429,24 @@ export function buildMcpServerInstance(
   });
 
   raw.setRequestHandler(ListPromptsRequestSchema, () => ({
-    prompts: listSopPrompts(),
+    prompts: listSopPrompts(effectiveCtx),
   }));
 
   raw.setRequestHandler(GetPromptRequestSchema, (request) => {
     try {
-      return getSopPrompt(request.params.name, request.params.arguments);
+      return getSopPrompt(request.params.name, request.params.arguments, effectiveCtx);
     } catch (err) {
       return rethrowRedactedMcpError(err);
     }
   });
 
   raw.setRequestHandler(ListResourcesRequestSchema, () => ({
-    resources: listMikrotikResources(),
+    resources: listMikrotikResources(effectiveCtx),
   }));
 
-  raw.setRequestHandler(ReadResourceRequestSchema, async (request) => {
-    try {
-      return await readMikrotikResource(effectiveCtx, request.params.uri);
-    } catch (err) {
-      return rethrowRedactedMcpError(err);
-    }
-  });
+  raw.setRequestHandler(ReadResourceRequestSchema, async (request) =>
+    handleResourceRead(effectiveCtx, request.params.uri)
+  );
 
   return mcpServer;
 }
@@ -413,8 +470,11 @@ interface HttpSecurityState {
   readonly cidrRules: readonly CidrRule[];
   readonly host: string;
   port: number;
+  readonly publicUrl?: string;
+  readonly requestTimeoutMs: number;
   readonly trustProxy: boolean;
   readonly trustedProxyHops: number;
+  readonly preAuthRateLimiter: SlidingWindowRateLimiter;
   readonly rateLimiter: SlidingWindowRateLimiter;
   readonly auditLogger: HttpAuditLogger;
 }
@@ -477,8 +537,14 @@ function buildHttpSecurityState(
     cidrRules: parseCidrList(httpCfg.allowedCidrs),
     host: httpCfg.host,
     port: targetPort,
+    ...(httpCfg.publicUrl !== undefined ? { publicUrl: httpCfg.publicUrl } : {}),
+    requestTimeoutMs: httpCfg.requestTimeoutMs,
     trustProxy: httpCfg.trustProxy,
     trustedProxyHops: httpCfg.trustedProxyHops,
+    preAuthRateLimiter: new SlidingWindowRateLimiter({
+      readLimit: PRE_AUTH_RATE_LIMIT_PER_MIN,
+      mutationLimit: PRE_AUTH_RATE_LIMIT_PER_MIN,
+    }),
     rateLimiter: new SlidingWindowRateLimiter({ readLimit: 60, mutationLimit: 15 }),
     auditLogger: new HttpAuditLogger({
       ...(httpCfg.auditLogPath ? { filePath: httpCfg.auditLogPath } : {}),
@@ -549,19 +615,27 @@ interface RpcCallDescriptor {
   readonly isMutation: boolean;
 }
 
-function isExportFileDiffCall(toolName: string | undefined, rawParams: unknown): boolean {
-  if (toolName !== 'mikrotik_diff_config' || !isObjectRecord(rawParams)) {
-    return false;
+function isMutatingToolArgs(toolName: string, args: Record<string, unknown>): boolean {
+  if (toolName === 'mikrotik_diff_config') {
+    return args.source === 'export_file' || args.save_golden_snapshot === true;
   }
-  const args = rawParams.arguments;
-  return isObjectRecord(args) && args.source === 'export_file';
+  if (toolName === 'mikrotik_export_compliance_sarif') {
+    return args.output_file !== undefined;
+  }
+  return toolName === 'mikrotik_plan_poe_aware_upgrade' && args.check_for_updates === true;
 }
 
 function isMutatingRpcCall(toolName: string | undefined, rawParams: unknown): boolean {
-  if (toolName !== undefined && MUTATION_TOOL_NAMES.has(toolName)) {
+  if (toolName === undefined) {
+    return false;
+  }
+  if (MUTATION_TOOL_NAMES.has(toolName)) {
     return true;
   }
-  return isExportFileDiffCall(toolName, rawParams);
+  if (!isObjectRecord(rawParams) || !isObjectRecord(rawParams.arguments)) {
+    return false;
+  }
+  return isMutatingToolArgs(toolName, rawParams.arguments);
 }
 
 function describeSingleRpcItem(item: unknown): RpcCallDescriptor {
@@ -614,11 +688,17 @@ type HttpAuthOutcome =
   | { readonly ok: true; readonly principal: ScopedPrincipal }
   | { readonly ok: false; readonly denial: AccessDenial };
 
-function resolveBearerChallengeHeader(sec: HttpSecurityState): string {
-  return sec.authenticator.hasJwtVerifier ? OAUTH_BEARER_CHALLENGE : 'Bearer';
+function resolveBearerChallengeHeader(sec: HttpSecurityState, origin: string): string {
+  return sec.authenticator.hasJwtVerifier
+    ? `Bearer resource_metadata="${origin}${OAUTH_METADATA_PATH}"`
+    : 'Bearer';
 }
 
-function authenticateMcpPostRequest(req: IncomingMessage, sec: HttpSecurityState): HttpAuthOutcome {
+function authenticateMcpPostRequest(
+  req: IncomingMessage,
+  sec: HttpSecurityState,
+  origin: string
+): HttpAuthOutcome {
   const routeErr = checkMcpRouteAndMethod(extractRequestPathname(req), req.method);
   if (routeErr) {
     return { ok: false, denial: routeErr };
@@ -630,7 +710,7 @@ function authenticateMcpPostRequest(req: IncomingMessage, sec: HttpSecurityState
       denial: {
         status: 401,
         error: 'Unauthorized: missing or invalid Bearer token.',
-        headers: { 'WWW-Authenticate': resolveBearerChallengeHeader(sec) },
+        headers: { 'WWW-Authenticate': resolveBearerChallengeHeader(sec, origin) },
       },
     };
   }
@@ -660,14 +740,120 @@ function buildPrincipalAuditFields(
   };
 }
 
-function isCleanHostHeader(rawHost: string): boolean {
-  return rawHost.length > 0 && !hasControlCharacters(rawHost) && !rawHost.includes('/');
+interface ParsedHostAuthority {
+  readonly hostname: string;
+  readonly authority: string;
 }
 
-function resolveOAuthResourceUrl(req: IncomingMessage, sec: HttpSecurityState): string {
-  const rawHost = typeof req.headers.host === 'string' ? req.headers.host.trim() : '';
-  const hostAuthority = isCleanHostHeader(rawHost) ? rawHost : `${sec.host}:${sec.port}`;
-  return `http://${hostAuthority}/mcp`;
+function isValidHostPort(port: string | undefined): boolean {
+  if (port === undefined) {
+    return true;
+  }
+  if (!PORT_DIGITS_RE.test(port)) {
+    return false;
+  }
+  const num = Number.parseInt(port, 10);
+  return num >= 1 && num <= 65535;
+}
+
+function isValidHostLabel(label: string): boolean {
+  if (label.length === 0 || label.length > 63 || !HOSTNAME_LABEL_RE.test(label)) {
+    return false;
+  }
+  return ALNUM_EDGE_RE.test(label[0]!) && ALNUM_EDGE_RE.test(label[label.length - 1]!);
+}
+
+function isValidDnsOrIpv4Hostname(hostname: string): boolean {
+  if (net.isIPv4(hostname)) {
+    return true;
+  }
+  if (hostname.length === 0 || hostname.length > 253) {
+    return false;
+  }
+  return hostname.split('.').every(isValidHostLabel);
+}
+
+function parseOptionalColonPort(tail: string): string | undefined | null {
+  if (tail === '') {
+    return undefined;
+  }
+  if (!tail.startsWith(':')) {
+    return null;
+  }
+  const port = tail.slice(1);
+  return isValidHostPort(port) ? port : null;
+}
+
+function parseBracketedIpv6Host(raw: string): ParsedHostAuthority | null {
+  const closeIdx = raw.indexOf(']');
+  if (closeIdx <= 1) {
+    return null;
+  }
+  const hostname = raw.slice(1, closeIdx);
+  const port = parseOptionalColonPort(raw.slice(closeIdx + 1));
+  if (port === null || !net.isIPv6(hostname)) {
+    return null;
+  }
+  const authority = port !== undefined ? `[${hostname}]:${port}` : `[${hostname}]`;
+  return { hostname, authority };
+}
+
+function isValidPlainHostParts(parts: readonly string[]): boolean {
+  const hostname = parts[0] ?? '';
+  return parts.length <= 2 && isValidHostPort(parts[1]) && isValidDnsOrIpv4Hostname(hostname);
+}
+
+function parsePlainHostAuthority(raw: string): ParsedHostAuthority | null {
+  const parts = raw.split(':');
+  if (!isValidPlainHostParts(parts)) {
+    return null;
+  }
+  const hostname = parts[0]!;
+  const authority = parts[1] !== undefined ? `${hostname}:${parts[1]}` : hostname;
+  return { hostname, authority };
+}
+
+function parseStrictHostHeader(rawHost: string | undefined): ParsedHostAuthority | null {
+  if (typeof rawHost !== 'string') {
+    return null;
+  }
+  const trimmed = rawHost.trim();
+  if (trimmed.length === 0 || hasControlCharacters(trimmed)) {
+    return null;
+  }
+  return trimmed.startsWith('[')
+    ? parseBracketedIpv6Host(trimmed)
+    : parsePlainHostAuthority(trimmed);
+}
+
+function isHostPermittedForBind(hostname: string, sec: HttpSecurityState): boolean {
+  if (sec.trustProxy || sec.publicUrl !== undefined) {
+    return true;
+  }
+  if (!LOOPBACK_BIND_HOSTS.has(sec.host.toLowerCase())) {
+    return true;
+  }
+  return LOOPBACK_BIND_HOSTS.has(hostname.toLowerCase());
+}
+
+function resolveForwardedScheme(req: IncomingMessage, sec: HttpSecurityState): 'http' | 'https' {
+  if (!sec.trustProxy) {
+    return 'http';
+  }
+  const raw = req.headers['x-forwarded-proto'];
+  const first = typeof raw === 'string' ? raw.split(',', 1)[0]?.trim().toLowerCase() : '';
+  return first === 'https' ? 'https' : 'http';
+}
+
+function resolveValidatedOrigin(req: IncomingMessage, sec: HttpSecurityState): string | null {
+  const parsed = parseStrictHostHeader(req.headers.host);
+  if (!parsed || !isHostPermittedForBind(parsed.hostname, sec)) {
+    return null;
+  }
+  if (sec.publicUrl !== undefined) {
+    return sec.publicUrl;
+  }
+  return `${resolveForwardedScheme(req, sec)}://${parsed.authority}`;
 }
 
 function writeOAuthMethodNotAllowed(
@@ -709,15 +895,13 @@ function handleOAuthMetadataRequest(
   req: IncomingMessage,
   res: ServerResponse,
   sec: HttpSecurityState,
-  meta: { readonly clientIp: string; readonly startedAt: number }
+  meta: { readonly clientIp: string; readonly startedAt: number; readonly origin: string }
 ): void {
   if (req.method !== 'GET') {
     writeOAuthMethodNotAllowed(req, res, sec, meta);
     return;
   }
-  const doc = sec.authenticator.getOAuthProtectedResourceMetadata(
-    resolveOAuthResourceUrl(req, sec)
-  );
+  const doc = sec.authenticator.getOAuthProtectedResourceMetadata(`${meta.origin}/mcp`);
   writeOAuthMetadataResult(res, sec, meta, doc);
 }
 
@@ -725,8 +909,66 @@ async function closeSilently(closer: { close(): Promise<void> }): Promise<void> 
   await closer.close().catch(() => undefined);
 }
 
+function writeGatewayTimeoutIfUnsent(res: ServerResponse): void {
+  if (!res.headersSent) {
+    writeJsonHttpResponse(res, 504, {
+      error: 'Gateway Timeout: MCP request exceeded MCP_HTTP_REQUEST_TIMEOUT_MS.',
+    });
+  }
+}
+
+function abortWithReason(controller: AbortController, code: string, message: string): void {
+  if (!controller.signal.aborted) {
+    controller.abort(Object.assign(new Error(message), { code }));
+  }
+}
+
+async function runTransportWithTimeout(
+  transport: StreamableHTTPServerTransport,
+  ctx: AuthorizedHttpContext,
+  parsedBody: unknown,
+  timeoutMs: number
+): Promise<void> {
+  const abortController = new AbortController();
+  const onReqClose = (): void => {
+    if (!ctx.res.writableEnded) {
+      abortWithReason(abortController, 'CLIENT_DISCONNECTED', 'HTTP client disconnected.');
+    }
+  };
+  ctx.req.once('close', onReqClose);
+  let timer: NodeJS.Timeout | undefined;
+  const timeoutPromise = new Promise<void>((resolve) => {
+    timer = setTimeout(() => {
+      abortWithReason(
+        abortController,
+        'MCP_HTTP_REQUEST_TIMEOUT',
+        'MCP request exceeded MCP_HTTP_REQUEST_TIMEOUT_MS.'
+      );
+      writeGatewayTimeoutIfUnsent(ctx.res);
+      resolve();
+    }, timeoutMs);
+    timer.unref();
+  });
+  const handlePromise = runWithRequestAbortSignal(abortController.signal, () =>
+    transport.handleRequest(ctx.req, ctx.res, parsedBody)
+  ).catch((err: unknown) => {
+    if (!ctx.res.headersSent) {
+      throw err;
+    }
+  });
+  try {
+    await Promise.race([handlePromise, timeoutPromise]);
+  } finally {
+    ctx.req.off('close', onReqClose);
+    if (timer) {
+      clearTimeout(timer);
+    }
+  }
+}
+
 async function dispatchStatelessMcpPost(
   bundle: MikrotikServerBundle,
+  sec: HttpSecurityState,
   ctx: AuthorizedHttpContext,
   parsedBody: unknown
 ): Promise<void> {
@@ -736,7 +978,7 @@ async function dispatchStatelessMcpPost(
   });
   try {
     await server.connect(transport);
-    await transport.handleRequest(ctx.req, ctx.res, parsedBody);
+    await runTransportWithTimeout(transport, ctx, parsedBody, sec.requestTimeoutMs);
   } finally {
     await closeSilently(transport);
     await closeSilently(server);
@@ -749,6 +991,7 @@ type ParsedHttpBodyOutcome =
       readonly ok: false;
       readonly status: number;
       readonly error: string;
+      readonly jsonRpcCode?: number;
       readonly toolName?: string;
       readonly headers?: Readonly<Record<string, string>>;
     };
@@ -789,11 +1032,19 @@ function buildRateLimitRejection(
 function enforceHttpRateLimit(
   body: unknown,
   sec: HttpSecurityState,
-  clientIp: string
+  rateKey: string
 ): ParsedHttpBodyOutcome {
+  if (Array.isArray(body) && body.length > MAX_JSONRPC_BATCH_SIZE) {
+    return {
+      ok: false,
+      status: 400,
+      jsonRpcCode: -32600,
+      error: `Invalid Request: JSON-RPC batch exceeds maximum of ${MAX_JSONRPC_BATCH_SIZE} items.`,
+    };
+  }
   const descriptors = extractRpcDescriptors(body);
   const decision = sec.rateLimiter.checkBatch(
-    clientIp,
+    rateKey,
     descriptors.map((d) => d.isMutation)
   );
   if (!decision.allowed) {
@@ -806,11 +1057,11 @@ function enforceHttpRateLimit(
 async function parseAndRateLimitHttpBody(
   req: IncomingMessage,
   sec: HttpSecurityState,
-  clientIp: string
+  rateKey: string
 ): Promise<ParsedHttpBodyOutcome> {
   try {
     const body = await readBoundedHttpJson(req);
-    return enforceHttpRateLimit(body, sec, clientIp);
+    return enforceHttpRateLimit(body, sec, rateKey);
   } catch (err) {
     return mapJsonBodyError(err);
   }
@@ -840,6 +1091,43 @@ function writeDeniedHttpResponse(
   });
 }
 
+type PreAuthGuardOutcome =
+  | { readonly ok: true; readonly origin: string }
+  | { readonly ok: false; readonly denial: AccessDenial };
+
+function checkPreAuthGuards(
+  req: IncomingMessage,
+  sec: HttpSecurityState,
+  clientIp: string
+): PreAuthGuardOutcome {
+  if (!isIpAllowed(clientIp, sec.cidrRules)) {
+    return {
+      ok: false,
+      denial: { status: 403, error: 'Forbidden: client IP outside MCP_HTTP_ALLOWED_CIDRS.' },
+    };
+  }
+  const preDecision = sec.preAuthRateLimiter.check(clientIp, false);
+  if (!preDecision.allowed) {
+    const retryAfterSec = Math.max(1, Math.ceil((preDecision.resetAtMs - Date.now()) / 1000));
+    return {
+      ok: false,
+      denial: {
+        status: 429,
+        error: 'Too Many Requests: pre-auth rate limit exceeded.',
+        headers: { 'Retry-After': String(retryAfterSec) },
+      },
+    };
+  }
+  const origin = resolveValidatedOrigin(req, sec);
+  if (origin === null) {
+    return {
+      ok: false,
+      denial: { status: 400, error: 'Bad Request: invalid or untrusted Host header.' },
+    };
+  }
+  return { ok: true, origin };
+}
+
 async function handleStatelessHttpRequest(
   bundle: MikrotikServerBundle,
   sec: HttpSecurityState,
@@ -848,19 +1136,16 @@ async function handleStatelessHttpRequest(
 ): Promise<void> {
   const startedAt = Date.now();
   const clientIp = resolveRequestClientIp(req, sec);
-  if (!isIpAllowed(clientIp, sec.cidrRules)) {
-    const cidrDenial: AccessDenial = {
-      status: 403,
-      error: 'Forbidden: client IP outside MCP_HTTP_ALLOWED_CIDRS.',
-    };
-    writeDeniedHttpResponse(res, sec, { req, clientIp, startedAt }, cidrDenial);
+  const preAuth = checkPreAuthGuards(req, sec, clientIp);
+  if (!preAuth.ok) {
+    writeDeniedHttpResponse(res, sec, { req, clientIp, startedAt }, preAuth.denial);
     return;
   }
-  if (extractRequestPathname(req) === OAUTH_METADATA_PATH) {
-    handleOAuthMetadataRequest(req, res, sec, { clientIp, startedAt });
+  if (OAUTH_METADATA_PATHS.has(extractRequestPathname(req))) {
+    handleOAuthMetadataRequest(req, res, sec, { clientIp, startedAt, origin: preAuth.origin });
     return;
   }
-  const authOutcome = authenticateMcpPostRequest(req, sec);
+  const authOutcome = authenticateMcpPostRequest(req, sec, preAuth.origin);
   if (!authOutcome.ok) {
     writeDeniedHttpResponse(res, sec, { req, clientIp, startedAt }, authOutcome.denial);
     return;
@@ -874,6 +1159,30 @@ async function handleStatelessHttpRequest(
   });
 }
 
+async function runHttpRequestWithSpan(
+  bundle: MikrotikServerBundle,
+  sec: HttpSecurityState,
+  req: IncomingMessage,
+  res: ServerResponse
+): Promise<void> {
+  const span = bundle.otlpRecorder.startSpan(
+    'mcp.http.request',
+    { 'http.method': req.method ?? 'UNKNOWN', 'mcp.transport': 'http' },
+    'server'
+  );
+  try {
+    await handleStatelessHttpRequest(bundle, sec, req, res);
+  } catch (err) {
+    handleUnexpectedHttpError({ bundle, sec, req, res }, err);
+  } finally {
+    const statusCode = res.statusCode || 200;
+    span.end({
+      status: statusCode >= 500 ? 'error' : 'ok',
+      attributes: { 'http.status_code': statusCode },
+    });
+  }
+}
+
 interface AuthorizedHttpContext {
   readonly req: IncomingMessage;
   readonly res: ServerResponse;
@@ -882,15 +1191,25 @@ interface AuthorizedHttpContext {
   readonly principal: ScopedPrincipal;
 }
 
+function buildRejectionPayload(
+  parsed: Extract<ParsedHttpBodyOutcome, { readonly ok: false }>
+): Record<string, unknown> {
+  if (parsed.jsonRpcCode !== undefined) {
+    return { jsonrpc: '2.0', id: null, error: { code: parsed.jsonRpcCode, message: parsed.error } };
+  }
+  return { error: parsed.error };
+}
+
 function writeRejectedHttpOutcome(
   sec: HttpSecurityState,
   ctx: AuthorizedHttpContext,
   parsed: Extract<ParsedHttpBodyOutcome, { readonly ok: false }>
 ): void {
-  writeJsonHttpResponse(ctx.res, parsed.status, { error: parsed.error }, parsed.headers);
   if (parsed.status === 413) {
-    ctx.req.destroy();
+    ctx.res.once('finish', () => ctx.req.destroy());
+    ctx.req.resume();
   }
+  writeJsonHttpResponse(ctx.res, parsed.status, buildRejectionPayload(parsed), parsed.headers);
   sec.auditLogger.log({
     timestamp: new Date().toISOString(),
     clientIp: ctx.clientIp,
@@ -908,12 +1227,13 @@ async function processAuthorizedHttpRequest(
   sec: HttpSecurityState,
   ctx: AuthorizedHttpContext
 ): Promise<void> {
-  const parsed = await parseAndRateLimitHttpBody(ctx.req, sec, ctx.clientIp);
+  const rateKey = `${ctx.principal.principalId}@${canonicalizeClientIp(ctx.clientIp)}`;
+  const parsed = await parseAndRateLimitHttpBody(ctx.req, sec, rateKey);
   if (!parsed.ok) {
     writeRejectedHttpOutcome(sec, ctx, parsed);
     return;
   }
-  await dispatchStatelessMcpPost(bundle, ctx, parsed.body);
+  await dispatchStatelessMcpPost(bundle, sec, ctx, parsed.body);
   sec.auditLogger.log({
     timestamp: new Date().toISOString(),
     clientIp: ctx.clientIp,
@@ -975,14 +1295,19 @@ export async function startStatelessHttpMcpServer(
   const host = bundle.ctx.inventory.runtimeConfig.http.host;
   const targetPort = overridePort ?? bundle.ctx.inventory.runtimeConfig.http.port;
   const sec = buildHttpSecurityState(bundle, targetPort);
-  const httpServer = http.createServer((req, res) => {
-    applyOshpSecurityHeaders(res);
-    handleStatelessHttpRequest(bundle, sec, req, res).catch((err: unknown) => {
-      handleUnexpectedHttpError({ bundle, sec, req, res }, err);
-    });
-  });
-  httpServer.headersTimeout = HTTP_HEADERS_TIMEOUT_MS;
-  httpServer.requestTimeout = HTTP_REQUEST_TIMEOUT_MS;
+  const headersTimeout = Math.min(HTTP_HEADERS_TIMEOUT_MS, sec.requestTimeoutMs);
+  const connectionsCheckingInterval = Math.max(50, Math.min(1000, Math.floor(headersTimeout / 2)));
+  const httpServer = http.createServer(
+    {
+      headersTimeout,
+      requestTimeout: sec.requestTimeoutMs,
+      connectionsCheckingInterval,
+    },
+    (req, res) => {
+      applyOshpSecurityHeaders(res);
+      void runHttpRequestWithSpan(bundle, sec, req, res);
+    }
+  );
   await listenHttpServer(httpServer, targetPort, host);
   const addr = httpServer.address();
   const actualPort = addr && typeof addr === 'object' ? addr.port : targetPort;
@@ -996,12 +1321,17 @@ export async function startStatelessHttpMcpServer(
     toolset_profile: bundle.ctx.inventory.runtimeConfig.toolsetProfile,
     approval_mode: bundle.ctx.inventory.runtimeConfig.approvalMode,
   });
+  let closed = false;
   return {
     host,
     port: actualPort,
     close: async () => {
-      httpServer.closeIdleConnections();
-      await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      if (!closed) {
+        closed = true;
+        httpServer.closeIdleConnections();
+        await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+      }
+      await sec.auditLogger.flush();
     },
   };
 }

@@ -230,15 +230,11 @@ describe('Domain Services against MockRouterOsServer', () => {
         ip_version: 'ipv4',
       });
       expect(pingHostV4.ip_version).toBe('ipv4');
-      const pingNonV6Bracket = await runLiveDiagnostic(edge, {
-        tool: 'ping',
-        target: '[1.1.1.1]',
-        ip_version: 'ipv6',
-      });
-      expect(pingNonV6Bracket.ip_version).toBe('ipv6');
-
       const isInvalidParamsError = (err: unknown): boolean =>
         err instanceof McpError && Number(err.code) === Number(ErrorCode.InvalidParams);
+      await expect(
+        runLiveDiagnostic(edge, { tool: 'ping', target: '[1.1.1.1]', ip_version: 'ipv6' })
+      ).rejects.toSatisfy(isInvalidParamsError);
       const postSpy = vi.spyOn(edge, 'postCommand');
       await expect(
         runLiveDiagnostic(edge, { tool: 'ping', target: '1.1.1.1', ip_version: 'ipv6' })

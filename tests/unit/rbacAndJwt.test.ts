@@ -633,10 +633,10 @@ describe('config/env v1.3.0, inventory RBAC filtering, and httpAuth audit integr
     expect(defaults.approvalMode).toBe('auto');
     expect(defaults.toolsetProfile).toBe('full');
     expect(defaults.baselinePubkeyPath).toBeUndefined();
-    expect(defaults.httpScopedTokensFile).toBeUndefined();
-    expect(defaults.httpJwtPubkeyPath).toBeUndefined();
-    expect(defaults.httpJwtIssuer).toBeUndefined();
-    expect(defaults.httpJwtAudience).toBeUndefined();
+    expect(defaults.http.scopedTokensFile).toBeUndefined();
+    expect(defaults.http.jwtPubkeyPath).toBeUndefined();
+    expect(defaults.http.jwtIssuer).toBeUndefined();
+    expect(defaults.http.jwtAudience).toBeUndefined();
     expect(defaults.otlpEndpoint).toBeUndefined();
 
     const configured = parseRuntimeEnv({
@@ -652,12 +652,8 @@ describe('config/env v1.3.0, inventory RBAC filtering, and httpAuth audit integr
     expect(configured.approvalMode).toBe('elicitation-required');
     expect(configured.toolsetProfile).toBe('isp-bras');
     expect(configured.baselinePubkeyPath).toBe(path.join(os.homedir(), 'keys/baseline.pub'));
-    expect(configured.httpScopedTokensFile).toBe(path.join(os.homedir(), 'rbac/tokens.yaml'));
-    expect(configured.httpJwtPubkeyPath).toBe(path.join(os.homedir(), 'rbac/jwt.pub'));
-    expect(configured.httpJwtIssuer).toBe('https://sso.isp.example');
-    expect(configured.httpJwtAudience).toBe('mcp-mikrotik');
-    expect(configured.http.scopedTokensFile).toBe(configured.httpScopedTokensFile);
-    expect(configured.http.jwtPubkeyPath).toBe(configured.httpJwtPubkeyPath);
+    expect(configured.http.scopedTokensFile).toBe(path.join(os.homedir(), 'rbac/tokens.yaml'));
+    expect(configured.http.jwtPubkeyPath).toBe(path.join(os.homedir(), 'rbac/jwt.pub'));
     expect(configured.http.jwtIssuer).toBe('https://sso.isp.example');
     expect(configured.http.jwtAudience).toBe('mcp-mikrotik');
     expect(configured.otlpEndpoint).toBe('http://127.0.0.1:4318/v1/traces');
@@ -681,7 +677,7 @@ describe('config/env v1.3.0, inventory RBAC filtering, and httpAuth audit integr
     expect(() => parseRuntimeEnv({ MCP_OTLP_ENDPOINT: '\n' })).toThrow(ConfigValidationError);
   });
 
-  it('enforces FleetInventory filterVisibleRouters and assertRouterVisible for RBAC', () => {
+  it('enforces FleetInventory filterVisibleRouters and assertRouterVisible for RBAC', async () => {
     const dir = makeTempDir('mcp-inv-rbac-');
     const invPath = path.join(dir, 'routers.yaml');
     writeFileWithMode(
@@ -780,6 +776,7 @@ describe('config/env v1.3.0, inventory RBAC filtering, and httpAuth audit integr
       outcome: 'ok',
       durationMs: 4,
     });
+    await audit.flush();
     const entry = JSON.parse(fs.readFileSync(auditPath, 'utf8').trim());
     expect(entry.principalId).toBe('noc.east');
     expect(entry.authMethod).toBe('scoped_token_env');
