@@ -4,6 +4,7 @@
 
 import * as fs from 'node:fs';
 import { registerHooks } from 'node:module';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { parseRuntimeEnv } from '../dist/config/env.js';
@@ -24,7 +25,8 @@ registerHooks({
 });
 
 const PORT = Number(process.env.BDD_HTTP_PORT ?? 8080);
-const BEARER = process.env.BDD_BEARER_TOKEN ?? 'fake-bdd-bearer-token-1234567890';
+const ADMIN_BEARER = process.env.BDD_BEARER_TOKEN ?? 'fake-bdd-bearer-token-1234567890';
+const NOC_BEARER = process.env.BDD_NOC_TOKEN ?? 'fake-bdd-noc-token-0123456789abcdef';
 const MOCK_USER = 'mcp-ro';
 const MOCK_PASS = 'fake-bdd-routeros-password-9876';
 
@@ -84,6 +86,29 @@ async function main() {
 
   await mockServer.start();
 
+  const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), 'bdd-sut-'));
+  const tokensFile = path.join(tmpDir, 'tokens.yaml');
+  fs.writeFileSync(
+    tokensFile,
+    [
+      'tokens:',
+      '  - principal_id: bdd-admin',
+      '    token_env: BDD_ADMIN_TOKEN',
+      '    role: admin',
+      '    scopes: [mikrotik:read, mikrotik:audit, mikrotik:mutate]',
+      '    toolset_profile: full',
+      '  - principal_id: bdd-noc-ro',
+      '    token_env: BDD_NOC_TOKEN',
+      '    role: viewer',
+      '    scopes: [mikrotik:read]',
+      '    toolset_profile: noc-l1',
+    ].join('\n'),
+    { mode: 0o600 }
+  );
+
+  process.env.BDD_ADMIN_TOKEN = ADMIN_BEARER;
+  process.env.BDD_NOC_TOKEN = NOC_BEARER;
+
   const env = {
     MIKROTIK_HOST: mockServer.origin,
     MIKROTIK_USERNAME: MOCK_USER,
@@ -91,9 +116,12 @@ async function main() {
     MIKROTIK_ROUTER_ID: 'bdd-edge',
     MIKROTIK_TLS_FINGERPRINT_SHA256: mockServer.fingerprintSha256,
     MIKROTIK_ENABLE_MUTATIONS: 'true',
+    MIKROTIK_ALLOW_WRITES: 'true',
     MCP_HTTP_HOST: '0.0.0.0',
     MCP_HTTP_PORT: String(PORT),
-    MCP_HTTP_BEARER_TOKEN: BEARER,
+    MCP_HTTP_SCOPED_TOKENS_FILE: tokensFile,
+    BDD_ADMIN_TOKEN: ADMIN_BEARER,
+    BDD_NOC_TOKEN: NOC_BEARER,
     MCP_HTTP_ALLOWED_CIDRS: '0.0.0.0/0,::/0',
   };
   const inv = loadFleetInventory(parseRuntimeEnv(env, { readOnly: false, httpPort: PORT }), env);
@@ -104,6 +132,7 @@ async function main() {
     await started.close();
     await bundle.close();
     await mockServer.close();
+    fs.rmSync(tmpDir, { recursive: true, force: true });
     process.exit(0);
   };
   process.once('SIGTERM', () => void shutdown());

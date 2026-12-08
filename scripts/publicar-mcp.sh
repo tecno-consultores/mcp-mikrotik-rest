@@ -82,7 +82,7 @@ Options:
   --otp <code>    6-digit 2FA/OTP code (when token does not have Bypass 2FA enabled)
   -h, --help      Show this help message
 
-Authentication (100% local Docker — zero GitHub Actions):
+Authentication (Rule Zero non-root Docker):
   Copy .env.example to .env (chmod 600) and fill:
     - NPM_TOKEN=npm_...          (Granular Access Token with Bypass 2FA on @sinfallas)
     - MCP_GITHUB_TOKEN=ghp_...   (GitHub Classic PAT with read:org scope for Official MCP Registry)
@@ -229,6 +229,7 @@ run_docker_offline node -e '
   const plugin = JSON.parse(fs.readFileSync(".claude-plugin/plugin.json", "utf8"));
   const market = JSON.parse(fs.readFileSync(".claude-plugin/marketplace.json", "utf8"));
   const gemini = JSON.parse(fs.readFileSync("gemini-extension.json", "utf8"));
+  const calm = JSON.parse(fs.readFileSync("architecture/mcp-mikrotik-rest.calm.json", "utf8"));
   if (!pkg.mcpName || pkg.mcpName !== srv.name) {
     console.error("Mismatch between package.json#mcpName and server.json#name");
     process.exit(1);
@@ -237,7 +238,8 @@ run_docker_offline node -e '
     "server.json": srv.version,
     ".claude-plugin/plugin.json": plugin.version,
     ".claude-plugin/marketplace.json#plugins[0]": market.plugins?.[0]?.version,
-    "gemini-extension.json": gemini.version
+    "gemini-extension.json": gemini.version,
+    "architecture/mcp-mikrotik-rest.calm.json": calm.metadata?.[0]?.["qa-11x"]?.version
   };
   if (Array.isArray(srv.packages)) {
     srv.packages.forEach((p, idx) => {
@@ -511,8 +513,8 @@ if ! docker run --rm --restart=no --security-opt=no-new-privileges:true --cap-dr
 fi
 
 echo -e "\nVerifying CDN propagation on ${NPM_REGISTRY}..."
-VERIFY_ATTEMPTS=6
-VERIFY_DELAY=5
+VERIFY_ATTEMPTS="${MCP_VERIFY_ATTEMPTS:-6}"
+VERIFY_DELAY="${MCP_VERIFY_DELAY:-5}"
 VERIFIED_REMOTE_VERSION=""
 for attempt in $(seq 1 "${VERIFY_ATTEMPTS}"); do
   VERIFIED_REMOTE_VERSION="$(
@@ -531,6 +533,11 @@ for attempt in $(seq 1 "${VERIFY_ATTEMPTS}"); do
     sleep "${VERIFY_DELAY}"
   fi
 done
+
+if [ "${VERIFIED_REMOTE_VERSION}" != "${PKG_VERSION}" ]; then
+  echo -e "\e[31mERROR: npmjs CDN propagation did not converge to ${PKG_VERSION} after ${VERIFY_ATTEMPTS} attempts (last seen: ${VERIFIED_REMOTE_VERSION:-none}).\e[0m" >&2
+  exit 1
+fi
 
 if [ "${PUBLISH_REGISTRY}" = true ]; then
   publish_mcp_registry

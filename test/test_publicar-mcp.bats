@@ -93,7 +93,7 @@ EOF
   [ "$output" = "1.3.0" ]
 }
 
-@test "publicar-mcp.sh validates live repository package.json and server.json at 1.3.0" {
+@test "publicar-mcp.sh validates live repository package.json and server.json at current version" {
   run bash -c "
     source <(sed -n '/^read_json_string_field()/,/^}/p' '${SCRIPT}')
     pkg_ver=\$(read_json_string_field version '${REPO_ROOT}/package.json')
@@ -101,5 +101,102 @@ EOF
     printf '%s|%s' \"\$pkg_ver\" \"\$srv_ver\"
   "
   [ "$status" -eq 0 ]
-  [ "$output" = "1.3.0|1.3.0" ]
+  EXPECTED_VER="$(node -e "console.log(JSON.parse(require('node:fs').readFileSync('${REPO_ROOT}/package.json','utf8')).version)")"
+  [ "$output" = "${EXPECTED_VER}|${EXPECTED_VER}" ]
+}
+
+@test "publicar-mcp.sh fails with exit 1 on CALM 6th manifest version drift" {
+  FAKE_REPO="${TMP_DIR}/calm-drift"
+  mkdir -p "${FAKE_REPO}/.claude-plugin" "${FAKE_REPO}/architecture"
+  cat >"${FAKE_REPO}/package.json" <<'EOF'
+{"name":"@sinfallas/mcp-mikrotik-rest","version":"1.4.0","mcpName":"io.github.tecno-consultores/mcp-mikrotik-rest"}
+EOF
+  cat >"${FAKE_REPO}/server.json" <<'EOF'
+{"name":"io.github.tecno-consultores/mcp-mikrotik-rest","version":"1.4.0","packages":[{"registryType":"npm","version":"1.4.0"}]}
+EOF
+  cat >"${FAKE_REPO}/.claude-plugin/plugin.json" <<'EOF'
+{"version":"1.4.0"}
+EOF
+  cat >"${FAKE_REPO}/.claude-plugin/marketplace.json" <<'EOF'
+{"plugins":[{"version":"1.4.0"}]}
+EOF
+  cat >"${FAKE_REPO}/gemini-extension.json" <<'EOF'
+{"version":"1.4.0"}
+EOF
+  cat >"${FAKE_REPO}/architecture/mcp-mikrotik-rest.calm.json" <<'EOF'
+{"metadata":[{"qa-11x":{"version":"1.3.0"}}]}
+EOF
+  # Fake docker runs node directly inside FAKE_REPO
+  cat >"${FAKE_BIN}/docker" <<EOF
+#!/usr/bin/env bash
+while [[ \$# -gt 0 ]]; do
+  if [[ "\$1" == "node" ]]; then
+    shift
+    cd "${FAKE_REPO}" && exec node "\$@"
+  fi
+  shift
+done
+exit 0
+EOF
+  chmod +x "${FAKE_BIN}/docker"
+
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${SCRIPT}" --dry-run
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"calm.json"* ]]
+}
+
+@test "publicar-mcp.sh exits 1 when npmjs CDN propagation does not converge after VERIFY_ATTEMPTS" {
+  FAKE_REPO="${TMP_DIR}/cdn-fail"
+  mkdir -p "${FAKE_REPO}/.claude-plugin" "${FAKE_REPO}/architecture" "${FAKE_REPO}/dist" "${FAKE_REPO}/src"
+  touch "${FAKE_REPO}/dist/cli.js"
+  cat >"${FAKE_REPO}/package.json" <<'EOF'
+{"name":"@sinfallas/mcp-mikrotik-rest","version":"1.4.0","mcpName":"io.github.tecno-consultores/mcp-mikrotik-rest"}
+EOF
+  cat >"${FAKE_REPO}/server.json" <<'EOF'
+{"name":"io.github.tecno-consultores/mcp-mikrotik-rest","version":"1.4.0","packages":[{"registryType":"npm","version":"1.4.0"}]}
+EOF
+  cat >"${FAKE_REPO}/.claude-plugin/plugin.json" <<'EOF'
+{"version":"1.4.0"}
+EOF
+  cat >"${FAKE_REPO}/.claude-plugin/marketplace.json" <<'EOF'
+{"plugins":[{"version":"1.4.0"}]}
+EOF
+  cat >"${FAKE_REPO}/gemini-extension.json" <<'EOF'
+{"version":"1.4.0"}
+EOF
+  cat >"${FAKE_REPO}/architecture/mcp-mikrotik-rest.calm.json" <<'EOF'
+{"metadata":[{"qa-11x":{"version":"1.4.0"}}]}
+EOF
+  printf '## [1.4.0]\n' >"${FAKE_REPO}/CHANGELOG.md"
+  printf '## [1.4.0]\n' >"${FAKE_REPO}/CHANGELOG.es.md"
+
+  POLL_COUNT_FILE="${TMP_DIR}/poll.count"
+  echo 0 >"${POLL_COUNT_FILE}"
+  cat >"${FAKE_BIN}/docker" <<EOF
+#!/usr/bin/env bash
+ARGS="\$*"
+if [[ "\$ARGS" == *"npm view"* ]]; then
+  c=\$(cat "${POLL_COUNT_FILE}")
+  echo \$((c + 1)) >"${POLL_COUNT_FILE}"
+  echo "1.3.0"
+  exit 0
+fi
+if [[ "\$ARGS" == *"npm pack --dry-run"* ]]; then
+  echo "total files: 5"
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "${FAKE_BIN}/docker"
+
+  run env PATH="${FAKE_BIN}:${PATH}" \
+    MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" \
+    NPM_TOKEN="npm_fake_live_token_0123456789abcdef" \
+    MCP_VERIFY_DELAY=0 \
+    MCP_VERIFY_ATTEMPTS=6 \
+    bash "${SCRIPT}" --skip-tests
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"CDN propagation"* ]] || [[ "$output" == *"did not converge"* ]]
+  # 1 pre-publish check + 6 propagation polls = 7 npm view calls
+  [ "$(cat "${POLL_COUNT_FILE}")" -ge 6 ]
 }

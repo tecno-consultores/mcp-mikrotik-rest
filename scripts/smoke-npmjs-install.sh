@@ -4,12 +4,13 @@
 #
 # Clean-room Rule Zero Docker smoke test for the published npmjs package:
 #   @sinfallas/mcp-mikrotik-rest
-# Mounts ZERO repository files or node_modules — verifies an end-user machine
+# Mounts ZERO repository files or node_modules in registry mode — verifies an end-user machine
 # installing and launching directly from registry.npmjs.org via npx.
+# Supports SMOKE_LOCAL_TGZ=<path> for offline pre-publish & BATS validation against a packed .tgz.
 #
 # Usage:
 #   ./scripts/smoke-npmjs-install.sh            # tests @latest
-#   ./scripts/smoke-npmjs-install.sh 1.3.0      # tests @1.3.0
+#   ./scripts/smoke-npmjs-install.sh 1.4.0      # tests @1.4.0
 
 LC_ALL=C
 set -euo pipefail
@@ -26,6 +27,8 @@ Usage: ./scripts/smoke-npmjs-install.sh [VERSION_OR_TAG]
 
 Runs a clean-room non-root ephemeral Docker smoke test against registry.npmjs.org
 for @sinfallas/mcp-mikrotik-rest (zero local files mounted).
+Set SMOKE_LOCAL_TGZ=/path/to/pkg.tgz to execute the same Node handshake runner
+against a local packed tarball offline.
 
 Arguments:
   VERSION_OR_TAG   npm dist-tag or SemVer version (default: latest)
@@ -47,31 +50,42 @@ NODE_IMAGE="sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c42
 QA_UID="$(id -u)"
 QA_GID="$(id -g)"
 
-echo "▶ Running clean-room npmjs install smoke test for @sinfallas/mcp-mikrotik-rest@${PKG_TAG}..."
-
-docker run --rm --restart=no \
-  --security-opt=no-new-privileges:true --cap-drop=ALL \
-  -u "${QA_UID}:${QA_GID}" \
-  -e HOME=/tmp \
-  -e NPM_CONFIG_CACHE=/tmp/.npm \
-  -e PKG_TAG="${PKG_TAG}" \
-  -w /tmp \
-  "${NODE_IMAGE}" \
-  node -e '
+# shellcheck disable=SC2016
+SMOKE_RUNNER_JS='
 const { execFileSync, spawn } = require("node:child_process");
+const fs = require("node:fs");
+const os = require("node:os");
+const path = require("node:path");
 
+const localTgz = process.env.SMOKE_LOCAL_TGZ || "";
+const localNodeModules = process.env.SMOKE_LOCAL_NODE_MODULES || "";
 const pkg = `@sinfallas/mcp-mikrotik-rest@${process.env.PKG_TAG || "latest"}`;
 const dummySecret = "SmokeOnlyDummyPass!987654";
 
-function runNpx(args) {
-  return execFileSync("npx", ["--yes", pkg, ...args], {
+let cliBin = "npx";
+let cliPrefixArgs = ["--yes", pkg];
+let tempStageDir = "";
+
+if (localTgz) {
+  tempStageDir = fs.mkdtempSync(path.join(os.tmpdir(), "mcp-smoke-tgz-"));
+  execFileSync("tar", ["-xzf", localTgz, "-C", tempStageDir], { stdio: "ignore" });
+  const extractedPkgDir = path.join(tempStageDir, "package");
+  if (localNodeModules && !fs.existsSync(path.join(extractedPkgDir, "node_modules"))) {
+    fs.symlinkSync(localNodeModules, path.join(extractedPkgDir, "node_modules"));
+  }
+  cliBin = process.execPath;
+  cliPrefixArgs = [path.join(extractedPkgDir, "dist", "cli.js")];
+}
+
+function runCli(args) {
+  return execFileSync(cliBin, [...cliPrefixArgs, ...args], {
     encoding: "utf8",
     timeout: 60_000,
     stdio: ["ignore", "pipe", "pipe"],
   });
 }
 
-function checkStdioMode(label, extraArgs, envOverrides, expectedTools) {
+function checkStdioMode(label, extraArgs, envOverrides, expectedTools, expectedPrompts, expectedResources) {
   return new Promise((resolve, reject) => {
     const env = {
       ...process.env,
@@ -81,7 +95,7 @@ function checkStdioMode(label, extraArgs, envOverrides, expectedTools) {
       MIKROTIK_TLS_FINGERPRINT_SHA256: "0".repeat(64),
       ...envOverrides,
     };
-    const child = spawn("npx", ["--yes", pkg, "serve", "--stdio", ...extraArgs], {
+    const child = spawn(cliBin, [...cliPrefixArgs, "serve", "--stdio", ...extraArgs], {
       env,
       stdio: ["pipe", "pipe", "pipe"],
     });
@@ -138,8 +152,8 @@ function checkStdioMode(label, extraArgs, envOverrides, expectedTools) {
             reject(new Error(`${label}: expected ${expectedTools} tools, got ${tools.length}`));
             return;
           }
-          if (prompts.length !== 10 || resources.length !== 5) {
-            reject(new Error(`${label}: expected 10 prompts & 5 resources, got ${prompts.length}/${resources.length}`));
+          if (prompts.length !== expectedPrompts || resources.length !== expectedResources) {
+            reject(new Error(`${label}: expected ${expectedPrompts} prompts & ${expectedResources} resources, got ${prompts.length}/${resources.length}`));
             return;
           }
           if (!docsCall || docsCall.isError || !Array.isArray(docsCall.content) || docsCall.content.length === 0) {
@@ -156,54 +170,98 @@ function checkStdioMode(label, extraArgs, envOverrides, expectedTools) {
       jsonrpc: "2.0",
       id: 1,
       method: "initialize",
-      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "npmjs-smoke", version: "1.0.0" } },
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "npmjs-smoke", version: "1.4.0" } },
     }) + "\n");
   });
 }
 
 (async () => {
-  const version = runNpx(["--version"]).trim();
-  if (!/^\d+\.\d+\.\d+/.test(version)) {
-    throw new Error(`Unexpected --version output: ${version}`);
+  try {
+    const version = runCli(["--version"]).trim();
+    if (!/^\d+\.\d+\.\d+/.test(version)) {
+      throw new Error(`Unexpected --version output: ${version}`);
+    }
+    console.log("PASS [npmjs] --version:", version);
+
+    const help = runCli(["--help"]);
+    for (const cmd of ["serve", "doctor", "mcp-config", "install-skill", "export-compliance"]) {
+      if (!help.includes(cmd)) throw new Error(`--help missing subcommand: ${cmd}`);
+    }
+    console.log("PASS [npmjs] --help subcommands verified (including export-compliance)");
+
+    const exportHelp = runCli(["export-compliance", "--help"]);
+    if (!exportHelp.includes("sarif") || !exportHelp.includes("rosgrid-bundle")) {
+      throw new Error(`Unexpected export-compliance --help output: ${exportHelp}`);
+    }
+    console.log("PASS [npmjs] export-compliance --help verified");
+
+    const rawCfg = runCli(["mcp-config", "--client", "antigravity", "--print"]);
+    const jsonStart = rawCfg.indexOf("{");
+    const antigravityCfg = JSON.parse(jsonStart >= 0 ? rawCfg.slice(jsonStart) : rawCfg);
+    const entry = antigravityCfg?.mcpServers?.["mikrotik-rest"];
+    if (!entry || !Array.isArray(entry.args) || !entry.args.some((a) => String(a).startsWith("@sinfallas/mcp-mikrotik-rest"))) {
+      throw new Error(`Invalid mcp-config output: ${JSON.stringify(antigravityCfg)}`);
+    }
+    console.log("PASS [npmjs] mcp-config --client antigravity --print verified");
+
+    const skillDry = runCli(["install-skill", "--target", "antigravity", "--dry-run"]);
+    if (!skillDry.includes("mikrotik-noc-operator")) {
+      throw new Error(`Unexpected install-skill --dry-run output: ${skillDry}`);
+    }
+    console.log("PASS [npmjs] install-skill --target antigravity --dry-run verified");
+
+    const ro = await checkStdioMode("stdio-ro", ["--read-only"], { MIKROTIK_ENABLE_MUTATIONS: "false" }, 25, 9, 5);
+    console.log("PASS [npmjs] stdio read-only MCP handshake + tools/call:", JSON.stringify(ro));
+
+    const rw = await checkStdioMode("stdio-rw", [], { MIKROTIK_ENABLE_MUTATIONS: "true" }, 29, 10, 6);
+    console.log("PASS [npmjs] stdio mutations-enabled MCP handshake + tools/call:", JSON.stringify(rw));
+
+    console.log("\n✅ CLEAN-ROOM NPMJS SMOKE TEST PASSED");
+  } finally {
+    if (tempStageDir) {
+      fs.rmSync(tempStageDir, { recursive: true, force: true });
+    }
   }
-  console.log("PASS [npmjs] --version:", version);
-
-  const help = runNpx(["--help"]);
-  for (const cmd of ["serve", "doctor", "mcp-config", "install-skill", "export-compliance"]) {
-    if (!help.includes(cmd)) throw new Error(`--help missing subcommand: ${cmd}`);
-  }
-  console.log("PASS [npmjs] --help subcommands verified (including export-compliance)");
-
-  const exportHelp = runNpx(["export-compliance", "--help"]);
-  if (!exportHelp.includes("sarif") || !exportHelp.includes("rosgrid-bundle")) {
-    throw new Error(`Unexpected export-compliance --help output: ${exportHelp}`);
-  }
-  console.log("PASS [npmjs] export-compliance --help verified");
-
-  const rawCfg = runNpx(["mcp-config", "--client", "antigravity", "--print"]);
-  const jsonStart = rawCfg.indexOf("{");
-  const antigravityCfg = JSON.parse(jsonStart >= 0 ? rawCfg.slice(jsonStart) : rawCfg);
-  const entry = antigravityCfg?.mcpServers?.["mikrotik-rest"];
-  if (!entry || !Array.isArray(entry.args) || !entry.args.some((a) => String(a).startsWith("@sinfallas/mcp-mikrotik-rest"))) {
-    throw new Error(`Invalid mcp-config output: ${JSON.stringify(antigravityCfg)}`);
-  }
-  console.log("PASS [npmjs] mcp-config --client antigravity --print verified");
-
-  const skillDry = runNpx(["install-skill", "--target", "antigravity", "--dry-run"]);
-  if (!skillDry.includes("mikrotik-noc-operator")) {
-    throw new Error(`Unexpected install-skill --dry-run output: ${skillDry}`);
-  }
-  console.log("PASS [npmjs] install-skill --target antigravity --dry-run verified");
-
-  const ro = await checkStdioMode("stdio-ro", ["--read-only"], { MIKROTIK_ENABLE_MUTATIONS: "false" }, 24);
-  console.log("PASS [npmjs] stdio read-only MCP handshake + tools/call:", JSON.stringify(ro));
-
-  const rw = await checkStdioMode("stdio-rw", [], { MIKROTIK_ENABLE_MUTATIONS: "true" }, 29);
-  console.log("PASS [npmjs] stdio mutations-enabled MCP handshake + tools/call:", JSON.stringify(rw));
-
-  console.log("\n✅ CLEAN-ROOM NPMJS SMOKE TEST PASSED (100% from registry.npmjs.org)");
 })().catch((err) => {
   console.error("FAIL [npmjs]:", err.message);
   process.exit(1);
 });
 '
+
+if [ -n "${SMOKE_LOCAL_TGZ:-}" ] && [ "${SMOKE_NO_DOCKER:-0}" = "1" ]; then
+  echo "▶ Running offline local tarball smoke test against ${SMOKE_LOCAL_TGZ}..."
+  PKG_TAG="${PKG_TAG}" \
+    SMOKE_LOCAL_TGZ="${SMOKE_LOCAL_TGZ}" \
+    SMOKE_LOCAL_NODE_MODULES="${SMOKE_LOCAL_NODE_MODULES:-}" \
+    node -e "${SMOKE_RUNNER_JS}"
+  exit 0
+fi
+
+DOCKER_EXTRA_ARGS=()
+if [ -n "${SMOKE_LOCAL_TGZ:-}" ]; then
+  echo "▶ Running offline Docker smoke test against local tarball ${SMOKE_LOCAL_TGZ}..."
+  DOCKER_EXTRA_ARGS+=(
+    --network none
+    -v "${SMOKE_LOCAL_TGZ}:/tmp/local-pkg.tgz:ro"
+    -e "SMOKE_LOCAL_TGZ=/tmp/local-pkg.tgz"
+  )
+  if [ -n "${SMOKE_LOCAL_NODE_MODULES:-}" ]; then
+    DOCKER_EXTRA_ARGS+=(
+      -v "${SMOKE_LOCAL_NODE_MODULES}:/tmp/local-nm:ro"
+      -e "SMOKE_LOCAL_NODE_MODULES=/tmp/local-nm"
+    )
+  fi
+else
+  echo "▶ Running clean-room npmjs install smoke test for @sinfallas/mcp-mikrotik-rest@${PKG_TAG}..."
+fi
+
+docker run --rm --restart=no \
+  --security-opt=no-new-privileges:true --cap-drop=ALL \
+  -u "${QA_UID}:${QA_GID}" \
+  -e HOME=/tmp \
+  -e NPM_CONFIG_CACHE=/tmp/.npm \
+  -e PKG_TAG="${PKG_TAG}" \
+  ${DOCKER_EXTRA_ARGS[@]+"${DOCKER_EXTRA_ARGS[@]}"} \
+  -w /tmp \
+  "${NODE_IMAGE}" \
+  node -e "${SMOKE_RUNNER_JS}"

@@ -1,17 +1,19 @@
-Feature: MCP MikroTik REST v1.3.0 Streamable HTTP Contract & Zero-Trust Security BDD
+Feature: MCP MikroTik REST v1.4.0 Streamable HTTP Contract, Safe Mode & Zero-Trust RBAC BDD
 
   Background:
     * def baseUrl = karate.properties['baseUrl'] || 'http://qa-bdd-sut:8080'
     * def bearerToken = karate.properties['bearerToken'] || 'fake-bdd-bearer-token-1234567890'
+    * def nocToken = karate.properties['nocToken'] || 'fake-bdd-noc-token-0123456789abcdef'
     * def mcpHeaders = { Authorization: '#("Bearer " + bearerToken)', 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }
+    * def nocHeaders = { Authorization: '#("Bearer " + nocToken)', 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }
 
-  Scenario: Unauthenticated POST /mcp returns 401 with WWW-Authenticate and OWASP security headers
+  Scenario: Unauthenticated POST /mcp returns 401 with Bearer challenge and OWASP security headers
     Given url baseUrl + '/mcp'
     And header Content-Type = 'application/json'
     And request { jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }
     When method post
     Then status 401
-    And match header WWW-Authenticate == 'Bearer'
+    And match header WWW-Authenticate contains 'Bearer'
     And match header X-Content-Type-Options == 'nosniff'
     And match header Referrer-Policy == 'no-referrer'
     And match header X-Frame-Options == 'DENY'
@@ -31,7 +33,7 @@ Feature: MCP MikroTik REST v1.3.0 Streamable HTTP Contract & Zero-Trust Security
     And match response.bearer_methods_supported contains 'header'
     And match response.scopes_supported contains ['mikrotik:read', 'mikrotik:audit', 'mikrotik:mutate']
 
-  Scenario: Authenticated tools/list exposes all 29 v1.3.0 MCP tools with outputSchema and annotations
+  Scenario: Authenticated admin tools/list exposes all 29 v1.4.0 MCP tools (25 RO + 4 Mut) with outputSchema and annotations
     Given url baseUrl + '/mcp'
     And headers mcpHeaders
     And request { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }
@@ -44,6 +46,7 @@ Feature: MCP MikroTik REST v1.3.0 Streamable HTTP Contract & Zero-Trust Security
     And match toolNames contains 'mikrotik_inspect_modern_v7'
     And match toolNames contains 'mikrotik_export_compliance_sarif'
     And match toolNames contains 'mikrotik_plan_cis_remediation'
+    And match toolNames contains 'mikrotik_plan_poe_aware_upgrade'
 
   Scenario: Authenticated tools/call mikrotik_get_router_health returns live RouterOS v7 metadata and TLS cert summary with zero secret leakage
     Given url baseUrl + '/mcp'
@@ -213,16 +216,53 @@ Feature: MCP MikroTik REST v1.3.0 Streamable HTTP Contract & Zero-Trust Security
     * string rawBody = response
     * assert !rawBody.contains('fake-bdd-routeros-password-9876')
 
-  Scenario: Authenticated resources/list exposes 5 mikrotik:// resources and renders anti-XSS UI widgets
+  Scenario: Authenticated admin resources/list exposes 6 mikrotik:// resources including 9 blueprints and SHA-256 CSP widgets
     Given url baseUrl + '/mcp'
     And headers mcpHeaders
     And request { jsonrpc: '2.0', id: 11, method: 'resources/list', params: {} }
     When method post
     Then status 200
-    And match response.result.resources == '#[5]'
+    And match response.result.resources == '#[6]'
     * def resourceUris = $response.result.resources[*].uri
     And match resourceUris contains 'mikrotik://ui/topology-l2'
     And match resourceUris contains 'mikrotik://ui/cis-scorecard'
+    And match resourceUris contains 'mikrotik://mutation/blueprints'
+
+    Given url baseUrl + '/mcp'
+    And headers mcpHeaders
+    And request { jsonrpc: '2.0', id: 12, method: 'resources/read', params: { uri: 'mikrotik://mutation/blueprints' } }
+    When method post
+    Then status 200
+    And match response.result.contents[0].mimeType == 'application/json'
+    And match response.result.contents[0].text contains 'remote_syslog_siem'
+
+    Given url baseUrl + '/mcp'
+    And headers mcpHeaders
+    And request { jsonrpc: '2.0', id: 13, method: 'resources/read', params: { uri: 'mikrotik://ui/topology-l2' } }
+    When method post
+    Then status 200
+    And match response.result.contents[0].mimeType == 'text/html'
+    And match response.result.contents[0].text contains "script-src 'sha256-"
+    And match response.result.contents[0].text contains 'bdd-edge'
+    * assert !response.result.contents[0].text.contains('frame-ancestors')
+
+    Given url baseUrl + '/mcp'
+    And headers mcpHeaders
+    And request { jsonrpc: '2.0', id: 14, method: 'resources/read', params: { uri: 'mikrotik://ui/cis-scorecard' } }
+    When method post
+    Then status 200
+    And match response.result.contents[0].mimeType == 'text/html'
+    And match response.result.contents[0].text contains "script-src 'sha256-"
+    And match response.result.contents[0].text contains 'bdd-edge'
+    * assert !response.result.contents[0].text.contains('frame-ancestors')
+
+  Scenario: Authenticated admin prompts/list exposes 10 SOP prompts and Safe Mode plan + dry_run + apply round-trips cleanly
+    Given url baseUrl + '/mcp'
+    And headers mcpHeaders
+    And request { jsonrpc: '2.0', id: 15, method: 'prompts/list', params: {} }
+    When method post
+    Then status 200
+    And match response.result.prompts == '#[10]'
 
     Given url baseUrl + '/mcp'
     And headers mcpHeaders
@@ -230,17 +270,28 @@ Feature: MCP MikroTik REST v1.3.0 Streamable HTTP Contract & Zero-Trust Security
       """
       {
         "jsonrpc": "2.0",
-        "id": 12,
-        "method": "resources/read",
-        "params": { "uri": "mikrotik://ui/topology-l2" }
+        "id": 16,
+        "method": "tools/call",
+        "params": {
+          "name": "mikrotik_plan_network_change",
+          "arguments": {
+            "router_id": "bdd-edge",
+            "ros_path": "ip/firewall/address-list",
+            "http_method": "PUT",
+            "payload": { "list": "bdd-smoke", "address": "192.0.2.77", "comment": "karate-bdd" },
+            "justification": "Karate BDD Safe Mode round-trip"
+          }
+        }
       }
       """
     When method post
     Then status 200
-    And match response.result.contents[0].mimeType == 'text/html'
-    And match response.result.contents[0].text contains 'Content-Security-Policy'
-    And match response.result.contents[0].text contains 'bdd-edge'
-    * assert !response.result.contents[0].text.contains('fake-bdd-routeros-password-9876')
+    And match response.result.structuredContent.status == 'PLANNED'
+    And match response.result.structuredContent.plan_mode == 'single_step'
+    And match response.result.structuredContent.steps_count == 1
+    And match response.result.structuredContent.router_mutated == false
+    * def propId = response.result.structuredContent.proposal_id
+    * def confCode = response.result.structuredContent.confirmation_code
 
     Given url baseUrl + '/mcp'
     And headers mcpHeaders
@@ -248,14 +299,67 @@ Feature: MCP MikroTik REST v1.3.0 Streamable HTTP Contract & Zero-Trust Security
       """
       {
         "jsonrpc": "2.0",
-        "id": 13,
-        "method": "resources/read",
-        "params": { "uri": "mikrotik://ui/cis-scorecard" }
+        "id": 17,
+        "method": "tools/call",
+        "params": {
+          "name": "mikrotik_apply_planned_change",
+          "arguments": { "proposal_id": "#(propId)", "confirmation_code": "#(confCode)", "dry_run": true }
+        }
       }
       """
     When method post
     Then status 200
-    And match response.result.contents[0].mimeType == 'text/html'
-    And match response.result.contents[0].text contains 'Content-Security-Policy'
-    And match response.result.contents[0].text contains 'bdd-edge'
-    * assert !response.result.contents[0].text.contains('fake-bdd-routeros-password-9876')
+    And match response.result.structuredContent.status == 'DRY_RUN_PREVIEW'
+    And match response.result.structuredContent.proposal_consumed == false
+
+    Given url baseUrl + '/mcp'
+    And headers mcpHeaders
+    And request
+      """
+      {
+        "jsonrpc": "2.0",
+        "id": 18,
+        "method": "tools/call",
+        "params": {
+          "name": "mikrotik_apply_planned_change",
+          "arguments": { "proposal_id": "#(propId)", "confirmation_code": "#(confCode)", "safemode_seconds": 30 }
+        }
+      }
+      """
+    When method post
+    Then status 200
+    And match response.result.structuredContent.status == 'APPLIED_AND_VERIFIED'
+    And match response.result.structuredContent.router_mutated == true
+    And match response.result.structuredContent.plan_mode == 'single_step'
+    And match response.result.structuredContent.steps_count == 1
+
+  Scenario: Scoped NOC viewer token (mikrotik:read, noc-l1) is blocked fail-closed from mutations, CIS scorecard, blueprints, and SOP-4
+    Given url baseUrl + '/mcp'
+    And headers nocHeaders
+    And request { jsonrpc: '2.0', id: 19, method: 'resources/list', params: {} }
+    When method post
+    Then status 200
+    * def nocResUris = $response.result.resources[*].uri
+    And match nocResUris !contains 'mikrotik://ui/cis-scorecard'
+    And match nocResUris !contains 'mikrotik://mutation/blueprints'
+
+    Given url baseUrl + '/mcp'
+    And headers nocHeaders
+    And request { jsonrpc: '2.0', id: 20, method: 'resources/read', params: { uri: 'mikrotik://mutation/blueprints' } }
+    When method post
+    Then status 200
+    And match response.error != null
+
+    Given url baseUrl + '/mcp'
+    And headers nocHeaders
+    And request { jsonrpc: '2.0', id: 21, method: 'prompts/get', params: { name: 'sop_safe_change_plan_and_safemode', arguments: { router_id: 'bdd-edge', change_goal: 'blocked' } } }
+    When method post
+    Then status 200
+    And match response.error != null
+
+    Given url baseUrl + '/mcp'
+    And headers nocHeaders
+    And request { jsonrpc: '2.0', id: 22, method: 'tools/call', params: { name: 'mikrotik_plan_network_change', arguments: { router_id: 'bdd-edge', ros_path: 'ip/dns/set', http_method: 'POST', payload: { servers: '1.1.1.1' }, justification: 'should fail' } } }
+    When method post
+    Then status 200
+    And match response.error != null

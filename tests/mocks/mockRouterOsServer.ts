@@ -386,6 +386,40 @@ function matchFindExpression(row: MockRow, findExpr: string): boolean {
   return false;
 }
 
+const CLI_BOOL_REST_KEYS = new Set<string>(['disabled', 'blackhole']);
+
+function normalizeCliAttrValue(key: string, val: string): string {
+  if (!CLI_BOOL_REST_KEYS.has(key)) {
+    return val;
+  }
+  if (val === 'yes') return 'true';
+  if (val === 'no') return 'false';
+  return val;
+}
+
+const DEFAULT_DISABLED_FALSE_MENUS = new Set<string>([
+  'ip/dns/static',
+  'ip/firewall/address-list',
+  'ip/firewall/filter',
+  'ip/route',
+  'interface/wireguard',
+  'interface/wireguard/peers',
+]);
+
+function applyRouterOsRowDefaults(menu: string, row: MockRow): void {
+  if (DEFAULT_DISABLED_FALSE_MENUS.has(menu) && !Object.hasOwn(row, 'disabled')) {
+    row.disabled = 'false';
+  }
+  if (menu !== 'interface/wireguard') {
+    return;
+  }
+  const existingPriv = typeof row['private-key'] === 'string' ? row['private-key'] : '';
+  const privateKey =
+    existingPriv.length > 0 ? existingPriv : crypto.randomBytes(32).toString('base64');
+  row['private-key'] = privateKey;
+  row['public-key'] = crypto.createHash('sha256').update(privateKey).digest('base64');
+}
+
 function parseCliKeyValueTokens(tokens: readonly string[]): {
   readonly attrs: MockRow;
   readonly placeBefore?: string;
@@ -403,7 +437,7 @@ function parseCliKeyValueTokens(tokens: readonly string[]): {
     if (key === 'place-before') {
       placeBefore = val;
     } else {
-      attrs[key] = val;
+      attrs[key] = normalizeCliAttrValue(key, val);
     }
   }
   return placeBefore !== undefined ? { attrs, placeBefore } : { attrs };
@@ -662,6 +696,7 @@ export class MockRouterOsServer {
     const { attrs, placeBefore } = parseCliKeyValueTokens(rest);
     const newId = `*${(++this.state.nextIdCounter).toString(16).toUpperCase()}`;
     const created: MockRow = { '.id': newId, ...attrs };
+    applyRouterOsRowDefaults(menu, created);
     insertRowPositionally(rows, created, placeBefore);
     this.state.tables[menu] = rows;
   }
@@ -1154,7 +1189,9 @@ export class MockRouterOsServer {
         typeof rowData['place-before'] === 'string' ? rowData['place-before'] : undefined;
       delete rowData['place-before'];
       const newId = `*${(++this.state.nextIdCounter).toString(16).toUpperCase()}`;
-      const inserted = insertRowPositionally(rows, { '.id': newId, ...rowData }, placeBefore);
+      const created: MockRow = { '.id': newId, ...rowData };
+      applyRouterOsRowDefaults(menu, created);
+      const inserted = insertRowPositionally(rows, created, placeBefore);
       if (!inserted.ok) {
         this.sendJson(res, 400, { error: 400, message: 'Bad Request', detail: inserted.detail });
         return;
@@ -1204,6 +1241,7 @@ export class MockRouterOsServer {
     delete rowData['place-before'];
     const newId = `*${(++this.state.nextIdCounter).toString(16).toUpperCase()}`;
     const created: MockRow = { '.id': newId, ...rowData };
+    applyRouterOsRowDefaults(menu, created);
     const inserted = insertRowPositionally(rows, created, placeBefore);
     if (!inserted.ok) {
       this.sendJson(res, 400, { error: 400, message: 'Bad Request', detail: inserted.detail });

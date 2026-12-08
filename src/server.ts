@@ -1271,12 +1271,19 @@ export async function startStatelessHttpMcpServer(
   const host = bundle.ctx.inventory.runtimeConfig.http.host;
   const targetPort = overridePort ?? bundle.ctx.inventory.runtimeConfig.http.port;
   const sec = buildHttpSecurityState(bundle, targetPort);
-  const httpServer = http.createServer((req, res) => {
-    applyOshpSecurityHeaders(res);
-    void runHttpRequestWithSpan(bundle, sec, req, res);
-  });
-  httpServer.headersTimeout = HTTP_HEADERS_TIMEOUT_MS;
-  httpServer.requestTimeout = sec.requestTimeoutMs;
+  const headersTimeout = Math.min(HTTP_HEADERS_TIMEOUT_MS, sec.requestTimeoutMs);
+  const connectionsCheckingInterval = Math.max(50, Math.min(1000, Math.floor(headersTimeout / 2)));
+  const httpServer = http.createServer(
+    {
+      headersTimeout,
+      requestTimeout: sec.requestTimeoutMs,
+      connectionsCheckingInterval,
+    },
+    (req, res) => {
+      applyOshpSecurityHeaders(res);
+      void runHttpRequestWithSpan(bundle, sec, req, res);
+    }
+  );
   await listenHttpServer(httpServer, targetPort, host);
   const addr = httpServer.address();
   const actualPort = addr && typeof addr === 'object' ? addr.port : targetPort;
