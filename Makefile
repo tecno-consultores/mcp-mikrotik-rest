@@ -109,7 +109,7 @@ qa-docker:
 	docker run --rm --restart=no --network none --read-only \
 		--security-opt=no-new-privileges:true --cap-drop=ALL \
 		--entrypoint sh mcp-mikrotik-rest:qa-smoke -c 'test "$$(id -u)" = "10001"'
-	@set -euo pipefail; \
+	@set -eu; \
 		CID=$$(docker run -d --rm --network none --read-only \
 			--tmpfs /tmp:size=32M,noexec,nosuid,nodev \
 			--security-opt=no-new-privileges:true --cap-drop=ALL \
@@ -123,29 +123,7 @@ qa-docker:
 			-e MCP_HTTP_ALLOWED_CIDRS="127.0.0.1/32,::1/128" \
 			mcp-mikrotik-rest:qa-smoke serve --transport http --port 3000 --read-only); \
 		trap 'docker rm -f "$$CID" >/dev/null 2>&1 || true' EXIT; \
-		docker exec "$$CID" node -e '\
-			(async () => { \
-				const url = "http://127.0.0.1:3000/mcp"; \
-				let ready = false; \
-				for (let i = 0; i < 30; i += 1) { \
-					try { \
-						const r = await fetch(url, { method: "POST", headers: { "content-type": "application/json" }, body: "{}" }); \
-						if (r.status === 401) { ready = true; break; } \
-					} catch {} \
-					await new Promise((res) => setTimeout(res, 150)); \
-				} \
-				if (!ready) { console.error("HTTP container never returned 401 on /mcp"); process.exit(1); } \
-				const authed = await fetch(url, { \
-					method: "POST", \
-					headers: { authorization: "Bearer fake-docker-bearer-token-0123456789abcdef", "content-type": "application/json", accept: "application/json, text/event-stream" }, \
-					body: JSON.stringify({ jsonrpc: "2.0", id: 1, method: "tools/list", params: {} }) \
-				}); \
-				const text = await authed.text(); \
-				if (authed.status !== 200 || !text.includes("mikrotik_get_router_health")) { \
-					console.error("Authenticated /mcp probe failed:", authed.status, text.slice(0, 200)); process.exit(1); \
-				} \
-				console.log("Docker live HTTP smoke OK (401 unauth + 200 tools/list + UID 10001 read-only)"); \
-			})().catch((e) => { console.error(e); process.exit(1); });' && \
+		docker exec "$$CID" node -e '(async()=>{const u="http://127.0.0.1:3000/mcp";let ok=false;for(let i=0;i<30;i++){try{if((await fetch(u,{method:"POST",headers:{"content-type":"application/json"},body:"{}"})).status===401){ok=true;break;}}catch{}await new Promise(r=>setTimeout(r,150));}if(!ok){console.error("HTTP container never returned 401 on /mcp");process.exit(1);}const a=await fetch(u,{method:"POST",headers:{authorization:"Bearer fake-docker-bearer-token-0123456789abcdef","content-type":"application/json",accept:"application/json, text/event-stream"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/list",params:{}})});const t=await a.text();if(a.status!==200||!t.includes("mikrotik_get_router_health")){console.error("Authenticated /mcp probe failed:",a.status,t.slice(0,200));process.exit(1);}console.log("Docker live HTTP smoke OK (401 unauth + 200 tools/list + UID 10001 read-only)");})().catch(e=>{console.error(e);process.exit(1);})' && \
 		docker exec "$$CID" node -e 'fetch("http://127.0.0.1:3000/mcp",{method:"POST",signal:AbortSignal.timeout(3000)}).then(r=>process.exit([200,401,405].includes(r.status)?0:1)).catch(()=>process.exit(1))'
 
 qa-mutation:
@@ -180,57 +158,7 @@ qa-pack: qa-build
 	'
 
 sync-governance:
-	$(COMPOSE_RUN) qa-runner node -e '\
-		const fs = require("node:fs"); \
-		const required = [ \
-			".qa-11x.json", "AGENTS.md", ".agents/boundaries.json", \
-			"architecture/mcp-mikrotik-rest.calm.json", "server.json", \
-			".claude-plugin/plugin.json", ".claude-plugin/marketplace.json", \
-			"gemini-extension.json", "GEMINI_EXTENSION.md", "GEMINI_EXTENSION.es.md", \
-			".github/CODEOWNERS", ".agents/scripts/certify_task_completion.sh", \
-			"scripts/generar-sbom-cyclonedx.sh", "README.md", "README.es.md", \
-			"CHANGELOG.md", "CHANGELOG.es.md", "TESTING.md", "TESTING.es.md", \
-			"SECURITY.md", "SECURITY.es.md", "ROADMAP.md", "ROADMAP.es.md" \
-		]; \
-		for (const f of required) { \
-			if (!fs.existsSync(f)) { console.error("Missing required governance file:", f); process.exit(1); } \
-		} \
-		const pkg = JSON.parse(fs.readFileSync("package.json", "utf8")); \
-		const srv = JSON.parse(fs.readFileSync("server.json", "utf8")); \
-		const plugin = JSON.parse(fs.readFileSync(".claude-plugin/plugin.json", "utf8")); \
-		const market = JSON.parse(fs.readFileSync(".claude-plugin/marketplace.json", "utf8")); \
-		const gemini = JSON.parse(fs.readFileSync("gemini-extension.json", "utf8")); \
-		const calm = JSON.parse(fs.readFileSync("architecture/mcp-mikrotik-rest.calm.json", "utf8")); \
-		if (pkg.mcpName !== srv.name) { console.error("mcpName mismatch"); process.exit(1); } \
-		const calmVer = calm.metadata?.[0]?.["qa-11x"]?.version; \
-		if (pkg.version !== "1.4.0") { \
-			console.error("Expected package.json version 1.4.0, got", pkg.version); process.exit(1); \
-		} \
-		if (!Array.isArray(srv.packages) || srv.packages.length !== 1) { \
-			console.error("server.json must declare exactly 1 npm registry package (npmjs-only policy)"); process.exit(1); \
-		} \
-		const regTypes = new Set(srv.packages.map((p) => p?.registryType)); \
-		if (!regTypes.has("npm") || regTypes.has("oci")) { \
-			console.error("server.json packages must include only npm and never oci"); process.exit(1); \
-		} \
-		const versionChecks = [ \
-			["server.json", srv.version], \
-			["plugin.json", plugin.version], \
-			["marketplace.json", market.plugins?.[0]?.version], \
-			["gemini-extension.json", gemini.version], \
-			["calm.json", calmVer] \
-		]; \
-		srv.packages.forEach((p, idx) => { \
-			versionChecks.push(["server.json#packages[" + idx + "](" + (p?.registryType ?? "unknown") + ")", p?.version]); \
-		}); \
-		for (const [label, v] of versionChecks) { \
-			if (v !== pkg.version) { console.error("Version mismatch in", label, v, "!=", pkg.version); process.exit(1); } \
-		} \
-		if (!Array.isArray(calm.nodes) || calm.nodes.length < 4 || !Array.isArray(calm.relationships) || calm.relationships.length < 3) { \
-			console.error("Invalid CALM architecture graph"); process.exit(1); \
-		} \
-		console.log("Governance & CALM parity verified OK for", pkg.name, pkg.version, "(npmjs-only, 1 registry package)"); \
-	'
+	$(COMPOSE_RUN) qa-runner node scripts/verify-governance.mjs
 
 lint: qa-lint
 unit: qa-unit

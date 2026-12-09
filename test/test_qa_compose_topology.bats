@@ -76,3 +76,14 @@ setup() {
   grep -Fq '/.well-known/oauth-protected-resource' "${ZAP_FILE}"
   grep -Fq 'activeScan' "${ZAP_FILE}"
 }
+
+@test "Makefile recipes are GNU Make and POSIX dash safe (no backslash-newline inside single-quoted node -e and no set -o pipefail)" {
+  run grep -E "node -e '\\\\" "${MAKEFILE}"
+  [ "$status" -ne 0 ]
+  run grep -E 'set[[:space:]]+-[a-zA-Z]*o[[:space:]]+pipefail' "${MAKEFILE}"
+  [ "$status" -ne 0 ]
+  [ -f "${REPO_ROOT}/scripts/verify-governance.mjs" ]
+  run node "${REPO_ROOT}/scripts/verify-governance.mjs"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Governance & CALM parity verified OK"* ]]
+}
