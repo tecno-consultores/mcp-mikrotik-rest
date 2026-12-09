@@ -6,20 +6,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
-### Changed
-
-- **Strict `perFile >= 95%` Branch Coverage & Expanded Live CHR Suite (`vitest.config.ts`, `tests/unit/liveRouterOsFidelityAndBranch95.test.ts`, `scripts/live-chr-suite.mjs`):**
-  - Raised `vitest.config.ts` `perFile` branch coverage gate from `>= 90%` to **`>= 95%`** across all four metrics (`statements`, `branches`, `functions`, `lines`) for every measured `src/` file (`100%` functions, zero uncovered functions).
-  - Upgraded `scripts/live-chr-suite.mjs` to **38/38** automated scenarios (removing hardcoded lab IPs, aligning mock `/rest/console/inspect` fixtures to real RouterOS `7.21.5`/`7.25.2` wire payloads, and adding Scenarios 36–38 for live idempotent `place-before` firewall `DELETE` rollback, 3-op LIFO `:do {} on-error={}` + `verify_ping_target` reachable/unreachable auto-rollback, and HTTP RBAC scoped tokens + compact query + Ed25519 signed baseline tamper guard).
-
-### Fixed
-
-- **Live RouterOS `v7.21.5` / `v7.25.2` Wire Fidelity & HTTP Disconnect Abort (`src/mikrotik/consoleInspect.ts`, `src/services/changeBlueprints.ts`, `src/services/mutationPlanner.ts`, `src/services/cis/remediation.ts`, `src/server.ts`, `tests/mocks/mockRouterOsServer.ts`):**
-  - Fixed `/rest/console/inspect` parsing to skip `type: "self"` rows and resolve `set`/`add` subcommand `child` argument metadata (`node-type: "arg"`) with `syntax` fallback, plus added `system/logging/action` (`bsd-syslog` -> `remote-log-format` rename at `>= 7.18`) to `STATIC_SCHEMA_DICTIONARY`.
-  - Fixed `remote_syslog_siem` blueprint compilation on RouterOS `>= 7.18` to emit `remote-log-format=syslog` + `syslog-time-format=bsd-syslog` (preserving legacy `bsd-syslog` on `7.13–7.17`) and enforced alphanumeric `/^[A-Za-z0-9]{1,64}$/` validation on `action_name` to match RouterOS `/system/logging/action` constraints.
-  - Fixed HTTP client disconnect abort propagation in `src/server.ts` (`runTransportWithTimeout`) by listening on `ctx.res.once('close', onResClose)` instead of `ctx.req.once('close')` (which already closed after JSON body parsing).
-
 ## [1.4.0] - 2026-12-08
+
+> **Release note:** Consolidates the internal `1.3.0` milestone and `1.4.0` hardening into the first public npmjs minor release after `1.2.0`.
 
 ### Added
 
@@ -31,7 +20,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Upgraded `mikrotik://ui/topology-l2` and `mikrotik://ui/cis-scorecard` with SHA-256 CSP (`script-src 'sha256-...'`, omitting `frame-ancestors`), WCAG 2.1 AA dark/light contrast, keyboard-focusable scrollable tables, SVG `<line>`/`<path>` graphs, live filters, 50-row finding pagination, and `Refresh` `postMessage` trigger; verified by 24 Playwright Chromium + `axe-core` assertions (`make qa-e2e`).
 - **JSONC-Compatible CLI, Live `upgrade`, `doctor --strict`, `install-skill` Typo Guard & Offline CycloneDX 1.5 SBOM (`src/utils/jsonc.ts`, `src/cli/`, `scripts/generar-sbom-cyclonedx.sh`):**
   - Added `src/utils/jsonc.ts` supporting comments and trailing commas in `mcp-config --install` and `uninstall` across **21** supported IDE clients (backing up original files with comments to `.bak` and enforcing `0600`), plus `doctor --strict`, live npmjs `upgrade` execution, `install-skill` Levenshtein typo guard, and subcommand-scoped `bash`/`zsh`/`fish` completions.
-  - Added deterministic offline CycloneDX `1.5` JSON SBOM generator (`scripts/generar-sbom-cyclonedx.sh` / `make qa-sbom`) and QA-11X Enterprise governance pillars (`.github/CODEOWNERS`, `.agents/scripts/certify_task_completion.sh`, Spec 19 bilingual parity).
+  - Added deterministic offline CycloneDX `1.5` JSON SBOM generator (`scripts/generar-sbom-cyclonedx.sh` / `make qa-sbom`) and QA-11X Enterprise governance pillars (`.github/CODEOWNERS`, `.agents/scripts/certify_task_completion.sh`, `scripts/verify-governance.mjs`, Spec 19 bilingual parity).
 
 ### Changed
 
@@ -39,17 +28,23 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
   - Removed the GHCR `oci` package entry and `publish-oci-ghcr` workflow job; `server.json` declares strictly 1 `npm` package (`stdio`), while `Dockerfile` remains available for local self-builds with live HTTP/stdio `HEALTHCHECK` (`UID 10001`).
 - **Tool Classification & `unknown_poe_load_parents` (`src/mcp/tools/annotations.ts`, `src/services/topology.ts`):**
   - Reclassified `mikrotik_plan_poe_aware_upgrade` to read-only (`25` read-only + `4` opt-in mutation tools = `29` total) and promoted switches with unknown PoE loads (`unknown_poe_load_parents`) to the final upgrade wave with explicit warnings.
-- **Full-Repo Quality Bar (`vitest.config.ts`, `stryker.config.json`, `docker-compose.qa.yml`):**
-  - Enforced `perFile: true` coverage thresholds (`>= 95%` lines/statements/functions, `>= 90%` branches across all measured `src/` files) and expanded Stryker mutation testing to all **71** `src/**/*.ts` files (`MSI >= 80%`, zero mutators excluded).
-  - Removed `pumba` / `/var/run/docker.sock` from `docker-compose.qa.yml`; pinned `Dockerfile.qa` (`qa-bash` with `bash`/`zsh`/`fish`/`node` and `qa-e2e` Playwright + `axe-core`) and upgraded `scripts/live-chr-suite.mjs` (`35/35` automated scenarios + `--self-test-mock` + 6-col/10-col CSV).
+- **Full-Repo Quality Bar (`vitest.config.ts`, `stryker.config.json`, `docker-compose.qa.yml`, `scripts/live-chr-suite.mjs`):**
+  - Enforced strict `perFile: true` coverage thresholds (`>= 95%` statements, branches, functions, and lines across all **74** measured `src/` files; `100%` functions, zero uncovered functions) and expanded Stryker mutation testing to all **71** `src/**/*.ts` files (`MSI >= 80%`, zero mutators excluded).
+  - Removed `pumba` / `/var/run/docker.sock` from `docker-compose.qa.yml`; pinned `Dockerfile.qa` (`qa-bash` with `bash`/`zsh`/`fish`/`node` and `qa-e2e` Playwright + `axe-core`) and expanded `scripts/live-chr-suite.mjs` to **38/38** automated scenarios (removing hardcoded lab IPs, aligning mock `/rest/console/inspect` fixtures to real RouterOS `7.21.5`/`7.25.2` payloads, and adding Scenarios 36–38 for idempotent `place-before` firewall `DELETE` rollback, 3-op LIFO `:do {} on-error={}` + reachable/unreachable `verify_ping_target`, HTTP RBAC scoped tokens, compact query, and Ed25519 signed baseline tamper guard).
 
 ### Fixed
 
-- **P0 Security, HTTP Slowloris, Safe Mode Multi-DELETE & Runtime Diagnostics (`src/security/`, `src/mikrotik/safeMode.ts`, `src/server.ts`, `src/services/`):**
-  - Enforced Zero-Trust disk write path guards (`output_file`, `save_golden_snapshot`), IPv6 `%zone` CIDR normalization, 9 forbidden CLI secret flags, pre/post-auth composite rate limiting, chunked `413`, `504` request timeout (`MCP_HTTP_REQUEST_TIMEOUT_MS`), RFC 9728 absolute URLs with bracketed IPv6 (`MCP_HTTP_PUBLIC_URL`), and Slowloris `connectionsCheckingInterval` in `http.createServer()`.
+- **P0 Security, HTTP Slowloris & Client-Disconnect Abort, Safe Mode Multi-DELETE & Runtime Diagnostics (`src/security/`, `src/mikrotik/safeMode.ts`, `src/server.ts`, `src/services/`):**
+  - Enforced Zero-Trust disk write path guards (`output_file`, `save_golden_snapshot`), IPv6 `%zone` CIDR normalization, 9 forbidden CLI secret flags, pre/post-auth composite rate limiting, chunked `413`, `504` request timeout (`MCP_HTTP_REQUEST_TIMEOUT_MS`), RFC 9728 absolute URLs with bracketed IPv6 (`MCP_HTTP_PUBLIC_URL`), Slowloris `connectionsCheckingInterval` in `http.createServer()`, and HTTP disconnect abort propagation via `ctx.res.once('close', onResClose)` instead of `ctx.req.once('close')`.
   - Hardened Safe Mode multi-DELETE restoration (ascending position order + idempotent nested `:if` + candidate anchors + `SAFE_MODE_ALREADY_REVERTED` + `AbortSignal`), wired `outputValidator.ts` into `dispatchToolCall`, enforced 11 high-cardinality anti-OOM tables, and preserved 54 global + 2 route-scoped runtime attributes in `configDiff.ts`.
+- **Live RouterOS `v7.21.5` / `v7.25.2` Wire Fidelity & GNU Make / POSIX `dash` CI Safety (`src/mikrotik/consoleInspect.ts`, `src/services/changeBlueprints.ts`, `src/services/mutationPlanner.ts`, `src/services/cis/remediation.ts`, `Makefile`, `scripts/verify-governance.mjs`):**
+  - Fixed `/rest/console/inspect` parsing to skip `type: "self"` rows and resolve `set`/`add` subcommand `child` argument metadata (`node-type: "arg"`) with `syntax` fallback, plus added `system/logging/action` (`bsd-syslog` -> `remote-log-format` rename at `>= 7.18`) to `STATIC_SCHEMA_DICTIONARY`.
+  - Fixed `remote_syslog_siem` blueprint compilation on RouterOS `>= 7.18` to emit `remote-log-format=syslog` + `syslog-time-format=bsd-syslog` (preserving legacy `bsd-syslog` on `7.13–7.17`) and enforced alphanumeric `/^[A-Za-z0-9]{1,64}$/` validation on `action_name` to match RouterOS `/system/logging/action` constraints.
+  - Eliminated GNU Make backslash-newline escapes inside single-quoted `node -e` recipes (`sync-governance` extracted to `scripts/verify-governance.mjs`; `qa-docker` converted to POSIX `set -eu` + single-line `node -e`).
 
 ## [1.3.0] - 2026-12-07
+
+> **Note:** Internal milestone consolidated into the public `1.4.0` release on npmjs.
 
 ### Added
 
