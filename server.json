@@ -2,7 +2,7 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.tecno-consultores/mcp-mikrotik-rest",
   "title": "MikroTik RouterOS v7 REST MCP",
-  "description": "Zero-trust RouterOS v7 HTTPS REST MCP: 29 tools (25 RO + 4 Mut), multi-step Safe Mode, 36 CIS & SARIF.",
+  "description": "Zero-trust RouterOS v7 HTTPS REST MCP: 29 tools (25 RO, 4 Mut), Safe Mode 60s, 36 CIS & SARIF.",
   "version": "1.4.0",
   "websiteUrl": "https://mcp-mikrotik-rest.tecnoconsultores.net/",
   "repository": {

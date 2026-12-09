@@ -46,7 +46,16 @@ function assertRequiredFiles() {
   }
 }
 
+function assertServerDescriptionLength(srv) {
+  if (typeof srv.description !== 'string' || srv.description.length > 100) {
+    fail(
+      `server.json description must be <= 100 chars for Official MCP Registry (got ${String(srv.description?.length)})`
+    );
+  }
+}
+
 function assertNpmOnlyServerPackages(srv) {
+  assertServerDescriptionLength(srv);
   if (!Array.isArray(srv.packages) || srv.packages.length !== 1) {
     fail('server.json must declare exactly 1 npm registry package (npmjs-only policy)');
   }
