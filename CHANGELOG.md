@@ -6,6 +6,12 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- **npm 12 `bin` Normalization & OIDC Publish Diagnostics (`package.json`, `scripts/verify-governance.mjs`, `.github/workflows/publish.yml`):**
+  - Normalized `package.json` `bin["mcp-mikrotik-rest"]` from `"./dist/cli.js"` to `"dist/cli.js"` (eliminating npm 12 `normalizePackageBin` `npm pkg fix` auto-correction warnings on publish) and guarded the invariant in `scripts/verify-governance.mjs` and unit contracts.
+  - Added sanitized OIDC authentication mode logging and failure diagnostics (`(verbose|silly) oidc` excerpt from `/tmp/.npm/_logs/*-debug-*.log`) in `.github/workflows/publish.yml` so npmjs Trusted Publisher exchange errors surface clearly in CI without exposing secrets or OIDC URLs.
+
 ## [1.4.0] - 2026-12-08
 
 > **Release note:** Consolidates the internal `1.3.0` milestone and `1.4.0` hardening into the first public npmjs minor release after `1.2.0`.

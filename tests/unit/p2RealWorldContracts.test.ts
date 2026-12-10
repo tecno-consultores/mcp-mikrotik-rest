@@ -263,6 +263,7 @@ describe('Wave 3 P2 Real-World Subprocess, Schema, Rotation, Mock v7 & Trimodal 
     const calm = readJson('architecture/mcp-mikrotik-rest.calm.json');
 
     expect(pkg.mcpName).toBe(srv.name);
+    expect((pkg.bin as Record<string, string>)['mcp-mikrotik-rest']).toBe('dist/cli.js');
     expect(srv.version).toBe(pkg.version);
     expect((srv.packages as { version: string }[])[0]?.version).toBe(pkg.version);
     expect(plugin.version).toBe(pkg.version);
@@ -271,6 +272,15 @@ describe('Wave 3 P2 Real-World Subprocess, Schema, Rotation, Mock v7 & Trimodal 
     expect(Array.isArray(calm.nodes)).toBe(true);
     expect(Array.isArray(calm.relationships)).toBe(true);
     expect((calm.nodes as unknown[]).length).toBeGreaterThanOrEqual(4);
+
+    const publishWorkflow = fs.readFileSync(
+      path.join(root, '.github/workflows/publish.yml'),
+      'utf8'
+    );
+    expect(publishWorkflow).toContain('id-token: write');
+    expect(publishWorkflow).toContain('ACTIONS_ID_TOKEN_REQUEST_URL');
+    expect(publishWorkflow).toContain('ACTIONS_ID_TOKEN_REQUEST_TOKEN');
+    expect(publishWorkflow).toContain('(verbose|silly) oidc');
   });
 
   it('handles trimodal fleet operational states cleanly (Virgin empty, Nominal healthy, Degraded overloaded)', async () => {

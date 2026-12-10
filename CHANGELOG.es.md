@@ -6,6 +6,12 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [No publicado]
 
+### Corregido
+
+- **Normalización de `bin` en npm 12 y Diagnóstico OIDC en Publicación (`package.json`, `scripts/verify-governance.mjs`, `.github/workflows/publish.yml`):**
+  - Normalizado `bin["mcp-mikrotik-rest"]` en `package.json` de `"./dist/cli.js"` a `"dist/cli.js"` (eliminando las advertencias de autocorrección `npm pkg fix` / `normalizePackageBin` de npm 12 al publicar) y blindada la invariante en `scripts/verify-governance.mjs` y pruebas de contrato.
+  - Añadido registro del modo de autenticación y diagnóstico OIDC saneado ante fallos (extracto `(verbose|silly) oidc` de `/tmp/.npm/_logs/*-debug-*.log`) en `.github/workflows/publish.yml` para mostrar errores de intercambio Trusted Publisher de npmjs en CI sin exponer secretos ni URLs OIDC.
+
 ## [1.4.0] - 2026-12-08
 
 > **Nota de lanzamiento:** Consolida el hito interno `1.3.0` y el endurecimiento `1.4.0` en el primer lanzamiento público `minor` en npmjs posterior a `1.2.0`.

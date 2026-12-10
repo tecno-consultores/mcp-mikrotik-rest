@@ -86,6 +86,15 @@ function assertManifestVersions(pkg, manifests) {
   }
 }
 
+function assertNormalizedPackageBin(pkg) {
+  const bin = pkg.bin;
+  if (!bin || typeof bin !== 'object' || bin['mcp-mikrotik-rest'] !== 'dist/cli.js') {
+    fail(
+      `package.json bin["mcp-mikrotik-rest"] must be normalized as "dist/cli.js" (no leading "./", got ${String(bin?.['mcp-mikrotik-rest'])})`
+    );
+  }
+}
+
 function assertCalmGraph(calm) {
   const validNodes = Array.isArray(calm.nodes) && calm.nodes.length >= 4;
   const validEdges = Array.isArray(calm.relationships) && calm.relationships.length >= 3;
@@ -109,6 +118,7 @@ function main() {
   if (pkg.version !== '1.4.0') {
     fail(`Expected package.json version 1.4.0, got ${String(pkg.version)}`);
   }
+  assertNormalizedPackageBin(pkg);
   assertNpmOnlyServerPackages(srv);
   assertManifestVersions(pkg, { srv, plugin, market, gemini, calm });
   assertCalmGraph(calm);

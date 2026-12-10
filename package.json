@@ -49,7 +49,7 @@
     }
   },
   "bin": {
-    "mcp-mikrotik-rest": "./dist/cli.js"
+    "mcp-mikrotik-rest": "dist/cli.js"
   },
   "files": [
     "dist",

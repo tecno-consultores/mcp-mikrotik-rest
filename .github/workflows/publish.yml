@@ -131,6 +131,9 @@ jobs:
                 printf "//registry.npmjs.org/:_authToken=%s\nregistry=https://registry.npmjs.org/\n" "${NODE_AUTH_TOKEN}" > /tmp/.npmrc
                 chmod 600 /tmp/.npmrc
                 export NPM_CONFIG_USERCONFIG=/tmp/.npmrc
+                echo "Auth mode: NPM_TOKEN secret + OIDC provenance"
+              else
+                echo "Auth mode: OIDC Trusted Publishing (no NPM_TOKEN secret set)"
               fi
               DIST_TAG=$(node -e '\''
                 const fs = require("node:fs");
@@ -145,5 +148,12 @@ jobs:
               if [ -n "${DIST_TAG}" ]; then
                 TAG_ARGS=(--tag "${DIST_TAG}")
               fi
-              npm publish --provenance --access public --ignore-scripts "${TAG_ARGS[@]}"
+              if ! npm publish --provenance --access public --ignore-scripts "${TAG_ARGS[@]}"; then
+                rc=$?
+                echo "::group::Sanitized npm OIDC diagnostic log" >&2
+                grep -Eh "(verbose|silly) oidc" /tmp/.npm/_logs/*-debug-*.log 2>/dev/null | tail -n 10 >&2 || true
+                echo "::endgroup::" >&2
+                echo "Hint: Configure npmjs.com Trusted Publisher for @sinfallas/mcp-mikrotik-rest (owner: tecno-consultores, repo: mcp-mikrotik-rest, workflow: publish.yml, environment: blank) or set GitHub secret NPM_TOKEN." >&2
+                exit "${rc}"
+              fi
             '
