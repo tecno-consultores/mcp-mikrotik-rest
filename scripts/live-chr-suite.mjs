@@ -106,6 +106,12 @@ function normalizeCsvRow(rec) {
   const password = rec.ros_password || rec.password || '';
   const networkRole = rec.network_role || rec.role || 'ACCESS';
   const rawTags = rec.tags || '';
+  const allowWritesRaw = String(rec.allow_writes ?? '')
+    .trim()
+    .toLowerCase();
+  const allowWrites =
+    allowWritesRaw === 'true' || allowWritesRaw === '1' || allowWritesRaw === 'yes';
+  const tlsFingerprint = String(rec.tls_fingerprint_sha256 ?? '').trim();
   return {
     router_id: routerId,
     display_name: displayName,
@@ -115,6 +121,8 @@ function normalizeCsvRow(rec) {
     ros_password: password,
     network_role: networkRole,
     tags: rawTags,
+    allow_writes: allowWrites,
+    tls_fingerprint_sha256: tlsFingerprint,
   };
 }
 
@@ -522,6 +530,11 @@ class SuiteRunner {
     }
   }
 
+  skip(category, name, reason) {
+    this.results.push({ category, name, status: 'SKIP', ms: 0, reason });
+    console.log(`SKIP [${category}] ${name}: ${reason}`);
+  }
+
   assert(condition, message) {
     if (!condition) {
       throw new Error(message);
@@ -785,7 +798,7 @@ async function main() {
         throw new Error(`Router ${id} (${row.ip_address}:${port}) unreachable: ${probe.error}`);
       }
       const tags = String(row.tags ?? '')
-        .split(';')
+        .split(/[;,]/)
         .map((t) => t.trim())
         .filter(Boolean);
       if (
@@ -804,8 +817,8 @@ async function main() {
         password_env: passEnvKey,
         role: mapRole(row.network_role),
         tags: Array.from(new Set(tags)),
-        tls_fingerprint_sha256: probe.fingerprint256,
-        allow_writes: writeRouters.has(id),
+        tls_fingerprint_sha256: row.tls_fingerprint_sha256 || probe.fingerprint256,
+        allow_writes: row.allow_writes === true || writeRouters.has(id),
       });
     }
 
@@ -815,19 +828,18 @@ async function main() {
       routers.find((r) => !r.allow_writes)?.router_id ??
       routers[0].router_id;
     const capsmanId = routers.find((r) => r.role === 'CAPSMAN')?.router_id ?? null;
+    const capsmanRoId = capsmanId ?? primaryRoId;
     const probeIds = Array.from(new Set([primaryRoId, ...routers.map((r) => r.router_id)])).slice(
       0,
       Math.min(3, routers.length)
     );
     const writableRouters = routers.filter((r) => r.allow_writes);
     const writeCoreId =
-      writableRouters.find((r) => r.router_id === 'r5')?.router_id ??
+      writableRouters.find((r) => r.role === 'CORE')?.router_id ??
       writableRouters[0]?.router_id ??
       null;
     const writeAccessId =
-      writableRouters.find((r) => r.router_id === 'r6')?.router_id ??
-      writableRouters[1]?.router_id ??
-      writeCoreId;
+      writableRouters.find((r) => r.router_id !== writeCoreId)?.router_id ?? writeCoreId;
     const readOnlyId = routers.find((r) => !r.allow_writes)?.router_id ?? null;
     let firstRouterVersion = '';
 
@@ -1155,7 +1167,7 @@ async function main() {
         'mikrotik_query_readonly RPN .query, .proplist & anti-OOM high-cardinality tables',
         async () => {
           const addrs = await callTool(roClient, 'mikrotik_query_readonly', {
-            router_id: 'r1',
+            router_id: primaryRoId,
             ros_path: 'ip/address',
             proplist: ['address', 'interface', 'disabled'],
             filters: { disabled: 'false' },
@@ -1163,7 +1175,7 @@ async function main() {
           });
           suite.assert(addrs.ok && addrs.data.total_returned > 0, 'ip/address query failed');
           const routes = await callTool(roClient, 'mikrotik_query_readonly', {
-            router_id: 'r1',
+            router_id: primaryRoId,
             ros_path: 'ip/route',
             limit: 5,
           });
@@ -1174,7 +1186,7 @@ async function main() {
             'ip/route anti-OOM failed'
           );
           const arp = await callTool(roClient, 'mikrotik_query_readonly', {
-            router_id: 'r1',
+            router_id: primaryRoId,
             ros_path: 'ip/arp',
             limit: 5,
           });
@@ -1192,7 +1204,7 @@ async function main() {
 
       await suite.test(
         'Adversarial Live',
-        'All 5 read-only security barriers block attacks against live r1',
+        `All 5 read-only security barriers block attacks against live ${primaryRoId}`,
         async () => {
           const blockedPaths = [
             'user',
@@ -1216,14 +1228,14 @@ async function main() {
           ];
           for (const p of blockedPaths) {
             const r = await callTool(roClient, 'mikrotik_query_readonly', {
-              router_id: 'r1',
+              router_id: primaryRoId,
               ros_path: p,
             });
             suite.assert(!r.ok, `Attack path '${p}' was NOT blocked!`);
           }
           // Strict JSON-RPC -32602 checks
           const badBool = await callTool(roClient, 'mikrotik_profile_router_performance', {
-            router_id: 'r1',
+            router_id: primaryRoId,
             force_on_high_cpu: 'false',
           });
           suite.assert(
@@ -1231,7 +1243,7 @@ async function main() {
             `Expected -32602 for string bool, got ${JSON.stringify(badBool)}`
           );
           const badFloat = await callTool(roClient, 'mikrotik_query_readonly', {
-            router_id: 'r1',
+            router_id: primaryRoId,
             ros_path: 'ip/address',
             limit: 12.5,
           });
@@ -1240,7 +1252,7 @@ async function main() {
             `Expected -32602 for float limit, got ${JSON.stringify(badFloat)}`
           );
           const badNul = await callTool(roClient, 'mikrotik_query_readonly', {
-            router_id: 'r1',
+            router_id: primaryRoId,
             ros_path: 'ip/address\u0000',
           });
           suite.assert(!badNul.ok, 'Expected NUL rejection');
@@ -1344,14 +1356,14 @@ async function main() {
         'CPU Profile, Traffic Anomalies, All 6 ISP Scopes, Logs & Triage Snapshot',
         async () => {
           const prof = await callTool(roClient, 'mikrotik_profile_router_performance', {
-            router_id: 'r1',
+            router_id: primaryRoId,
             include_profile: true,
             duration_seconds: 1,
           });
           suite.assert(prof.ok && Array.isArray(prof.data.cores), 'profile failed');
 
           const anom = await callTool(roClient, 'mikrotik_detect_traffic_anomalies', {
-            router_id: 'r1',
+            router_id: primaryRoId,
           });
           suite.assert(
             anom.ok && typeof anom.data.conntrack.utilization_pct === 'number',
@@ -1367,7 +1379,7 @@ async function main() {
             'wifi_rf',
           ]) {
             const isp = await callTool(roClient, 'mikrotik_inspect_isp_services', {
-              router_id: scope === 'wifi_rf' ? 'caps1' : 'r1',
+              router_id: scope === 'wifi_rf' ? capsmanRoId : primaryRoId,
               scope,
               limit: 10,
             });
@@ -1375,14 +1387,14 @@ async function main() {
           }
 
           const logs = await callTool(roClient, 'mikrotik_get_router_logs', {
-            router_id: 'r1',
+            router_id: primaryRoId,
             limit: 15,
             topic_contains: 'system',
           });
           suite.assert(logs.ok, 'logs failed');
 
           const triage = await callTool(roClient, 'mikrotik_router_triage_snapshot', {
-            router_id: 'caps1',
+            router_id: capsmanRoId,
           });
           suite.assert(
             triage.ok && triage.data.health && triage.data.conntrack,
@@ -1940,49 +1952,51 @@ async function main() {
 
         await suite.test(
           'Config Diff',
-          'Dual-mode rest_snapshot drift lifecycle, traversal block, and live export_file on r6',
+          `Dual-mode rest_snapshot drift lifecycle, traversal block, and live export_file on ${r6Id}`,
           async () => {
             // Traversal check
             const trav = await callTool(rwClient, 'mikrotik_diff_config', {
-              router_id: 'r6',
+              router_id: r6Id,
               baseline_file_path: '../../etc/passwd',
             });
             suite.assert(!trav.ok, 'Path traversal was NOT blocked');
 
-            // export_file blocked on r1 (allow_writes=false)
-            const expBlocked = await callTool(rwClient, 'mikrotik_diff_config', {
-              router_id: 'r1',
-              source: 'export_file',
-            });
-            suite.assert(
-              !expBlocked.ok && expBlocked.data?.code === 'WRITE_GATE_DENIED',
-              'export_file on r1 must fail double-lock'
-            );
+            // export_file blocked on read-only router (allow_writes=false)
+            if (readOnlyId) {
+              const expBlocked = await callTool(rwClient, 'mikrotik_diff_config', {
+                router_id: readOnlyId,
+                source: 'export_file',
+              });
+              suite.assert(
+                !expBlocked.ok && expBlocked.data?.code === 'WRITE_GATE_DENIED',
+                `export_file on ${readOnlyId} must fail double-lock`
+              );
+            }
 
-            // export_file allowed on r6
+            // export_file allowed on r6Id
             const expOk = await callTool(rwClient, 'mikrotik_diff_config', {
-              router_id: 'r6',
+              router_id: r6Id,
               source: 'export_file',
             });
             suite.assert(
               expOk.ok && expOk.data.snapshot.length > 100,
-              `export_file on r6 failed: ${JSON.stringify(expOk.data)}`
+              `export_file on ${r6Id} failed: ${JSON.stringify(expOk.data)}`
             );
 
             // rest_snapshot baseline capture -> zero drift
             const snap1 = await callTool(rwClient, 'mikrotik_diff_config', {
-              router_id: 'r6',
+              router_id: r6Id,
               source: 'rest_snapshot',
             });
             suite.assert(
               snap1.ok && snap1.data.baseline_compared === false,
               'rest_snapshot failed'
             );
-            const basePath = path.join(baselinesDir, 'r6-base.rsc');
+            const basePath = path.join(baselinesDir, `${r6Id}-base.rsc`);
             fs.writeFileSync(basePath, snap1.data.snapshot, 'utf8');
             const diffSame = await callTool(rwClient, 'mikrotik_diff_config', {
-              router_id: 'r6',
-              baseline_file_path: 'r6-base.rsc',
+              router_id: r6Id,
+              baseline_file_path: `${r6Id}-base.rsc`,
               source: 'rest_snapshot',
             });
             suite.assert(
@@ -2003,7 +2017,7 @@ async function main() {
             try {
               // 1) PUT -> dry_run -> wrong code -> live apply -> replay rejected
               const planPut = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r6',
+                router_id: r6Id,
                 ros_path: 'ip/firewall/address-list',
                 http_method: 'PUT',
                 payload: {
@@ -2060,7 +2074,7 @@ async function main() {
 
               // 2) PATCH boolean flip (disabled: true -> false) verifying CLI boolean rollback `disabled=yes`
               const planPatch = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r6',
+                router_id: r6Id,
                 ros_path: `ip/firewall/address-list/${createdId}`,
                 http_method: 'PATCH',
                 payload: { disabled: 'false', comment: 'suite-enabled' },
@@ -2083,7 +2097,7 @@ async function main() {
 
               // 3) DELETE plan verifying stripped creation-time & disabled=no -> execute real rollback via scheduler!
               const planDel = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r6',
+                router_id: r6Id,
                 ros_path: `ip/firewall/address-list/${createdId}`,
                 http_method: 'DELETE',
                 payload: {},
@@ -2123,11 +2137,11 @@ async function main() {
               const origMaxQ = String(dnsBefore['max-concurrent-queries'] ?? '100');
               const nextMaxQ = origMaxQ === '100' ? '105' : '100';
               const planDns = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r5',
+                router_id: r5Id,
                 ros_path: 'ip/dns/set',
                 http_method: 'POST',
                 payload: { 'max-concurrent-queries': nextMaxQ },
-                justification: 'Test singleton Safe Mode POST /set on r5',
+                justification: `Test singleton Safe Mode POST /set on ${r5Id}`,
               });
               suite.assert(planDns.ok, `Singleton plan failed: ${JSON.stringify(planDns.data)}`);
               const liveDns = await callTool(rwClient, 'mikrotik_apply_planned_change', {
@@ -2139,9 +2153,9 @@ async function main() {
                 liveDns.ok && liveDns.data.status === 'APPLIED_AND_VERIFIED',
                 'Singleton apply failed'
               );
-              // Restore r5 DNS immediately via Safe Mode
+              // Restore r5Id DNS immediately via Safe Mode
               const planDnsRestore = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r5',
+                router_id: r5Id,
                 ros_path: 'ip/dns/set',
                 http_method: 'POST',
                 payload: { 'max-concurrent-queries': origMaxQ },
@@ -2183,15 +2197,15 @@ async function main() {
                 'interface/wireguard/peers/show-client-config',
               ]) {
                 const blk = await callTool(rwClient, 'mikrotik_query_readonly', {
-                  router_id: 'r5',
+                  router_id: r5Id,
                   ros_path: blockedPath,
                 });
                 suite.assert(!blk.ok, `Expected readonlyGuard to block ${blockedPath}`);
               }
 
-              // 2) Create WireGuard interface on r5 via Safe Mode
+              // 2) Create WireGuard interface on r5Id via Safe Mode
               const planWg = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r5',
+                router_id: r5Id,
                 ros_path: 'interface/wireguard',
                 http_method: 'PUT',
                 payload: { name: 'wg-mcp-live', 'listen-port': '51899', comment: 'live-suite-wg' },
@@ -2210,7 +2224,7 @@ async function main() {
 
               // 3) Read via mikrotik_query_readonly -> private-key MUST be [REDACTED]
               const wgRead = await callTool(rwClient, 'mikrotik_query_readonly', {
-                router_id: 'r5',
+                router_id: r5Id,
                 ros_path: 'interface/wireguard',
                 filters: { name: 'wg-mcp-live' },
               });
@@ -2248,7 +2262,7 @@ async function main() {
               // 4) Create WireGuard peer via Safe Mode
               const peerPubKey = crypto.randomBytes(32).toString('base64');
               const planPeer = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r5',
+                router_id: r5Id,
                 ros_path: 'interface/wireguard/peers',
                 http_method: 'PUT',
                 payload: {
@@ -2281,7 +2295,7 @@ async function main() {
 
               // 5) PATCH peer persistent-keepalive via Safe Mode
               const planPeerPatch = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r5',
+                router_id: r5Id,
                 ros_path: `interface/wireguard/peers/${peerId}`,
                 http_method: 'PATCH',
                 payload: { 'persistent-keepalive': '25s' },
@@ -2303,7 +2317,7 @@ async function main() {
 
               // 6) DELETE peer + live scheduler rollback verifying writable public-key IS preserved
               const planPeerDel = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r5',
+                router_id: r5Id,
                 ros_path: `interface/wireguard/peers/${peerId}`,
                 http_method: 'DELETE',
                 payload: {},
@@ -2363,7 +2377,7 @@ async function main() {
                 'Expected prepareRollbackPlan to block serializing WireGuard private-key into scheduler on-event'
               );
               const planWgDel = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r5',
+                router_id: r5Id,
                 ros_path: `interface/wireguard/${wgId}`,
                 http_method: 'DELETE',
                 payload: {},
@@ -2407,7 +2421,7 @@ async function main() {
             try {
               // 1) Anti-OOM high-cardinality table cap on ip/route
               const capped = await callTool(rwClient, 'mikrotik_query_readonly', {
-                router_id: 'r5',
+                router_id: r5Id,
                 ros_path: 'ip/route',
                 limit: 5,
               });
@@ -2420,7 +2434,7 @@ async function main() {
 
               // 2) Create RFC 5737 TEST-NET-2 blackhole route (zero routing impact)
               const planRt = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r5',
+                router_id: r5Id,
                 ros_path: 'ip/route',
                 http_method: 'PUT',
                 payload: {
@@ -2429,7 +2443,7 @@ async function main() {
                   distance: '250',
                   comment: 'live-suite-route',
                 },
-                justification: 'Live static route lifecycle test on r5',
+                justification: `Live static route lifecycle test on ${r5Id}`,
               });
               suite.assert(planRt.ok, `plan route PUT failed: ${JSON.stringify(planRt.data)}`);
               const applyRt = await callTool(rwClient, 'mikrotik_apply_planned_change', {
@@ -2444,7 +2458,7 @@ async function main() {
 
               // 3) Read back via filtered mikrotik_query_readonly
               const readRt = await callTool(rwClient, 'mikrotik_query_readonly', {
-                router_id: 'r5',
+                router_id: r5Id,
                 ros_path: 'ip/route',
                 filters: { 'dst-address': '198.51.100.0/24' },
                 limit: 10,
@@ -2459,7 +2473,7 @@ async function main() {
 
               // 4) PATCH distance 250 -> 240
               const planRtPatch = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r5',
+                router_id: r5Id,
                 ros_path: `ip/route/${routeId}`,
                 http_method: 'PATCH',
                 payload: { distance: '240' },
@@ -2479,9 +2493,9 @@ async function main() {
                 'apply route PATCH failed'
               );
 
-              // 5) DELETE + execute exact generated rollback via live r5 scheduler
+              // 5) DELETE + execute exact generated rollback via live r5Id scheduler
               const planRtDel = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r5',
+                router_id: r5Id,
                 ros_path: `ip/route/${routeId}`,
                 http_method: 'DELETE',
                 payload: {},
@@ -2541,12 +2555,12 @@ async function main() {
           async () => {
             try {
               const snapBase = await callTool(rwClient, 'mikrotik_diff_config', {
-                router_id: 'r6',
+                router_id: r6Id,
                 source: 'rest_snapshot',
               });
               suite.assert(snapBase.ok, 'baseline snapshot failed');
               fs.writeFileSync(
-                path.join(baselinesDir, 'r6-acl-base.rsc'),
+                path.join(baselinesDir, `${r6Id}-acl-base.rsc`),
                 snapBase.data.snapshot,
                 'utf8'
               );
@@ -2554,11 +2568,11 @@ async function main() {
               // Create two RFC 5737 TEST-NET-3 address-list entries
               for (const ip of ['203.0.113.10', '203.0.113.20']) {
                 const p = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                  router_id: 'r6',
+                  router_id: r6Id,
                   ros_path: 'ip/firewall/address-list',
                   http_method: 'PUT',
                   payload: { list: 'mcp-acl-live', address: ip, comment: 'live-suite-acl' },
-                  justification: 'Add ACL test IP on r6',
+                  justification: `Add ACL test IP on ${r6Id}`,
                 });
                 suite.assert(p.ok, `ACL PUT plan failed for ${ip}`);
                 const a = await callTool(rwClient, 'mikrotik_apply_planned_change', {
@@ -2574,7 +2588,7 @@ async function main() {
 
               // Create harmless forward passthrough filter rule referencing the address-list
               const planRule = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r6',
+                router_id: r6Id,
                 ros_path: 'ip/firewall/filter',
                 http_method: 'PUT',
                 payload: {
@@ -2583,7 +2597,7 @@ async function main() {
                   'src-address-list': 'mcp-acl-live',
                   comment: 'live-suite-acl-rule',
                 },
-                justification: 'Verify firewall filter rule + positive config drift on r6',
+                justification: `Verify firewall filter rule + positive config drift on ${r6Id}`,
               });
               suite.assert(
                 planRule.ok,
@@ -2601,7 +2615,7 @@ async function main() {
 
               // Verify filtered readonly query returns both address-list entries
               const aclRead = await callTool(rwClient, 'mikrotik_query_readonly', {
-                router_id: 'r6',
+                router_id: r6Id,
                 ros_path: 'ip/firewall/address-list',
                 filters: { list: 'mcp-acl-live' },
               });
@@ -2612,8 +2626,8 @@ async function main() {
 
               // Positive drift MUST be detected in mikrotik_diff_config
               const driftPos = await callTool(rwClient, 'mikrotik_diff_config', {
-                router_id: 'r6',
-                baseline_file_path: 'r6-acl-base.rsc',
+                router_id: r6Id,
+                baseline_file_path: `${r6Id}-acl-base.rsc`,
                 source: 'rest_snapshot',
               });
               suite.assert(
@@ -2629,10 +2643,10 @@ async function main() {
               );
               suite.assert(
                 rules.length === 1 && rules[0]['.id'],
-                'Test filter rule not found on r6'
+                `Test filter rule not found on ${r6Id}`
               );
               const planDelRule = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r6',
+                router_id: r6Id,
                 ros_path: `ip/firewall/filter/${rules[0]['.id']}`,
                 http_method: 'DELETE',
                 payload: {},
@@ -2650,8 +2664,8 @@ async function main() {
               );
 
               const driftZero = await callTool(rwClient, 'mikrotik_diff_config', {
-                router_id: 'r6',
-                baseline_file_path: 'r6-acl-base.rsc',
+                router_id: r6Id,
+                baseline_file_path: `${r6Id}-acl-base.rsc`,
                 source: 'rest_snapshot',
               });
               suite.assert(
@@ -2687,7 +2701,7 @@ async function main() {
             try {
               // 1) Read interface/list and interface/list/member via mikrotik_query_readonly
               const ifLists = await callTool(rwClient, 'mikrotik_query_readonly', {
-                router_id: 'r6',
+                router_id: r6Id,
                 ros_path: 'interface/list',
               });
               suite.assert(
@@ -2695,7 +2709,7 @@ async function main() {
                 'interface/list query failed'
               );
               const ifMembers = await callTool(rwClient, 'mikrotik_query_readonly', {
-                router_id: 'r6',
+                router_id: r6Id,
                 ros_path: 'interface/list/member',
               });
               suite.assert(
@@ -2703,9 +2717,9 @@ async function main() {
                 'interface/list/member query failed'
               );
 
-              // 2) Create static DNS record on r6 (.invalid RFC 2606 + 192.0.2.55 RFC 5737)
+              // 2) Create static DNS record on r6Id (.invalid RFC 2606 + 192.0.2.55 RFC 5737)
               const planDns = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r6',
+                router_id: r6Id,
                 ros_path: 'ip/dns/static',
                 http_method: 'PUT',
                 payload: {
@@ -2714,7 +2728,7 @@ async function main() {
                   ttl: '5m',
                   comment: 'live-suite-dns',
                 },
-                justification: 'Live static DNS lifecycle test on r6',
+                justification: `Live static DNS lifecycle test on ${r6Id}`,
               });
               suite.assert(
                 planDns.ok,
@@ -2731,7 +2745,7 @@ async function main() {
               );
 
               const dnsRead = await callTool(rwClient, 'mikrotik_query_readonly', {
-                router_id: 'r6',
+                router_id: r6Id,
                 ros_path: 'ip/dns/static',
                 filters: { name: 'mcp-live-check.invalid' },
               });
@@ -2745,7 +2759,7 @@ async function main() {
 
               // 3) PATCH disabled=true
               const planDnsPatch = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r6',
+                router_id: r6Id,
                 ros_path: `ip/dns/static/${dnsId}`,
                 http_method: 'PATCH',
                 payload: { disabled: 'true' },
@@ -2768,7 +2782,7 @@ async function main() {
 
               // 4) DELETE + live scheduler rollback
               const planDnsDel = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r6',
+                router_id: r6Id,
                 ros_path: `ip/dns/static/${dnsId}`,
                 http_method: 'DELETE',
                 payload: {},
@@ -2813,18 +2827,18 @@ async function main() {
         );
         await suite.test(
           'Safe Mode Real Auto-Rollback',
-          'Scenario 30: Arms live 30s Safe Mode scheduler on r5, omits disarm, verifies natural auto-rollback & self-clean',
+          `Scenario 30: Executes real mikrotik_apply_planned_change with unreachable verify_ping_target on ${r5Id}, verifies natural auto-rollback & self-clean`,
           async () => {
             const listName = 'mcp-live-autorollback-test';
-            const shortId = `auto${crypto.randomBytes(3).toString('hex')}`;
-            const schedName = `mcp-safemode-${shortId}`;
             const safemodeSec = 30;
+            const prevDropThreshold = r5Mock ? r5Mock.pingDropSizeThreshold : null;
             try {
               const plan = await callTool(rwClient, 'mikrotik_plan_network_change', {
-                router_id: 'r5',
+                router_id: r5Id,
                 ros_path: 'ip/firewall/address-list',
                 http_method: 'PUT',
                 payload: { list: listName, address: '192.0.2.250', timeout: '5m' },
+                verify_ping_target: '198.51.100.254',
                 justification: 'Live Scenario 30 natural 30s Safe Mode auto-rollback verification',
               });
               suite.assert(
@@ -2832,47 +2846,44 @@ async function main() {
                 `Scenario 30 plan failed: ${JSON.stringify(plan)}`
               );
 
-              // Arm the live 30s rollback scheduler on r5 using r5's own system/clock
-              const clkRaw = await r5Client.get('system/clock');
-              const trigger = addSecondsToRouterOsClock(
-                parseRouterOsClock(clkRaw.date, clkRaw.time),
-                safemodeSec
-              );
-              const onEvent = `${plan.data.rollback_script_preview}; /system/scheduler remove [find name="${schedName}"]`;
-              await r5Client.postCommand('system/scheduler/add', {
-                name: schedName,
-                'start-date': trigger.startDate,
-                'start-time': trigger.startTime,
-                interval: '0s',
-                policy: 'read,write,policy,test',
-                'on-event': onEvent,
+              // Run through REAL mikrotik_apply_planned_change -> executeSafeModeMutation arms scheduler,
+              // applies PUT, fails verify_ping_target probe (unreachable TEST-NET-2), and preserves scheduler!
+              if (r5Mock) {
+                r5Mock.pingDropSizeThreshold = 1;
+              }
+              const applyRes = await callTool(rwClient, 'mikrotik_apply_planned_change', {
+                proposal_id: plan.data.proposal_id,
+                confirmation_code: plan.data.confirmation_code,
+                safemode_seconds: safemodeSec,
               });
-
-              // Apply PUT mutation directly and intentionally DO NOT disarm scheduler (simulates lockout)
-              await r5Client.put('ip/firewall/address-list', plan.data.planned_payload);
+              suite.assert(
+                !applyRes.ok,
+                `Expected applyPlannedChange verification failure to trigger Safe Mode rollback, got: ${JSON.stringify(applyRes.data)}`
+              );
 
               const beforeRows = await r5Client.print('ip/firewall/address-list', {
                 query: [`=list=${listName}`],
               });
-              const beforeSched = await r5Client.print('system/scheduler', {
-                query: [`=name=${schedName}`],
-              });
-              suite.assert(
-                beforeRows.length === 1 && beforeSched.length === 1,
-                `Expected armed entry + scheduler on r5 before expiry: rows=${beforeRows.length}, sched=${beforeSched.length}`
+              const beforeScheds = (await r5Client.print('system/scheduler')).filter((s) =>
+                String(s.name ?? '').startsWith('mcp-safemode-')
               );
+              suite.assert(
+                beforeRows.length === 1 && beforeScheds.length >= 1,
+                `Expected armed entry + real mcp-safemode-* scheduler on ${r5Id}: rows=${beforeRows.length}, scheds=${beforeScheds.length}`
+              );
+              const armedSchedName = String(beforeScheds[0].name);
 
               // Wait for RouterOS's 30s scheduler (or fire immediately in --self-test-mock)
               let reverted = false;
               let schedCleaned = false;
               const startedAt = Date.now();
               if (r5Mock) {
-                r5Mock.triggerDueSchedulers(schedName);
+                r5Mock.triggerDueSchedulers(armedSchedName);
                 const currRows = await r5Client.print('ip/firewall/address-list', {
                   query: [`=list=${listName}`],
                 });
                 const currSched = await r5Client.print('system/scheduler', {
-                  query: [`=name=${schedName}`],
+                  query: [`=name=${armedSchedName}`],
                 });
                 reverted = currRows.length === 0;
                 schedCleaned = currSched.length === 0;
@@ -2883,7 +2894,7 @@ async function main() {
                     query: [`=list=${listName}`],
                   });
                   const currSched = await r5Client.print('system/scheduler', {
-                    query: [`=name=${schedName}`],
+                    query: [`=name=${armedSchedName}`],
                   });
                   reverted = currRows.length === 0;
                   schedCleaned = currSched.length === 0;
@@ -2898,13 +2909,17 @@ async function main() {
                 `Natural 30s auto-rollback did not complete within ${elapsedSec}s (reverted=${reverted}, schedCleaned=${schedCleaned})`
               );
               return {
-                router_id: 'r5',
+                router_id: r5Id,
                 safemode_seconds: safemodeSec,
                 elapsed_seconds: elapsedSec,
+                via_apply_planned_change: true,
                 entry_reverted_automatically: true,
                 scheduler_self_cleaned: true,
               };
             } finally {
+              if (r5Mock) {
+                r5Mock.pingDropSizeThreshold = prevDropThreshold;
+              }
               const leftover = await r5Client
                 .print('ip/firewall/address-list', { query: [`=list=${listName}`] })
                 .catch(() => []);
@@ -2913,10 +2928,10 @@ async function main() {
                   await r5Client.delete(`ip/firewall/address-list/${row['.id']}`).catch(() => {});
                 }
               }
-              const scheds = await r5Client
-                .print('system/scheduler', { query: [`=name=${schedName}`] })
-                .catch(() => []);
-              for (const s of scheds) {
+              const leftoverScheds = (
+                await r5Client.print('system/scheduler').catch(() => [])
+              ).filter((s) => String(s.name ?? '').startsWith('mcp-safemode-'));
+              for (const s of leftoverScheds) {
                 if (s['.id']) {
                   await r5Client.delete(`system/scheduler/${s['.id']}`).catch(() => {});
                 }
@@ -3012,7 +3027,8 @@ async function main() {
                 `Pre-flight typo detection failed: ${JSON.stringify(typoPlan.data?.schema_validation)}`
               );
 
-              // 3) Verify real UDP syslog packet receipt on ephemeral receiver
+              // 3) Verify real UDP syslog packet receipt in mock mode (no tautological 127.0.0.1 self-ping in live CHR mode)
+              let deliveryMode = 'rest_verified_only';
               if (r5Mock) {
                 r5Mock.setSyslogSinkOverride({
                   host: '127.0.0.1',
@@ -3021,32 +3037,22 @@ async function main() {
                 });
                 await r5Mock.emitSyslogEvent('critical,error,account', 'v140-live-syslog-check');
                 r5Mock.setSyslogSinkOverride(null);
-              } else {
-                const probeSock = dgram.createSocket('udp4');
-                await new Promise((resolve, reject) => {
-                  probeSock.send(
-                    Buffer.from('<134>v140-live-syslog-check', 'utf8'),
-                    udpReceiver.port,
-                    '127.0.0.1',
-                    (err) => {
-                      probeSock.close();
-                      if (err) reject(err);
-                      else resolve();
-                    }
-                  );
-                });
+                const deadline = Date.now() + 2000;
+                while (udpReceiver.messages.length === 0 && Date.now() < deadline) {
+                  await new Promise((r) => setTimeout(r, 25));
+                }
+                suite.assert(
+                  udpReceiver.messages.some(
+                    (m) => /^<\d{1,3}>/.test(m) && m.includes('v140-live-syslog-check')
+                  ),
+                  `Ephemeral UDP syslog receiver got 0 RFC-formatted packets: ${JSON.stringify(udpReceiver.messages)}`
+                );
+                deliveryMode = 'mock_udp_verified';
               }
-              const deadline = Date.now() + 2000;
-              while (udpReceiver.messages.length === 0 && Date.now() < deadline) {
-                await new Promise((r) => setTimeout(r, 25));
-              }
-              suite.assert(
-                udpReceiver.messages.some((m) => m.includes('v140-live-syslog-check')),
-                `Ephemeral UDP syslog receiver got 0 matching packets: ${JSON.stringify(udpReceiver.messages)}`
-              );
               return {
                 remediation_proposals_count: remPlan.data.remediation_proposals.length,
                 blueprint_applied: 'remote_syslog_siem',
+                syslog_delivery_mode: deliveryMode,
                 udp_packets_received: udpReceiver.messages.length,
               };
             } finally {
@@ -3365,6 +3371,12 @@ async function main() {
             }
           }
         );
+      } else {
+        suite.skip(
+          'Mutations Gate (Category C)',
+          'All Category C guarded mutation scenarios',
+          `No writable routers resolved (writeRouters=${JSON.stringify([...writeRouters])}; pass --write-routers or allow_writes=true in CSV)`
+        );
       }
     } finally {
       await rwClient.close();
@@ -3575,60 +3587,60 @@ async function main() {
     // === CATEGORY E: CORPORATE DIAGNOSTIC WORKFLOW REGRESSION CHECKS ON LIVE CHRs ===
     await suite.test(
       'Corporate Workflow Live',
-      'Verifies triage total_inspected, L2 no self-loop, conntrack broadcast filter, WG peers & CAPsMAN on r1/caps1',
+      `Verifies triage total_inspected, L2 no self-loop, conntrack broadcast filter, WG peers & CAPsMAN on ${primaryRoId}/${capsmanRoId}`,
       async () => {
         const corpInv = loadFleetInventory(parseRuntimeEnv(labEnv, { readOnly: true }), labEnv);
         const { bundle: corpBundle, client: corpClient } = await connectInMemory(corpInv);
         try {
           const r1Triage = await callTool(corpClient, 'mikrotik_router_triage_snapshot', {
-            router_id: 'r1',
+            router_id: primaryRoId,
           });
           suite.assert(
             r1Triage.ok &&
               Number(r1Triage.data?.l1_anomalies?.total_inspected) >= 4 &&
               Array.isArray(r1Triage.data?.alerts),
-            `r1 triage missing total_inspected >= 4 or alerts[]: ${JSON.stringify(r1Triage.data?.l1_anomalies)}`
+            `${primaryRoId} triage missing total_inspected >= 4 or alerts[]: ${JSON.stringify(r1Triage.data?.l1_anomalies)}`
           );
 
           const r1Ipam = await callTool(corpClient, 'mikrotik_inspect_isp_services', {
-            router_id: 'r1',
+            router_id: primaryRoId,
             scope: 'ipam_pools',
           });
           suite.assert(
             r1Ipam.ok &&
               Array.isArray(r1Ipam.data.dhcp_servers) &&
               Array.isArray(r1Ipam.data.dhcp_networks),
-            `r1 ipam_pools missing dhcp_servers/dhcp_networks: ${JSON.stringify(r1Ipam.data)}`
+            `${primaryRoId} ipam_pools missing dhcp_servers/dhcp_networks: ${JSON.stringify(r1Ipam.data)}`
           );
 
           const r1Switch = await callTool(corpClient, 'mikrotik_inspect_isp_services', {
-            router_id: 'r1',
+            router_id: primaryRoId,
             scope: 'switching_rogue_dhcp',
           });
           suite.assert(
             r1Switch.ok && Array.isArray(r1Switch.data.bridge_vlans),
-            `r1 switching_rogue_dhcp missing bridge_vlans: ${JSON.stringify(r1Switch.data)}`
+            `${primaryRoId} switching_rogue_dhcp missing bridge_vlans: ${JSON.stringify(r1Switch.data)}`
           );
 
           const r1Topo = await callTool(corpClient, 'mikrotik_get_l2_topology', {
-            router_id: 'r1',
+            router_id: primaryRoId,
             include_poe: true,
           });
-          suite.assert(r1Topo.ok, 'r1 L2 topology failed');
+          suite.assert(r1Topo.ok, `${primaryRoId} L2 topology failed`);
           const r1Node = r1Topo.data.nodes[0];
-          const r1Host = corpInv.getRouter('r1').host;
+          const r1Host = corpInv.getRouter(primaryRoId).host;
           const selfLoops = r1Node.edges.filter(
             (e) => e.neighbor_identity === r1Node.identity && e.neighbor_address === r1Host
           );
           suite.assert(
             selfLoops.length === 0,
-            `Self-loop MNDP edge not filtered on r1: ${JSON.stringify(selfLoops)}`
+            `Self-loop MNDP edge not filtered on ${primaryRoId}: ${JSON.stringify(selfLoops)}`
           );
 
           const r1Anom = await callTool(corpClient, 'mikrotik_detect_traffic_anomalies', {
-            router_id: 'r1',
+            router_id: primaryRoId,
           });
-          suite.assert(r1Anom.ok, 'r1 conntrack anomalies failed');
+          suite.assert(r1Anom.ok, `${primaryRoId} conntrack anomalies failed`);
           const hasZeroSpike = [
             ...r1Anom.data.source_spikes,
             ...r1Anom.data.destination_spikes,
@@ -3639,18 +3651,18 @@ async function main() {
           );
 
           const r1Vpn = await callTool(corpClient, 'mikrotik_inspect_isp_services', {
-            router_id: 'r1',
+            router_id: primaryRoId,
             scope: 'sdwan_tunnels',
           });
           suite.assert(
             r1Vpn.ok &&
               Array.isArray(r1Vpn.data.wireguard_interfaces) &&
               Array.isArray(r1Vpn.data.wireguard_peers),
-            `sdwan_tunnels missing wireguard_peers on r1: ${JSON.stringify(r1Vpn.data)}`
+            `sdwan_tunnels missing wireguard_peers on ${primaryRoId}: ${JSON.stringify(r1Vpn.data)}`
           );
 
           const capsWifi = await callTool(corpClient, 'mikrotik_inspect_isp_services', {
-            router_id: 'caps1',
+            router_id: capsmanRoId,
             scope: 'wifi_rf',
           });
           suite.assert(
@@ -3659,17 +3671,17 @@ async function main() {
               capsWifi.data.capsman?.enabled === 'yes' &&
               Array.isArray(capsWifi.data.remote_caps) &&
               Array.isArray(capsWifi.data.registration_table),
-            `caps1 wifi_rf missing CAPsMAN telemetry: ${JSON.stringify(capsWifi.data)}`
+            `${capsmanRoId} wifi_rf missing CAPsMAN telemetry: ${JSON.stringify(capsWifi.data)}`
           );
 
-          const r5Ip = corpInv.getRouter('r5').host;
+          const targetPeerIp = corpInv.getRouter(r5Id).host;
           const d360 = await callTool(corpClient, 'mikrotik_run_360_diagnostics', {
-            router_id: 'r1',
-            target_ip: r5Ip,
+            router_id: primaryRoId,
+            target_ip: targetPeerIp,
           });
           suite.assert(
             d360.ok && d360.data.mtu_blackhole_detected === false,
-            `Unexpected MTU blackhole on r1->r5: ${JSON.stringify(d360.data?.mtu_probes)}`
+            `Unexpected MTU blackhole on ${primaryRoId}->${r5Id}: ${JSON.stringify(d360.data?.mtu_probes)}`
           );
 
           return {
@@ -3882,9 +3894,14 @@ async function main() {
 
     const passed = suite.results.filter((r) => r.status === 'PASS').length;
     const failed = suite.results.filter((r) => r.status === 'FAIL').length;
+    const skipped = suite.results.filter((r) => r.status === 'SKIP').length;
     console.log('\n=== LIVE CHR SUITE SUMMARY ===');
     console.log(
-      JSON.stringify(redactSecrets({ total: suite.results.length, passed, failed }), null, 2)
+      JSON.stringify(
+        redactSecrets({ total: suite.results.length, passed, failed, skipped }),
+        null,
+        2
+      )
     );
     if (failed > 0) {
       process.exitCode = 1;

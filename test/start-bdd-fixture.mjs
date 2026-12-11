@@ -25,7 +25,8 @@ registerHooks({
 });
 
 const PORT = Number(process.env.BDD_HTTP_PORT ?? 8080);
-const ADMIN_BEARER = process.env.BDD_BEARER_TOKEN ?? 'fake-bdd-bearer-token-1234567890';
+const ADMIN_BEARER =
+  process.env.BDD_BEARER_TOKEN ?? 'fake-bdd-fixture-bearer-token-0123456789abcdef';
 const NOC_BEARER = process.env.BDD_NOC_TOKEN ?? 'fake-bdd-noc-token-0123456789abcdef';
 const MOCK_USER = 'mcp-ro';
 const MOCK_PASS = 'fake-bdd-routeros-password-9876';
@@ -118,10 +119,14 @@ async function main() {
     MIKROTIK_ENABLE_MUTATIONS: 'true',
     MCP_HTTP_HOST: '0.0.0.0',
     MCP_HTTP_PORT: String(PORT),
+    MCP_HTTP_ALLOWED_HOSTS: 'qa-bdd-sut,127.0.0.1,localhost',
     MCP_HTTP_SCOPED_TOKENS_FILE: tokensFile,
     BDD_ADMIN_TOKEN: ADMIN_BEARER,
     BDD_NOC_TOKEN: NOC_BEARER,
-    MCP_HTTP_ALLOWED_CIDRS: '0.0.0.0/0,::/0',
+    MCP_HTTP_ALLOWED_CIDRS: '127.0.0.1/32,::1/128,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8',
+    MCP_HTTP_TRUST_PROXY: 'true',
+    MCP_HTTP_TRUSTED_PROXY_CIDRS: '127.0.0.1/32,::1/128,172.16.0.0/12,192.168.0.0/16,10.0.0.0/8',
+    MCP_HTTP_TRUSTED_PROXY_HOPS: '1',
   };
   const inv = loadFleetInventory(parseRuntimeEnv(env, { readOnly: false, httpPort: PORT }), env);
   const bundle = createMikrotikRuntimeBundle(inv);

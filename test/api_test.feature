@@ -2,10 +2,78 @@ Feature: MCP MikroTik REST v1.4.0 Streamable HTTP Contract, Safe Mode & Zero-Tru
 
   Background:
     * def baseUrl = karate.properties['baseUrl'] || 'http://qa-bdd-sut:8080'
-    * def bearerToken = karate.properties['bearerToken'] || 'fake-bdd-bearer-token-1234567890'
+    * def bearerToken = karate.properties['bearerToken'] || 'fake-bdd-fixture-bearer-token-0123456789abcdef'
     * def nocToken = karate.properties['nocToken'] || 'fake-bdd-noc-token-0123456789abcdef'
     * def mcpHeaders = { Authorization: '#("Bearer " + bearerToken)', 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }
     * def nocHeaders = { Authorization: '#("Bearer " + nocToken)', 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }
+
+  Scenario: GET /healthz returns 200 ok with OWASP security headers and rejects POST with 405
+    Given url baseUrl + '/healthz'
+    When method get
+    Then status 200
+    And match response.status == 'ok'
+    And match header X-Content-Type-Options == 'nosniff'
+
+    Given url baseUrl + '/healthz'
+    When method post
+    Then status 405
+    And match header Allow == 'GET'
+
+  Scenario: Pre-auth CIDR allowlist returns 403, invalid Content-Type returns 415, and RPM burst returns 429 with Retry-After
+    Given url baseUrl + '/mcp'
+    And header X-Forwarded-For = '203.0.113.99'
+    And headers mcpHeaders
+    And request { jsonrpc: '2.0', id: 901, method: 'tools/list', params: {} }
+    When method post
+    Then status 403
+    And match header X-Content-Type-Options == 'nosniff'
+
+    Given url baseUrl + '/mcp'
+    And header Authorization = 'Bearer ' + bearerToken
+    And header Content-Type = 'text/plain'
+    And header Accept = 'application/json, text/event-stream'
+    And request 'plain-text-not-json'
+    When method post
+    Then status 415
+
+    * def makeBatch =
+      """
+      function(offset) {
+        var arr = [];
+        for (var i = 0; i < 18; i++) {
+          arr.push({ jsonrpc: '2.0', id: offset + i, method: 'tools/list', params: {} });
+        }
+        return arr;
+      }
+      """
+    Given url baseUrl + '/mcp'
+    And header X-Forwarded-For = '10.250.250.9'
+    And headers mcpHeaders
+    And request makeBatch(1000)
+    When method post
+    Then status 200
+
+    Given url baseUrl + '/mcp'
+    And header X-Forwarded-For = '10.250.250.9'
+    And headers mcpHeaders
+    And request makeBatch(1100)
+    When method post
+    Then status 200
+
+    Given url baseUrl + '/mcp'
+    And header X-Forwarded-For = '10.250.250.9'
+    And headers mcpHeaders
+    And request makeBatch(1200)
+    When method post
+    Then status 200
+
+    Given url baseUrl + '/mcp'
+    And header X-Forwarded-For = '10.250.250.9'
+    And headers mcpHeaders
+    And request makeBatch(1300)
+    When method post
+    Then status 429
+    And match header Retry-After == '#notnull'
 
   Scenario: Unauthenticated POST /mcp returns 401 with Bearer challenge and OWASP security headers
     Given url baseUrl + '/mcp'

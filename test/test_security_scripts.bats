@@ -69,6 +69,20 @@ init_temp_git_repo() {
   [[ "$output" != *"DOCKER_WAS_INVOKED"* ]]
 }
 
+@test "verificar-secretos.sh and auditar-infra.sh reject arbitrary tracked .env.* files (e.g. .env.production)" {
+  init_temp_git_repo
+  printf 'NPM_TOKEN=fake-prod-secret-12345678\n' >"${FAKE_REPO}/.env.production"
+  git -C "${FAKE_REPO}" add -f .env.production
+
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${VERIFICAR_SCRIPT}"
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"DOCKER_WAS_INVOKED"* ]]
+
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${AUDITAR_SCRIPT}" --offline
+  [ "$status" -eq 1 ]
+  [[ "$output" != *"DOCKER_WAS_INVOKED"* ]]
+}
+
 @test "verificar-secretos.sh and auditar-infra.sh reject unknown CLI flags with exit 1" {
   run env PATH="${FAKE_BIN}:${PATH}" bash "${VERIFICAR_SCRIPT}" --bogus-flag
   [ "$status" -eq 1 ]

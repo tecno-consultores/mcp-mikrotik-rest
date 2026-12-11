@@ -36,6 +36,9 @@ jobs:
       - name: Run full QA-11X PR gate (lint, format, unit, bats, bdd, e2e, perf, dast, chaos, pack, governance)
         run: make qa-all
 
+      - name: Authenticated OWASP ZAP DAST blocking scan
+        run: make qa-zap
+
       - name: Local Dockerfile UID 10001 read-only live HTTP smoke test
         run: make qa-docker
 

@@ -804,6 +804,7 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
       MCP_HTTP_BEARER_TOKEN: httpToken,
       MCP_HTTP_ALLOWED_CIDRS: '127.0.0.1/32,::1/128',
     };
+    exitSpy.mockClear();
     const httpLaunch = await runCli(
       ['serve', '--transport', 'http', '--port', String(freePort), '--read-only'],
       { isTTY: false, env: serveEnv }
@@ -812,8 +813,10 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
     expect(capturedSignals.length).toBeGreaterThanOrEqual(2);
     capturedSignals[0]!();
     capturedSignals[1]!();
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 40));
+    expect(exitSpy).toHaveBeenCalledWith(0);
 
+    exitSpy.mockClear();
     capturedSignals.length = 0;
     const stdioLaunch = await runCli(['serve', '--stdio', '--read-only'], {
       isTTY: false,
@@ -825,6 +828,7 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
     for (const endFn of capturedStdinEnd) {
       endFn();
     }
-    await new Promise((r) => setTimeout(r, 30));
+    await new Promise((r) => setTimeout(r, 40));
+    expect(exitSpy).toHaveBeenCalledWith(0);
   });
 });

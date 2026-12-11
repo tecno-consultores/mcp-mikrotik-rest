@@ -145,7 +145,9 @@ async function runIpv6ZoneSpoofProbe(token) {
     MCP_HTTP_PORT: '0',
     MCP_HTTP_BEARER_TOKEN: token,
     MCP_HTTP_ALLOWED_CIDRS: '::1/128',
+    MCP_HTTP_ALLOWED_HOSTS: '127.0.0.1,localhost',
     MCP_HTTP_TRUST_PROXY: 'true',
+    MCP_HTTP_TRUSTED_PROXY_CIDRS: '127.0.0.1/32',
     MCP_HTTP_TRUSTED_PROXY_HOPS: '1',
   };
   const inv = loadFleetInventory(parseRuntimeEnv(v6Env, { readOnly: true, httpPort: 0 }), v6Env);
@@ -174,6 +176,50 @@ async function runIpv6ZoneSpoofProbe(token) {
   }
 }
 
+async function runUntrustedProxyPeerProbe(token) {
+  const peerEnv = {
+    MIKROTIK_HOST: 'https://192.0.2.1',
+    MIKROTIK_USERNAME: 'mcp-ro',
+    MIKROTIK_PASSWORD: 'fake-dast-secret-9999',
+    MIKROTIK_TLS_FINGERPRINT_SHA256: '0'.repeat(64),
+    MIKROTIK_ENABLE_MUTATIONS: 'false',
+    MCP_HTTP_HOST: '127.0.0.1',
+    MCP_HTTP_PORT: '0',
+    MCP_HTTP_BEARER_TOKEN: token,
+    MCP_HTTP_ALLOWED_CIDRS: '10.50.0.0/16',
+    MCP_HTTP_ALLOWED_HOSTS: '127.0.0.1,localhost',
+    MCP_HTTP_TRUST_PROXY: 'true',
+    MCP_HTTP_TRUSTED_PROXY_CIDRS: '198.51.100.1/32',
+    MCP_HTTP_TRUSTED_PROXY_HOPS: '1',
+  };
+  const inv = loadFleetInventory(
+    parseRuntimeEnv(peerEnv, { readOnly: true, httpPort: 0 }),
+    peerEnv
+  );
+  const bundle = createMikrotikRuntimeBundle(inv);
+  const srv = await startStatelessHttpMcpServer(bundle, 0);
+  try {
+    // Connecting from 127.0.0.1 (NOT in TRUSTED_PROXY_CIDRS): XFF must be ignored -> 403
+    const resp = await fetch(`http://127.0.0.1:${srv.port}/mcp`, {
+      method: 'POST',
+      headers: {
+        'x-forwarded-for': '10.50.1.2',
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+    assert(
+      resp.status === 403,
+      `Expected 403 when XFF comes from untrusted proxy peer, got ${resp.status}`
+    );
+  } finally {
+    await srv.close();
+    await bundle.close();
+  }
+}
+
 async function main() {
   const token = crypto.randomBytes(24).toString('hex');
   const env = {
@@ -186,7 +232,9 @@ async function main() {
     MCP_HTTP_PORT: '0',
     MCP_HTTP_BEARER_TOKEN: token,
     MCP_HTTP_ALLOWED_CIDRS: '10.50.0.0/16',
+    MCP_HTTP_ALLOWED_HOSTS: '127.0.0.1,localhost',
     MCP_HTTP_TRUST_PROXY: 'true',
+    MCP_HTTP_TRUSTED_PROXY_CIDRS: '127.0.0.1/32',
     MCP_HTTP_TRUSTED_PROXY_HOPS: '1',
   };
   const inv = loadFleetInventory(parseRuntimeEnv(env, { readOnly: true, httpPort: 0 }), env);
@@ -328,22 +376,24 @@ async function main() {
     );
     assert(Number(rlResp.headers.get('retry-after')) >= 1, 'Missing Retry-After on 429');
 
-    // 10. Forged invalid Host header -> 400
-    const forgedHostResp = await sendRawHttpRequest(
-      started.port,
-      [
-        'GET /.well-known/oauth-protected-resource HTTP/1.1',
-        'Host: evil.example/injected',
-        'X-Forwarded-For: 10.50.1.4',
-        'Connection: close',
-        '',
-        '',
-      ].join('\r\n')
-    );
-    assert(
-      forgedHostResp.startsWith('HTTP/1.1 400'),
-      `Expected 400 on forged Host header, got: ${forgedHostResp.slice(0, 80)}`
-    );
+    // 10. Forged malformed Host AND valid-syntax untrusted Host: evil.example -> 400
+    for (const badHost of ['evil.example/injected', 'evil.example']) {
+      const forgedHostResp = await sendRawHttpRequest(
+        started.port,
+        [
+          'GET /.well-known/oauth-protected-resource HTTP/1.1',
+          `Host: ${badHost}`,
+          'X-Forwarded-For: 10.50.1.4',
+          'Connection: close',
+          '',
+          '',
+        ].join('\r\n')
+      );
+      assert(
+        forgedHostResp.startsWith('HTTP/1.1 400'),
+        `Expected 400 on untrusted Host '${badHost}', got: ${forgedHostResp.slice(0, 80)}`
+      );
+    }
 
     // 11. RFC 9728 OAuth protected resource metadata GET returns 200 with OWASP headers, POST returns 405
     const metaGet = await fetch(`${base}/.well-known/oauth-protected-resource`, {
@@ -364,11 +414,12 @@ async function main() {
     assert(metaPost.status === 405, `Expected 405 on RFC 9728 POST, got ${metaPost.status}`);
     assert(metaPost.headers.get('allow') === 'GET', 'Missing Allow: GET on RFC 9728 405');
 
-    // 12. Slowloris timeout + IPv6 %zone CIDR spoofing
+    // 12. Slowloris timeout + IPv6 %zone CIDR spoofing + Untrusted proxy peer XFF rejection
     await runSlowlorisProbe(token);
     await runIpv6ZoneSpoofProbe(token);
+    await runUntrustedProxyPeerProbe(token);
 
-    console.log('✅ QA-11X Active DAST HTTP Security Audit PASSED (12/12 OWASP probes verified)');
+    console.log('✅ QA-11X Active DAST HTTP Security Audit PASSED (14/14 OWASP probes verified)');
   } finally {
     await started.close();
     await bundle.close();

@@ -339,7 +339,22 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
       expect(allOut).not.toContain(mock.password);
       expect(allOut).not.toContain('BgpMd5TopSecret!');
     } finally {
-      child.kill('SIGTERM');
+      const exitCode = await new Promise<number | null>((resolve) => {
+        if (child.exitCode !== null) {
+          resolve(child.exitCode);
+          return;
+        }
+        const killTimer = setTimeout(() => {
+          child.kill('SIGKILL');
+          resolve(null);
+        }, 2_000);
+        child.once('exit', (code) => {
+          clearTimeout(killTimer);
+          resolve(code);
+        });
+        child.kill('SIGTERM');
+      });
+      expect(exitCode).toBe(0);
     }
   });
 

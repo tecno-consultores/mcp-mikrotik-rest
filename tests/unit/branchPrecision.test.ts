@@ -100,9 +100,11 @@ describe('Precision Branch Coverage Suite', () => {
     try {
       const id = await localClient.get<Record<string, unknown>>('/system/identity');
       expect(id.name).toBe('prec-edge-01');
-      // print on singleton / non-array fallback via unknown GET
+      // Real RouterOS v7 POST /<singleton>/print returns plain object -> client.print() normalizes non-array to []
       const printed = await localClient.print('system/identity');
-      expect(printed).toHaveLength(1);
+      expect(printed).toEqual([]);
+      const addrPrinted = await localClient.print('ip/address');
+      expect(addrPrinted.length).toBeGreaterThanOrEqual(1);
     } finally {
       await localClient.close();
     }

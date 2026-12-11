@@ -74,7 +74,7 @@ describe('MockRouterOsServer fidelity & real socket harnesses (Wave 0 Task 2)', 
     }
   });
 
-  it('inserts rules positionally on PUT and POST /add with place-before and rejects unknown or lowercase IDs', async () => {
+  it('enforces strict RouterOS v7 REST semantics (rejects place-before on PUT, requires /rest/, rejects dynamic/name DELETE, returns plain singleton on /print, and throws on invalid rollback CLI)', async () => {
     const mock = new MockRouterOsServer();
     await mock.start();
     serversToClose.push(mock);
@@ -87,17 +87,27 @@ describe('MockRouterOsServer fidelity & real socket harnesses (Wave 0 Task 2)', 
       comment: 'uppercase-hex-rule',
     });
 
-    const putRes = await rawHttpsJson(mock, 'PUT', 'ip/firewall/filter', {
+    // Real RouterOS v7 rejects place-before on PUT with HTTP 400 (must use POST /<menu>/add)
+    const putPlaceBefore = await rawHttpsJson(mock, 'PUT', 'ip/firewall/filter', {
+      chain: 'input',
+      action: 'accept',
+      comment: 'should-reject-on-put',
+      'place-before': '*2',
+    });
+    expect(putPlaceBefore.status).toBe(400);
+    expect(JSON.stringify(putPlaceBefore.body)).toContain('place-before');
+
+    const postFirst = await rawHttpsJson(mock, 'POST', 'ip/firewall/filter/add', {
       chain: 'input',
       action: 'accept',
       comment: 'inserted-before-2',
       'place-before': '*2',
     });
-    expect(putRes.status).toBe(201);
-    const tableAfterPut = mock.state.tables['ip/firewall/filter']!;
-    expect(tableAfterPut[1]?.comment).toBe('inserted-before-2');
-    expect(tableAfterPut[1]?.['place-before']).toBeUndefined();
-    expect(tableAfterPut[2]?.['.id']).toBe('*2');
+    expect(postFirst.status).toBe(200);
+    const tableAfterFirst = mock.state.tables['ip/firewall/filter']!;
+    expect(tableAfterFirst[1]?.comment).toBe('inserted-before-2');
+    expect(tableAfterFirst[1]?.['place-before']).toBeUndefined();
+    expect(tableAfterFirst[2]?.['.id']).toBe('*2');
 
     const postRes = await rawHttpsJson(mock, 'POST', 'ip/firewall/filter/add', {
       chain: 'forward',
@@ -121,13 +131,68 @@ describe('MockRouterOsServer fidelity & real socket harnesses (Wave 0 Task 2)', 
     expect(JSON.stringify(missingRes.body)).toContain('no such item');
 
     // Lowercase *2a when *2A is stored -> HTTP 400 no such item
-    const lowercaseRes = await rawHttpsJson(mock, 'PUT', 'ip/firewall/filter', {
+    const lowercaseRes = await rawHttpsJson(mock, 'POST', 'ip/firewall/filter/add', {
       chain: 'input',
       action: 'accept',
       'place-before': '*2a',
     });
     expect(lowercaseRes.status).toBe(400);
     expect(JSON.stringify(lowercaseRes.body)).toContain('no such item');
+
+    // Singleton POST /<singleton>/print returns plain object (not wrapped array)
+    const singletonPrint = await rawHttpsJson(mock, 'POST', 'system/identity/print', {});
+    expect(singletonPrint.status).toBe(200);
+    expect(Array.isArray(singletonPrint.body)).toBe(false);
+    expect((singletonPrint.body as Record<string, unknown>).name).toBe('edge-01.isp.local');
+
+    // Strict DELETE rejects dynamic='true' rows (400) and by-name lookups (404)
+    mock.state.tables['ip/address']!.push({
+      '.id': '*D9',
+      address: '10.99.99.1/32',
+      interface: 'lo',
+      name: 'dyn-loopback',
+      dynamic: 'true',
+    });
+    expect((await rawHttpsJson(mock, 'DELETE', 'ip/address/*D9')).status).toBe(400);
+    expect((await rawHttpsJson(mock, 'DELETE', 'ip/address/dyn-loopback')).status).toBe(404);
+
+    // Path without /rest/ prefix -> HTTP 404
+    const noRestStatus = await new Promise<number>((resolve, reject) => {
+      const req = https.request(
+        {
+          hostname: mock.host,
+          port: mock.port,
+          path: '/system/identity',
+          method: 'GET',
+          ca: fs.readFileSync(mock.caCertPath),
+          headers: { authorization: basicAuthHeader(mock.username, mock.password) },
+        },
+        (res) => {
+          res.resume();
+          res.on('end', () => resolve(res.statusCode ?? 0));
+        }
+      );
+      req.on('error', reject);
+      req.end();
+    });
+    expect(noRestStatus).toBe(404);
+
+    // Invalid rollback CLI command or invalid place-before anchor throws instead of silent no-op
+    mock.state.tables['system/scheduler'] = [
+      { '.id': '*S1', name: 'bad-cli', 'on-event': ':do { not-a-valid-cli-stmt } on-error={}' },
+    ];
+    expect(() => mock.triggerDueSchedulers('bad-cli')).toThrow(/Invalid RouterOS CLI/);
+
+    mock.state.tables['system/scheduler'] = [
+      {
+        '.id': '*S2',
+        name: 'bad-anchor',
+        'on-event':
+          ':do { /ip/firewall/filter add chain="input" action="drop" place-before=*NOPE } on-error={}',
+      },
+    ];
+    expect(() => mock.triggerDueSchedulers('bad-anchor')).toThrow(/Rollback CLI add failed/);
+    mock.state.tables['system/scheduler'] = [];
   });
 
   it('rejects POST <singleton>/unset with HTTP 400 bad command name unset', async () => {

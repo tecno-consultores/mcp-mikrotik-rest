@@ -36,12 +36,16 @@ QA_UID="$(id -u)"
 QA_GID="$(id -g)"
 
 if command -v git >/dev/null 2>&1 && git -C "${REPO_ROOT}" rev-parse --is-inside-work-tree >/dev/null 2>&1; then
-  for env_candidate in .env .env.local .env.deploy; do
-    if git -C "${REPO_ROOT}" ls-files --error-unmatch "${env_candidate}" >/dev/null 2>&1; then
-      echo "ERROR: Local secret file '${env_candidate}' is tracked in git!" >&2
-      exit 1
-    fi
-  done
+  while IFS= read -r env_candidate; do
+    [ -z "${env_candidate}" ] && continue
+    case "${env_candidate}" in
+      .env.example | */.env.example) continue ;;
+      *)
+        echo "ERROR: Local secret file '${env_candidate}' is tracked in git!" >&2
+        exit 1
+        ;;
+    esac
+  done < <(git -C "${REPO_ROOT}" ls-files '.env*' '**/.env*')
 fi
 
 echo "▶ [QA-11X] Running offline Trivy secret scan..."
@@ -52,7 +56,7 @@ docker run --rm --restart=no --network none \
   -v "${REPO_ROOT}:/app:ro" -w /app \
   "${TRIVY_IMAGE}" fs --scanners secret --severity HIGH,CRITICAL --exit-code 1 \
   --skip-files .env,.env.local,.env.deploy \
-  --skip-dirs node_modules,dist,coverage,.stryker-tmp,.git,.local-lab,reports,.agents \
+  --skip-dirs node_modules,dist,coverage,.stryker-tmp,.git,.local-lab,reports,.agents/.cache \
   /app
 
 echo "✅ [QA-11X] Secret scan clean (0 HIGH/CRITICAL findings)."

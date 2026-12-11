@@ -39,9 +39,28 @@ function makeCert() {
   return { dir, certPem, keyPem, fp };
 }
 
+function parseMcpResponseBody(rawText, contentType) {
+  if (contentType.includes('text/event-stream')) {
+    const dataLine = rawText
+      .split(/\r?\n/)
+      .find((line) => line.startsWith('data:') && line.slice(5).trim().startsWith('{'));
+    if (!dataLine) {
+      throw new Error(`Missing JSON-RPC SSE data frame: ${rawText.slice(0, 160)}`);
+    }
+    return JSON.parse(dataLine.slice(5).trim());
+  }
+  return JSON.parse(rawText);
+}
+
 async function main() {
   const cert = makeCert();
+  const expectedAuth = `Basic ${Buffer.from('mcp-ro:fake-load-pass-123456', 'utf8').toString('base64')}`;
   const mock = https.createServer({ key: cert.keyPem, cert: cert.certPem }, (req, res) => {
+    if (req.headers.authorization !== expectedAuth) {
+      res.writeHead(401, { 'content-type': 'application/json' });
+      res.end(JSON.stringify({ error: 401, message: 'Unauthorized' }));
+      return;
+    }
     const clean = (req.url ?? '').replace(/^\/rest\//, '');
     if (clean === 'system/identity') {
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -63,6 +82,27 @@ async function main() {
           'free-hdd-space': '50000000',
           'total-hdd-space': '100000000',
         })
+      );
+      return;
+    }
+    if (clean === 'certificate' || clean === 'certificate/print') {
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.end(
+        JSON.stringify([
+          {
+            '.id': '*1',
+            name: 'load-tls',
+            'common-name': 'load-rtr.example',
+            issuer: 'CN=Root-CA',
+            'key-type': 'rsa',
+            'key-size': '2048',
+            'expires-after': '180d',
+            expired: 'false',
+            revoked: 'false',
+            trusted: 'true',
+            ca: 'false',
+          },
+        ])
       );
       return;
     }
@@ -93,7 +133,9 @@ async function main() {
     MCP_HTTP_PORT: '0',
     MCP_HTTP_BEARER_TOKEN: token,
     MCP_HTTP_ALLOWED_CIDRS: '127.0.0.1/32,10.0.0.0/8',
+    MCP_HTTP_ALLOWED_HOSTS: '127.0.0.1,localhost',
     MCP_HTTP_TRUST_PROXY: 'true',
+    MCP_HTTP_TRUSTED_PROXY_CIDRS: '127.0.0.1/32',
     MCP_HTTP_TRUSTED_PROXY_HOPS: '1',
   };
   const inv = loadFleetInventory(parseRuntimeEnv(env, { readOnly: true, httpPort: 0 }), env);
@@ -105,10 +147,12 @@ async function main() {
     const latencies = [];
     let okCount = 0;
     let err5xx = 0;
+    let payloadFailures = 0;
 
-    // 1. Concurrent fan-out: 100 requests across 10 simulated clients (10 req/client < 25 RPM)
+    // 1. Concurrent fan-out: 100 requests across 10 simulated clients (10 req/client < 60 RPM)
     const tasks = Array.from({ length: 100 }, (_, i) => async () => {
       const clientIp = `10.1.0.${(i % 10) + 1}`;
+      const expectedId = i + 1;
       const t0 = Date.now();
       const resp = await fetch(endpoint, {
         method: 'POST',
@@ -120,15 +164,29 @@ async function main() {
         },
         body: JSON.stringify({
           jsonrpc: '2.0',
-          id: i + 1,
+          id: expectedId,
           method: 'tools/call',
           params: { name: 'mikrotik_get_router_health', arguments: { router_id: 'load-rtr' } },
         }),
       });
       latencies.push(Date.now() - t0);
-      if (resp.status === 200) okCount += 1;
       if (resp.status >= 500) err5xx += 1;
-      await resp.text();
+      const bodyText = await resp.text();
+      if (resp.status === 200) {
+        const parsed = parseMcpResponseBody(bodyText, resp.headers.get('content-type') ?? '');
+        const sc = parsed?.result?.structuredContent;
+        const payloadValid =
+          parsed?.id === expectedId &&
+          parsed?.error === undefined &&
+          parsed?.result?.isError !== true &&
+          sc?.router_id === 'load-rtr' &&
+          sc?.certificates_summary?.available === true;
+        if (payloadValid) {
+          okCount += 1;
+        } else {
+          payloadFailures += 1;
+        }
+      }
     });
     for (let i = 0; i < tasks.length; i += 20) {
       await Promise.all(tasks.slice(i, i + 20).map((fn) => fn()));
@@ -159,9 +217,24 @@ async function main() {
       }
     }
 
-    const summary = { requests: 100, okCount, err5xx, p95_ms: p95, got429, hasRetryAfter };
+    const summary = {
+      requests: 100,
+      okCount,
+      payloadFailures,
+      err5xx,
+      p95_ms: p95,
+      got429,
+      hasRetryAfter,
+    };
     console.log('LOAD_TEST_SUMMARY:', JSON.stringify(summary));
-    if (okCount !== 100 || err5xx !== 0 || p95 > 500 || !got429 || !hasRetryAfter) {
+    if (
+      okCount !== 100 ||
+      payloadFailures !== 0 ||
+      err5xx !== 0 ||
+      p95 > 500 ||
+      !got429 ||
+      !hasRetryAfter
+    ) {
       throw new Error(`Load/Stress SLA failed: ${JSON.stringify(summary)}`);
     }
     console.log('✅ QA-11X Load/Stress & Rate-Limit Resilience PASSED');

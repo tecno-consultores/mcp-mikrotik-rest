@@ -156,6 +156,10 @@ read_dotenv_value() {
 }
 
 ENV_FILE="${REPO_ROOT}/.env"
+if [ -L "${ENV_FILE}" ]; then
+  echo -e "\e[31mERROR: .env must not be a symlink (${ENV_FILE}).\e[0m" >&2
+  exit 1
+fi
 if [ -f "${ENV_FILE}" ]; then
   ENV_PERMS="$(stat -c "%a" "${ENV_FILE}" 2>/dev/null || stat -f "%Lp" "${ENV_FILE}" 2>/dev/null || echo "600")"
   if [ "${ENV_PERMS}" != "600" ]; then
@@ -188,6 +192,15 @@ if [ -n "${MCP_GITHUB_TOKEN:-}" ]; then
   if [[ "${MCP_GITHUB_TOKEN}" == *"YOUR_TOKEN"* ]] || [[ "${MCP_GITHUB_TOKEN}" == *"TU_TOKEN"* ]] || [[ "${MCP_GITHUB_TOKEN}" == *"placeholder"* ]] || [[ "${MCP_GITHUB_TOKEN}" =~ ^ghp_[xX]+$ ]]; then
     MCP_GITHUB_TOKEN=""
   fi
+fi
+
+if [[ "${NPM_REGISTRY}" != https://* ]]; then
+  echo -e "\e[31mERROR: NPM_REGISTRY must use https:// (got '${NPM_REGISTRY}').\e[0m" >&2
+  exit 1
+fi
+if [[ "${MCP_REGISTRY_URL}" != https://* ]]; then
+  echo -e "\e[31mERROR: MCP_REGISTRY_URL must use https:// (got '${MCP_REGISTRY_URL}').\e[0m" >&2
+  exit 1
 fi
 
 if [ -n "${CLI_OTP}" ]; then
@@ -346,7 +359,9 @@ publish_mcp_registry() {
     echo "Publishing ${SERVER_NAME}@${SERVER_VERSION} to ${MCP_REGISTRY_URL} (auth: ${auth_method})..."
   fi
 
-  if ! docker run --rm --restart=no --security-opt=no-new-privileges:true --cap-drop=ALL \
+  if ! docker run --rm --restart=no --read-only \
+    --tmpfs /tmp:size=64M,exec,nosuid,nodev \
+    --security-opt=no-new-privileges:true --cap-drop=ALL \
     ${reg_tty_args[@]+"${reg_tty_args[@]}"} \
     -u "${CURRENT_UID}:${CURRENT_GID}" -e HOME=/tmp \
     -e MCP_PUB_URL="${MCP_PUB_URL}" -e MCP_PUB_SHA="${MCP_PUB_SHA}" \
@@ -354,7 +369,7 @@ publish_mcp_registry() {
     -e MCP_MODE="${reg_mode}" -e MCP_AUTH="${auth_method}" \
     ${reg_auth_env_args[@]+"${reg_auth_env_args[@]}"} \
     -v "${SERVER_JSON}:/app/server.json:ro" -w /app "${IMAGE_NAME}" \
-    sh -c 'set -eu; curl -fsSL "$MCP_PUB_URL" -o /tmp/m.tgz; printf "%s  /tmp/m.tgz\n" "$MCP_PUB_SHA" | sha256sum -c - >/dev/null; tar -xzf /tmp/m.tgz -C /tmp mcp-publisher; /tmp/mcp-publisher validate /app/server.json; if [ "$MCP_MODE" = publish ]; then if [ "$MCP_AUTH" = github-token ]; then /tmp/mcp-publisher login github --token "$MCP_GITHUB_TOKEN"; else /tmp/mcp-publisher login "$MCP_AUTH"; fi && /tmp/mcp-publisher publish /app/server.json; fi'; then
+    sh -c 'set -eu; set +x; umask 077; curl -fsSL "$MCP_PUB_URL" -o /tmp/m.tgz; printf "%s  /tmp/m.tgz\n" "$MCP_PUB_SHA" | sha256sum -c - >/dev/null; tar -xzf /tmp/m.tgz -C /tmp mcp-publisher; /tmp/mcp-publisher validate /app/server.json; if [ "$MCP_MODE" = publish ]; then if [ "$MCP_AUTH" = github-token ]; then /tmp/mcp-publisher login github --token "$MCP_GITHUB_TOKEN"; else /tmp/mcp-publisher login "$MCP_AUTH"; fi && /tmp/mcp-publisher publish /app/server.json; fi'; then
     echo -e "\e[31mERROR [MCP Registry]: Validation or publish with mcp-publisher (${MCP_PUBLISHER_VERSION}) failed.\e[0m" >&2
     exit 1
   fi
@@ -507,7 +522,7 @@ if ! docker run --rm --restart=no --security-opt=no-new-privileges:true --cap-dr
   -e NPM_OTP \
   -e NPM_REGISTRY \
   "${IMAGE_NAME}" \
-  sh -c 'umask 077; reg_norm="${NPM_REGISTRY%/}/"; reg_host="${reg_norm#http://}"; reg_host="${reg_host#https://}"; reg_host="${reg_host#//}"; trap "rm -f /tmp/.npmrc" EXIT; printf "//%s:_authToken=%s\nregistry=%s\n" "${reg_host}" "${NPM_TOKEN}" "${NPM_REGISTRY}" > /tmp/.npmrc && chmod 600 /tmp/.npmrc && export NPM_CONFIG_USERCONFIG=/tmp/.npmrc && if [ -n "${NPM_OTP:-}" ]; then export NPM_CONFIG_OTP="${NPM_OTP}"; fi && npm publish --access public --no-browser --registry="${NPM_REGISTRY}"'; then
+  sh -c 'umask 077; case "${NPM_REGISTRY}" in https://*) ;; *) echo "ERROR: NPM_REGISTRY must use https://" >&2; exit 1 ;; esac; reg_norm="${NPM_REGISTRY%/}/"; reg_host="${reg_norm#https://}"; reg_host="${reg_host#//}"; trap "rm -f /tmp/.npmrc" EXIT; printf "//%s:_authToken=%s\nregistry=%s\n" "${reg_host}" "${NPM_TOKEN}" "${NPM_REGISTRY}" > /tmp/.npmrc && chmod 600 /tmp/.npmrc && export NPM_CONFIG_USERCONFIG=/tmp/.npmrc && if [ -n "${NPM_OTP:-}" ]; then export NPM_CONFIG_OTP="${NPM_OTP}"; fi && npm publish --access public --no-browser --registry="${NPM_REGISTRY}"'; then
   echo -e "\n\e[31mERROR: npm publish failed (check credentials, 2FA/OTP, or package permissions).\e[0m" >&2
   exit 1
 fi

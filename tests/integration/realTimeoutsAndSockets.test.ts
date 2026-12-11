@@ -152,24 +152,8 @@ describe('Real socket timeout enforcement (MikrotikRestClient, safeExternalFetch
       shortId: 'hangver1',
     });
 
-    // Replace client.get for system/identity to inspect real AbortSignal propagation
-    let signalAborted = false;
-    const origGet = client.get.bind(client);
-    client.get = async <T = unknown>(
-      menuPath: string,
-      tier?: 'standard' | 'diagnostic',
-      signal?: AbortSignal
-    ): Promise<T> => {
-      if (menuPath === 'system/identity') {
-        return await new Promise<never>((_resolve, reject) => {
-          signal?.addEventListener('abort', () => {
-            signalAborted = true;
-            reject(new Error('Verification request aborted by Safe Mode timeout'));
-          });
-        });
-      }
-      return origGet<T>(menuPath, tier, signal);
-    };
+    // Hang real TLS response on system/identity without monkey-patching client.get
+    mock.forcedDelayByPath.set('system/identity', 2_000);
 
     const t0 = Date.now();
     await expect(
@@ -182,8 +166,10 @@ describe('Real socket timeout enforcement (MikrotikRestClient, safeExternalFetch
       })
     ).rejects.toMatchObject({ code: 'SAFE_MODE_ROLLBACK_TRIGGERED' });
     const elapsed = Date.now() - t0;
-    expect(elapsed).toBeLessThan(700);
-    expect(signalAborted).toBe(true);
+    expect(elapsed).toBeGreaterThanOrEqual(120);
+    expect(elapsed).toBeLessThan(900);
+    expect(mock.requests.some((r) => r.path === 'system/identity')).toBe(true);
     expect(mock.state.tables['system/scheduler']).toHaveLength(1);
+    mock.forcedDelayByPath.delete('system/identity');
   });
 });

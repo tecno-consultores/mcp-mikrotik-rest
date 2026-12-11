@@ -150,8 +150,8 @@ jobs:
               fi
               if ! npm publish --provenance --access public --ignore-scripts "${TAG_ARGS[@]}"; then
                 rc=$?
-                echo "::group::Sanitized npm OIDC diagnostic log" >&2
-                grep -Eh "(verbose|silly) oidc" /tmp/.npm/_logs/*-debug-*.log 2>/dev/null | tail -n 10 >&2 || true
+                echo "::group::Sanitized npm error status summary" >&2
+                grep -Eh "^[0-9]+ (http fetch|error (code|status|E[A-Z0-9_]+))" /tmp/.npm/_logs/*-debug-*.log 2>/dev/null | grep -viE "(token|bearer|authorization|jwt|id_token|silly)" | tail -n 10 >&2 || true
                 echo "::endgroup::" >&2
                 echo "Hint: Configure npmjs.com Trusted Publisher for @sinfallas/mcp-mikrotik-rest (owner: tecno-consultores, repo: mcp-mikrotik-rest, workflow: publish.yml, environment: blank) or set GitHub secret NPM_TOKEN." >&2
                 exit "${rc}"

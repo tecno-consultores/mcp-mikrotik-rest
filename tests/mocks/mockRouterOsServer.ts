@@ -659,7 +659,7 @@ export class MockRouterOsServer {
 
     const tokens = tokenizeCliArgs(trimmed);
     if (tokens.length < 2 || !tokens[0]!.startsWith('/')) {
-      return;
+      throw new Error(`Invalid RouterOS CLI rollback statement: '${trimmed}'`);
     }
     const menu = tokens[0]!.slice(1);
     const verb = tokens[1]!;
@@ -673,6 +673,8 @@ export class MockRouterOsServer {
       this.applyCliRemove(menu, rest);
     } else if (verb === 'unset') {
       this.applyCliUnset(menu, rest);
+    } else {
+      throw new Error(`Unsupported RouterOS CLI rollback verb '${verb}' in '${trimmed}'`);
     }
   }
 
@@ -733,7 +735,10 @@ export class MockRouterOsServer {
     const newId = `*${(++this.state.nextIdCounter).toString(16).toUpperCase()}`;
     const created: MockRow = { '.id': newId, ...attrs };
     applyRouterOsRowDefaults(menu, created);
-    insertRowPositionally(rows, created, placeBefore);
+    const inserted = insertRowPositionally(rows, created, placeBefore);
+    if (!inserted.ok) {
+      throw new Error(`Rollback CLI add failed on /${menu}: ${inserted.detail}`);
+    }
     this.state.tables[menu] = rows;
   }
 
@@ -856,7 +861,12 @@ export class MockRouterOsServer {
   private async handleRequest(req: IncomingMessage, res: ServerResponse): Promise<void> {
     const method = (req.method ?? 'GET').toUpperCase();
     const rawUrl = req.url ?? '/';
-    const restPath = rawUrl.split('?')[0]!.replace(/^\/rest\/?/, '');
+    const rawPathname = rawUrl.split('?')[0]!;
+    if (rawPathname !== '/rest' && !rawPathname.startsWith('/rest/')) {
+      this.sendJson(res, 404, { error: 404, detail: 'REST endpoint path must start with /rest/' });
+      return;
+    }
+    const restPath = rawPathname.replace(/^\/rest\/?/, '');
     const body = await this.readRequestBody(req);
     this.requests.push({ method, path: restPath, body });
 
@@ -979,7 +989,7 @@ export class MockRouterOsServer {
     if (restPath.endsWith('/print')) {
       const menu = restPath.slice(0, -'/print'.length);
       if (Object.hasOwn(this.state.singletons, menu)) {
-        this.sendJson(res, 200, [this.state.singletons[menu]]);
+        this.sendJson(res, 200, { ...this.state.singletons[menu] });
         return;
       }
       const rows = this.state.tables[menu];
@@ -1315,19 +1325,19 @@ export class MockRouterOsServer {
         return;
       }
     }
-    const rows = this.state.tables[menu] ?? [];
-    const rowData: MockRow = { ...body };
-    const placeBefore =
-      typeof rowData['place-before'] === 'string' ? rowData['place-before'] : undefined;
-    delete rowData['place-before'];
-    const newId = `*${(++this.state.nextIdCounter).toString(16).toUpperCase()}`;
-    const created: MockRow = { '.id': newId, ...rowData };
-    applyRouterOsRowDefaults(menu, created);
-    const inserted = insertRowPositionally(rows, created, placeBefore);
-    if (!inserted.ok) {
-      this.sendJson(res, 400, { error: 400, message: 'Bad Request', detail: inserted.detail });
+    if (Object.hasOwn(body, 'place-before')) {
+      this.sendJson(res, 400, {
+        error: 400,
+        message: 'Bad Request',
+        detail: 'unknown parameter place-before (use POST /<menu>/add)',
+      });
       return;
     }
+    const rows = this.state.tables[menu] ?? [];
+    const newId = `*${(++this.state.nextIdCounter).toString(16).toUpperCase()}`;
+    const created: MockRow = { '.id': newId, ...body };
+    applyRouterOsRowDefaults(menu, created);
+    rows.push(created);
     this.state.tables[menu] = rows;
     this.sendJson(res, 201, created);
   }
@@ -1363,9 +1373,18 @@ export class MockRouterOsServer {
       this.sendJson(res, 404, { error: 404, detail: `Unknown menu ${menu}` });
       return;
     }
-    const idx = rows.findIndex((r) => r['.id'] === id || r.name === id);
+    const idx = rows.findIndex((r) => r['.id'] === id);
     if (idx === -1) {
       this.sendJson(res, 404, { error: 404, detail: `Item ${id} not found in ${menu}` });
+      return;
+    }
+    const targetRow = rows[idx]!;
+    if (asStr(targetRow.dynamic) === 'true') {
+      this.sendJson(res, 400, {
+        error: 400,
+        message: 'Bad Request',
+        detail: 'cannot remove dynamic item',
+      });
       return;
     }
     rows.splice(idx, 1);

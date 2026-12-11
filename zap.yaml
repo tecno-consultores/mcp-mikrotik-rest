@@ -33,6 +33,9 @@ jobs:
     parameters:
       user: ''
     requests:
+      - url: 'http://qa-bdd-sut:8080/healthz'
+        method: 'GET'
+        responseCode: 200
       - url: 'http://qa-bdd-sut:8080/.well-known/oauth-protected-resource'
         method: 'GET'
         responseCode: 200
@@ -66,6 +69,32 @@ jobs:
       maxScanDurationInMins: 3
       threadPerHost: 2
       policy: ''
+    tests:
+      - name: 'Zero Path Traversal alerts'
+        type: alert
+        action: passIfAbsent
+        scanRuleId: 6
+        onFail: error
+      - name: 'Zero Reflected XSS alerts'
+        type: alert
+        action: passIfAbsent
+        scanRuleId: 40012
+        onFail: error
+      - name: 'Zero SQL Injection alerts'
+        type: alert
+        action: passIfAbsent
+        scanRuleId: 40018
+        onFail: error
+      - name: 'Zero Server Side Code Injection alerts'
+        type: alert
+        action: passIfAbsent
+        scanRuleId: 90019
+        onFail: error
+      - name: 'Zero Remote OS Command Injection alerts'
+        type: alert
+        action: passIfAbsent
+        scanRuleId: 90020
+        onFail: error
   - type: report
     parameters:
       template: traditional-json

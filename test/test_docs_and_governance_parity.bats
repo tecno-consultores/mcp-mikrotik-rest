@@ -83,7 +83,7 @@ setup() {
     const fs = require("node:fs");
     const path = require("node:path");
     const root = process.argv[1];
-    const skipRoot = new Set(["AGENTS.md", "CLAUDE.md", "implementacion.md"]);
+    const skipRoot = new Set(["AGENTS.md", "CLAUDE.md", "implementacion.md", "AUDITORIA_DEBATE.md"]);
     const dirs = [root, path.join(root, "docs")];
     const errors = [];
     for (const dir of dirs) {

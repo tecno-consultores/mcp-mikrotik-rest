@@ -386,11 +386,10 @@ describe('Task 5: HTTP Transport Security, RFC 9728, OIDC, Batch Limits, Chunked
     expect(fs.existsSync(auditFile)).toBe(true);
     expect(fs.statSync(auditFile).mode & 0o777).toBe(0o600);
 
-    // Real 250ms HTTP request timeout abort
+    // Real 250ms HTTP request timeout abort backed by real delayed TLS socket (no leaked promise)
     const bundle = createMikrotikRuntimeBundle(inv);
     closables.push({ close: () => bundle.close() });
-    const client = bundle.ctx.clients.getClient('k8s-edge');
-    client.get = async () => await new Promise<never>(() => undefined);
+    mock.forcedDelayByPath.set('system/resource', 2_000);
 
     const srv = await startStatelessHttpMcpServer(bundle, 0);
     closables.push(srv);

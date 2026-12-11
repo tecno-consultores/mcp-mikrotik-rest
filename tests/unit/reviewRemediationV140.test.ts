@@ -230,23 +230,8 @@ describe('Whole-Branch Review Remediation Suite (v1.4.0)', () => {
       inv.getCredentials('rev-ping')
     );
     closables.push(client);
-    const origPost = client.postCommand.bind(client);
-    vi.spyOn(client, 'postCommand').mockImplementation(async (restPath, body, tier, signal) => {
-      if (restPath === 'ping') {
-        return new Promise((_resolve, reject) => {
-          const timer = setTimeout(() => reject(new Error('slow-ping-never-aborted')), 1500);
-          signal?.addEventListener(
-            'abort',
-            () => {
-              clearTimeout(timer);
-              reject(signal.reason instanceof Error ? signal.reason : new Error('aborted'));
-            },
-            { once: true }
-          );
-        });
-      }
-      return origPost(restPath, body, tier, signal);
-    });
+    // Hang real TLS /rest/ping on MockRouterOsServer (zero client.postCommand monkey-patching)
+    mock.forcedDelayByPath.set('ping', 2_000);
     const plan = await prepareRollbackPlan(client, {
       rosPath: 'ip/firewall/address-list',
       httpMethod: 'PUT',

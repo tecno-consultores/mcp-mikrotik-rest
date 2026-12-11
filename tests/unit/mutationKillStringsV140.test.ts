@@ -216,8 +216,8 @@ describe('Mutation kill pass: uiWidgets exact markup & logic contracts', () => {
       nodes,
       unreachable_routers: [{ router_id: 'r9', error: 'timeout' }],
     });
-    expect(html).not.toContain('Stryker was here!');
-    expect(html).toContain('<!DOCTYPE html>\n<html lang="en">\n<head>\n<meta charset="utf-8">\n');
+    expect(html.startsWith('<!DOCTYPE html>\n<html lang="en">\n<head>')).toBe(true);
+    expect(html.endsWith('</body>\n</html>')).toBe(true);
     expect(html).toContain('<meta name="viewport" content="width=device-width, initial-scale=1">');
     expect(html).toContain('<title>MikroTik Fleet L2 Topology</title>');
     expect(html).toContain('</head>\n<body>\n');
@@ -251,7 +251,7 @@ describe('Mutation kill pass: uiWidgets exact markup & logic contracts', () => {
       router_count: 0,
       nodes: [],
     });
-    expect(emptyHtml).not.toContain('Stryker was here!');
+    expect(emptyHtml).toContain('No reachable MikroTik routers in scope.');
     expect(emptyHtml).not.toContain('<select id="topology-router-filter"');
     expect(emptyHtml).not.toContain('Unreachable Routers');
   });
@@ -294,7 +294,7 @@ describe('Mutation kill pass: uiWidgets exact markup & logic contracts', () => {
     ];
 
     const html = renderCisScorecardWidgetHtml(entries);
-    expect(html).not.toContain('Stryker was here!');
+    expect(html.startsWith('<!DOCTYPE html>\n<html lang="en">\n<head>')).toBe(true);
     expect(html).toContain('<title>MikroTik Fleet CIS Security Scorecard</title>');
     expect(html).toContain('<main>\n');
     expect(html).toContain('\n</main>');
@@ -321,14 +321,13 @@ describe('Mutation kill pass: uiWidgets exact markup & logic contracts', () => {
     const allOfflineHtml = renderCisScorecardWidgetHtml([
       { router_id: 'off', name: 'Offline', status: 'offline' },
     ]);
-    expect(allOfflineHtml).not.toContain('Stryker was here!');
-    expect(allOfflineHtml).toContain('Average CIS Score: 0%');
+    expect(allOfflineHtml).toContain('Routers Evaluated: 1 | Average CIS Score: 0%');
     expect(allOfflineHtml).toContain('Error: unreachable');
     expect(allOfflineHtml).toContain('All evaluated CIS directives passed.');
     expect(allOfflineHtml).not.toContain('data-total=');
 
     const emptyScorecard = renderCisScorecardWidgetHtml([]);
-    expect(emptyScorecard).not.toContain('Stryker was here!');
+    expect(emptyScorecard).toContain('Routers Evaluated: 0 | Average CIS Score: 0%');
     expect(emptyScorecard).not.toContain('<h2>Router Drill-Down</h2>');
     expect(emptyScorecard).toContain('No MikroTik routers visible in current scope.');
   });
@@ -338,8 +337,8 @@ describe('Mutation kill pass: shell completion scripts & error handling', () => 
   it('generates exact bash, zsh, and fish completion syntax and validates CLI args', () => {
     const bash = runCompletionCli(['bash']);
     expect(bash.exitCode).toBe(0);
-    expect(bash.output).not.toContain('Stryker was here!');
-    expect(bash.output).toContain('# bash completion for mcp-mikrotik-rest\n');
+    expect(bash.output).toMatch(/^# bash completion for mcp-mikrotik-rest\n/);
+    expect(bash.output).toContain('_mcp_mikrotik_rest_completions() {\n');
     expect(bash.output).toContain('  local cur prev cmd\n  COMPREPLY=()\n');
     expect(bash.output).toContain('  cur="${COMP_WORDS[COMP_CWORD]}"\n');
     expect(bash.output).toContain('  prev="${COMP_WORDS[COMP_CWORD-1]:-}"\n');
@@ -352,8 +351,7 @@ describe('Mutation kill pass: shell completion scripts & error handling', () => 
 
     const zsh = runCompletionCli(['  ZSH  ']);
     expect(zsh.exitCode).toBe(0);
-    expect(zsh.output).not.toContain('Stryker was here!');
-    expect(zsh.output).toContain('#compdef mcp-mikrotik-rest\n_mcp_mikrotik_rest() {\n');
+    expect(zsh.output).toMatch(/^#compdef mcp-mikrotik-rest\n_mcp_mikrotik_rest\(\) \{\n/);
     expect(zsh.output).toContain('  local -a subcommands\n  subcommands=(\n');
     expect(zsh.output).toContain(
       "  if (( CURRENT == 2 )); then\n    _describe 'command' subcommands\n    return\n  fi\n"
@@ -367,9 +365,8 @@ describe('Mutation kill pass: shell completion scripts & error handling', () => 
 
     const fish = runCompletionCli(['fish']);
     expect(fish.exitCode).toBe(0);
-    expect(fish.output).not.toContain('Stryker was here!');
-    expect(fish.output).toContain(
-      '# fish completion for mcp-mikrotik-rest\ncomplete -c mcp-mikrotik-rest -f\n'
+    expect(fish.output).toMatch(
+      /^# fish completion for mcp-mikrotik-rest\ncomplete -c mcp-mikrotik-rest -f\n/
     );
     expect(fish.output).toContain("__fish_use_subcommand' -a 'serve' -d '");
     expect(fish.output).toContain("Alias for mcp-config'");

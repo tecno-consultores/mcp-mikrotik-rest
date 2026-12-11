@@ -200,3 +200,22 @@ EOF
   # 1 pre-publish check + 6 propagation polls = 7 npm view calls
   [ "$(cat "${POLL_COUNT_FILE}")" -ge 6 ]
 }
+
+@test "publicar-mcp.sh rejects symlinked .env and non-HTTPS NPM_REGISTRY" {
+  FAKE_REPO="${TMP_DIR}/sec-repo"
+  mkdir -p "${FAKE_REPO}"
+  cat >"${FAKE_REPO}/package.json" <<'EOF'
+{"name":"@sinfallas/mcp-mikrotik-rest","version":"1.4.0","mcpName":"io.github.tecno-consultores/mcp-mikrotik-rest"}
+EOF
+  printf 'NPM_TOKEN=npm_fake\n' >"${TMP_DIR}/real-secret.env"
+  ln -s "${TMP_DIR}/real-secret.env" "${FAKE_REPO}/.env"
+
+  run env MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${SCRIPT}" --dry-run
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"must not be a symlink"* ]]
+
+  rm -f "${FAKE_REPO}/.env"
+  run env MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" NPM_REGISTRY="http://insecure.example/" bash "${SCRIPT}" --dry-run
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"NPM_REGISTRY must use https://"* ]]
+}

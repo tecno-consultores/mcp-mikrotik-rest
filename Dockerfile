@@ -38,7 +38,7 @@ ENV NODE_ENV=production \
 USER 10001:10001
 
 HEALTHCHECK --interval=30s --timeout=5s --start-period=10s --retries=3 \
-  CMD ["node", "-e", "const port = process.env.MCP_HTTP_PORT; if (port) { fetch(`http://127.0.0.1:${port}/mcp`, { method: 'POST', signal: AbortSignal.timeout(3000) }).then((r) => process.exit([200, 401, 405].includes(r.status) ? 0 : 1)).catch(() => process.exit(1)); } else { const fs = require('node:fs'); process.exit(fs.existsSync('/app/dist/cli.js') && fs.readFileSync('/proc/1/cmdline', 'utf8').includes('cli.js') ? 0 : 1); }"]
+  CMD ["node", "-e", "const fs = require('node:fs'); const cmd = fs.readFileSync('/proc/1/cmdline', 'utf8').split('\\0').filter(Boolean); const isHttp = cmd.some((a, i) => a === '--transport=http' || (a === '--transport' && cmd[i + 1] === 'http')); if (isHttp) { const pIdx = cmd.indexOf('--port'); const port = (pIdx !== -1 && cmd[pIdx + 1]) || (cmd.find((a) => a.startsWith('--port=')) || '').slice(7) || process.env.MCP_HTTP_PORT || '3000'; fetch(`http://127.0.0.1:${port}/healthz`, { method: 'GET', signal: AbortSignal.timeout(3000) }).then((r) => process.exit(r.status === 200 ? 0 : 1)).catch(() => process.exit(1)); } else { process.exit(fs.existsSync('/app/dist/cli.js') && cmd.some((a) => a.includes('cli.js')) ? 0 : 1); }"]
 
 ENTRYPOINT ["node", "/app/dist/cli.js"]
-CMD ["serve", "--transport", "stdio"]
+CMD ["serve", "--transport", "stdio", "--stdio"]

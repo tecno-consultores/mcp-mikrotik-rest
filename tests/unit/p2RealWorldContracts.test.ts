@@ -280,7 +280,8 @@ describe('Wave 3 P2 Real-World Subprocess, Schema, Rotation, Mock v7 & Trimodal 
     expect(publishWorkflow).toContain('id-token: write');
     expect(publishWorkflow).toContain('ACTIONS_ID_TOKEN_REQUEST_URL');
     expect(publishWorkflow).toContain('ACTIONS_ID_TOKEN_REQUEST_TOKEN');
-    expect(publishWorkflow).toContain('(verbose|silly) oidc');
+    expect(publishWorkflow).not.toContain('(verbose|silly) oidc');
+    expect(publishWorkflow).toContain('Sanitized npm error status summary');
   });
 
   it('handles trimodal fleet operational states cleanly (Virgin empty, Nominal healthy, Degraded overloaded)', async () => {

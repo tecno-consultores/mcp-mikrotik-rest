@@ -69,7 +69,7 @@ services:
     environment:
       HOME: /tmp
       BDD_HTTP_PORT: '8080'
-      BDD_BEARER_TOKEN: '${BDD_BEARER_TOKEN:-fake-bdd-bearer-token-1234567890}'
+      BDD_BEARER_TOKEN: '${BDD_BEARER_TOKEN:-fake-bdd-fixture-bearer-token-0123456789abcdef}'
     volumes:
       - .:/app:ro
     working_dir: /app
@@ -78,7 +78,7 @@ services:
       test:
         [
           'CMD-SHELL',
-          'node -e ''fetch("http://127.0.0.1:8080/mcp",{method:"POST"}).then(r=>process.exit(r.status===401?0:1)).catch(()=>process.exit(1))''',
+          'node -e ''fetch("http://127.0.0.1:8080/healthz",{method:"GET"}).then(r=>process.exit(r.status===200?0:1)).catch(()=>process.exit(1))''',
         ]
       interval: 2s
       timeout: 3s

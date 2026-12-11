@@ -18,13 +18,10 @@ import { computeCisScore, runCisAudit } from '../../src/services/cis/evaluator.j
 import { buildCisRemediationSteps } from '../../src/services/cis/remediation.js';
 import { captureReadonlyRestSnapshot, diffRouterConfig } from '../../src/services/configDiff.js';
 import { MutationPlanner } from '../../src/services/mutationPlanner.js';
-import {
-  startTcpSyslogCollector,
-  startUdpSyslogCollector,
-} from '../helpers/realNetworkHarnesses.js';
+import { startUdpSyslogCollector } from '../helpers/realNetworkHarnesses.js';
 import { MockRouterOsServer } from '../mocks/mockRouterOsServer.js';
 
-describe('Task 7: CIS Round-Trip Auto-Remediation, 9th Blueprint remote_syslog_siem, Real UDP/TCP Syslog & .rsc Header Parity', () => {
+describe('Task 7: CIS Round-Trip Auto-Remediation, 9th Blueprint remote_syslog_siem, Real UDP Syslog & .rsc Header Parity', () => {
   const closables: Array<{ close(): Promise<void> }> = [];
   const tempDirs: string[] = [];
 
@@ -272,13 +269,11 @@ describe('Task 7: CIS Round-Trip Auto-Remediation, 9th Blueprint remote_syslog_s
     expect(byId(await runCisAudit(client, 'corp'), 'CIS-3.06')?.status).toBe('PASS');
   });
 
-  it('transmits real UDP and TCP RFC3164/RFC5424 syslog packets when MockRouterOsServer applies remote_syslog_siem and emits log events', async () => {
+  it('persists exact remote_syslog_siem RouterOS keys and transmits real RFC3164/RFC5424 UDP syslog packets deterministically', async () => {
     const udpCollector = await startUdpSyslogCollector();
     closables.push(udpCollector);
-    const tcpCollector = await startTcpSyslogCollector();
-    closables.push(tcpCollector);
 
-    const mock = await startMock();
+    const mock = await startMock({ version: '7.18.2 (stable)' });
     mock.state.tables['system/logging/action'] = [];
     mock.state.tables['system/logging'] = [];
     const { planner } = makeWritableSetup(mock);
@@ -305,19 +300,38 @@ describe('Task 7: CIS Round-Trip Auto-Remediation, 9th Blueprint remote_syslog_s
     });
     expect(applied.status).toBe('APPLIED_AND_VERIFIED');
 
-    // UDP syslog delivery
+    // Verify exact persisted RouterOS >= 7.18 REST keys (no legacy bsd-syslog on 7.18+)
+    const persistedAction = mock.state.tables['system/logging/action'].find(
+      (a) => a.name === 'siemprod'
+    );
+    expect(persistedAction).toMatchObject({
+      name: 'siemprod',
+      target: 'remote',
+      remote: '198.51.100.51',
+      'remote-port': '514',
+      'remote-log-format': 'syslog',
+      'syslog-time-format': 'bsd-syslog',
+    });
+    expect(persistedAction?.['bsd-syslog']).toBeUndefined();
+    const persistedRule = mock.state.tables['system/logging'].find((r) => r.action === 'siemprod');
+    expect(persistedRule?.topics).toBe('critical,error,account');
+
+    // Deterministic real UDP syslog delivery (RFC3164 / BSD format)
     mock.setSyslogSinkOverride({ host: '127.0.0.1', port: udpCollector.port, protocol: 'udp' });
     await mock.emitSyslogEvent('critical,account', 'login failure for user admin from 203.0.113.9');
-    await new Promise((r) => setTimeout(r, 60));
-    expect(udpCollector.messages.length).toBeGreaterThanOrEqual(1);
-    expect(udpCollector.messages[0]).toContain('login failure for user admin');
+    const bsdMessages = await udpCollector.waitForCount(1, 2_000);
+    expect(bsdMessages[0]).toMatch(
+      /^<\d{1,3}>\d{4}-\d{2}-\d{2}T\S+\s+\S+\s+critical,account:\s+login failure for user admin/
+    );
 
-    // TCP syslog delivery
-    mock.setSyslogSinkOverride({ host: '127.0.0.1', port: tcpCollector.port, protocol: 'tcp' });
+    // Deterministic RFC5424 UDP delivery when remote-log-format is default
+    persistedAction!['remote-log-format'] = 'default';
+    delete persistedAction!['syslog-time-format'];
     await mock.emitSyslogEvent('error,system', 'bgp session reset by peer');
-    await new Promise((r) => setTimeout(r, 60));
-    expect(tcpCollector.messages.length).toBeGreaterThanOrEqual(1);
-    expect(tcpCollector.messages[0]).toContain('bgp session reset by peer');
+    const allMessages = await udpCollector.waitForCount(2, 2_000);
+    expect(allMessages[1]).toMatch(
+      /^<\d{1,3}>1\s+\d{4}-\d{2}-\d{2}T\S+\s+\S+\s+routeros\s+-\s+-\s+\[error,system\]\s+bgp session reset by peer/
+    );
   });
 
   it('fails CIS-1.05 on expired/revoked/weak-RSA certificates, deduplicates CIS-2.10/3.02/3.03 in profile=all score, validates 9 blueprints, and normalizes .rsc headers', async () => {

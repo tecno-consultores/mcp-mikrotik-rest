@@ -69,12 +69,15 @@ setup() {
   [[ "${prepush_block}" == *"verificar-secretos.sh"* ]]
 }
 
-@test "zap.yaml injects authenticated Bearer header and targets /mcp and RFC 9728 metadata" {
+@test "zap.yaml injects authenticated Bearer header, enforces onFail: error alert gates, and targets /healthz, /mcp and RFC 9728 metadata" {
   grep -Fq 'replacer' "${ZAP_FILE}"
   grep -Fq 'Authorization' "${ZAP_FILE}"
   grep -Fq 'Bearer fake-bdd-fixture-bearer-token-0123456789abcdef' "${ZAP_FILE}"
+  grep -Fq '/healthz' "${ZAP_FILE}"
   grep -Fq '/.well-known/oauth-protected-resource' "${ZAP_FILE}"
   grep -Fq 'activeScan' "${ZAP_FILE}"
+  grep -Fq 'type: alert' "${ZAP_FILE}"
+  grep -Fq 'onFail: error' "${ZAP_FILE}"
 }
 
 @test "Makefile recipes are GNU Make and POSIX dash safe (no backslash-newline inside single-quoted node -e and no set -o pipefail)" {

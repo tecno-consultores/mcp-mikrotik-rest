@@ -77,6 +77,11 @@ const OAUTH_METADATA_PATHS: ReadonlySet<string> = new Set([
   OAUTH_METADATA_PATH,
   `${OAUTH_METADATA_PATH}/mcp`,
 ]);
+const HEALTHZ_PATH = '/healthz';
+const HEALTHZ_LOCAL_CIDRS = parseCidrList(
+  '127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7',
+  'HEALTHZ_LOCAL_CIDRS'
+);
 const LOOPBACK_BIND_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', '::1', 'localhost']);
 const HOSTNAME_LABEL_RE = /^[a-zA-Z0-9-]+$/;
 const ALNUM_EDGE_RE = /^[a-zA-Z0-9]$/;
@@ -1241,12 +1246,38 @@ function checkPreAuthGuards(
   return { ok: true, origin };
 }
 
+export interface HealthzDecision {
+  readonly status: number;
+  readonly body: Record<string, unknown>;
+  readonly headers?: Readonly<Record<string, string>>;
+}
+
+export function evaluateHealthzRequest(
+  method: string | undefined,
+  remoteAddress: string | undefined
+): HealthzDecision {
+  const peerIp = resolveClientIp(remoteAddress, undefined, false);
+  if (!isIpAllowed(peerIp, HEALTHZ_LOCAL_CIDRS)) {
+    return { status: 403, body: { error: 'Forbidden: /healthz restricted to local network.' } };
+  }
+  if ((method ?? '').toUpperCase() !== 'GET') {
+    return { status: 405, body: { error: 'Method Not Allowed' }, headers: { Allow: 'GET' } };
+  }
+  return { status: 200, body: { status: 'ok' } };
+}
+
 async function handleStatelessHttpRequest(
   bundle: MikrotikServerBundle,
   sec: HttpSecurityState,
   req: IncomingMessage,
   res: ServerResponse
 ): Promise<void> {
+  const pathname = extractRequestPathname(req);
+  if (pathname === HEALTHZ_PATH) {
+    const health = evaluateHealthzRequest(req.method, req.socket.remoteAddress);
+    writeJsonHttpResponse(res, health.status, health.body, health.headers);
+    return;
+  }
   const startedAt = Date.now();
   const clientIp = resolveRequestClientIp(req, sec);
   const preAuth = checkPreAuthGuards(req, sec, clientIp);
@@ -1254,7 +1285,7 @@ async function handleStatelessHttpRequest(
     writeDeniedHttpResponse(res, sec, { req, clientIp, startedAt }, preAuth.denial);
     return;
   }
-  if (OAUTH_METADATA_PATHS.has(extractRequestPathname(req))) {
+  if (OAUTH_METADATA_PATHS.has(pathname)) {
     handleOAuthMetadataRequest(req, res, sec, { clientIp, startedAt, origin: preAuth.origin });
     return;
   }
