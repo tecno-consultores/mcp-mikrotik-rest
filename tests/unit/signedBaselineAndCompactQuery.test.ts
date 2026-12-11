@@ -449,10 +449,27 @@ describe('Signed Baselines, Golden Snapshots, Compact Queries & Fleet RBAC', () 
       };
       expect(() => saveGoldenSnapshot(symSidecarOpts)).toThrow(PathGuardError);
 
+      // Read-only fleet rejects save_golden_snapshot=true fail-closed
+      const { inventory: roInv, clients: roClients } = buildFleet({
+        baselinesDir: baseDir,
+        goldenPath: 'captured/edge-01.rsc',
+        enableMutations: false,
+      });
+      try {
+        await expect(
+          diffRouterConfig(roInv, roClients.getClient('edge-01'), {
+            save_golden_snapshot: true,
+          })
+        ).rejects.toThrow(/save_golden_snapshot=true requires/);
+      } finally {
+        await roClients.closeAll();
+      }
+
       // Integration via diffRouterConfig save_golden_snapshot + subsequent verified compare
       const { inventory, clients } = buildFleet({
         baselinesDir: baseDir,
         goldenPath: 'captured/edge-01.rsc',
+        enableMutations: true,
       });
       try {
         const edge = clients.getClient('edge-01');
@@ -486,9 +503,11 @@ describe('Signed Baselines, Golden Snapshots, Compact Queries & Fleet RBAC', () 
       // Missing baselinesDir or missing target path throws cleanly
       const { inventory: noDirInv, clients: noDirClients } = buildFleet({
         goldenPath: 'edge.rsc',
+        enableMutations: true,
       });
       const { inventory: noTargetInv, clients: noTargetClients } = buildFleet({
         baselinesDir: baseDir,
+        enableMutations: true,
       });
       try {
         await expect(

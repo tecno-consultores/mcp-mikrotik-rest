@@ -87,9 +87,7 @@ async function evalCis204(
 async function fetchBgpTemplatesMap(
   ctx: CisAuditContext
 ): Promise<Map<string, Record<string, unknown>>> {
-  const rows = await ctx.client
-    .print<Record<string, unknown>>('routing/bgp/template')
-    .catch(() => []);
+  const rows = await ctx.client.print<Record<string, unknown>>('routing/bgp/template');
   const map = new Map<string, Record<string, unknown>>();
   for (const row of rows) {
     const name = readStr(row, 'name');
@@ -98,6 +96,18 @@ async function fetchBgpTemplatesMap(
     }
   }
   return map;
+}
+
+async function loadActiveBgpConnectionsWithTemplates(
+  ctx: CisAuditContext
+): Promise<readonly Record<string, unknown>[]> {
+  const conns = await ctx.client.print<Record<string, unknown>>('routing/bgp/connection');
+  const activeRaw = conns.filter((c) => !parseRouterOsBool(c.disabled));
+  if (activeRaw.length === 0) {
+    return [];
+  }
+  const templates = await fetchBgpTemplatesMap(ctx);
+  return activeRaw.map((c) => resolveBgpEffective(c, templates));
 }
 
 function resolveBgpEffective(
@@ -155,13 +165,7 @@ async function evalCis205(
   ctx: CisAuditContext,
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
-  const [conns, templates] = await Promise.all([
-    ctx.client.print<Record<string, unknown>>('routing/bgp/connection'),
-    fetchBgpTemplatesMap(ctx),
-  ]);
-  const active = conns
-    .filter((c) => !parseRouterOsBool(c.disabled))
-    .map((c) => resolveBgpEffective(c, templates));
+  const active = await loadActiveBgpConnectionsWithTemplates(ctx);
   if (active.length === 0) {
     return makeFinding(meta, 'NOT_APPLICABLE', 'No active BGP connections configured.');
   }
@@ -202,13 +206,7 @@ async function evalCis206(
   ctx: CisAuditContext,
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
-  const [conns, templates] = await Promise.all([
-    ctx.client.print<Record<string, unknown>>('routing/bgp/connection'),
-    fetchBgpTemplatesMap(ctx),
-  ]);
-  const active = conns
-    .filter((c) => !parseRouterOsBool(c.disabled))
-    .map((c) => resolveBgpEffective(c, templates));
+  const active = await loadActiveBgpConnectionsWithTemplates(ctx);
   if (active.length === 0) {
     return makeFinding(meta, 'NOT_APPLICABLE', 'No active BGP connections configured.');
   }

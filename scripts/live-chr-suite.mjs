@@ -2343,59 +2343,38 @@ async function main() {
                 if (p['.id']) await r5Client.delete(`interface/wireguard/peers/${p['.id']}`);
               }
 
-              // 7) DELETE interface/wireguard: preview MUST strip public-key & redact private-key; real unredacted rollback restores exact keypair
-              const internalPlan = await prepareRollbackPlan(r5Client, {
-                rosPath: `interface/wireguard/${wgId}`,
-                httpMethod: 'DELETE',
-                payload: {},
-                shortId: 'wgrb0001',
-              });
+              // 7) DELETE interface/wireguard with exposed private-key MUST fail closed (SENSITIVE_ROLLBACK_BLOCKED)
+              // so plaintext private-key is never serialized into /system/scheduler on-event.
+              suite.assert(origWgPubKey.length > 0, 'Missing WireGuard public-key on r5');
+              let sensitiveBlocked = false;
+              try {
+                await prepareRollbackPlan(r5Client, {
+                  rosPath: `interface/wireguard/${wgId}`,
+                  httpMethod: 'DELETE',
+                  payload: {},
+                  shortId: 'wgrb0001',
+                });
+              } catch (err) {
+                sensitiveBlocked =
+                  err instanceof Error && err.message.includes('Refusing to serialize sensitive');
+              }
+              suite.assert(
+                sensitiveBlocked,
+                'Expected prepareRollbackPlan to block serializing WireGuard private-key into scheduler on-event'
+              );
               const planWgDel = await callTool(rwClient, 'mikrotik_plan_network_change', {
                 router_id: 'r5',
                 ros_path: `interface/wireguard/${wgId}`,
                 http_method: 'DELETE',
                 payload: {},
-                justification: 'Verify WireGuard interface DELETE rollback strips public-key',
+                justification: 'Verify WireGuard interface DELETE blocks sensitive rollback',
               });
               suite.assert(
-                planWgDel.ok,
-                `plan WG DELETE failed: ${JSON.stringify(planWgDel.data)}`
-              );
-              const wgPreview = String(planWgDel.data.rollback_script_preview);
-              suite.assert(
-                !wgPreview.includes('public-key='),
-                `WG DELETE rollback preview leaked read-only public-key: ${wgPreview}`
-              );
-              suite.assert(
-                wgPreview.includes('private-key=[REDACTED]'),
-                `WG DELETE rollback preview did not redact private-key: ${wgPreview}`
-              );
-
-              const applyWgDel = await callTool(rwClient, 'mikrotik_apply_planned_change', {
-                proposal_id: planWgDel.data.proposal_id,
-                confirmation_code: planWgDel.data.confirmation_code,
-                safemode_seconds: 30,
-              });
-              suite.assert(
-                applyWgDel.ok && applyWgDel.data.status === 'APPLIED_AND_VERIFIED',
-                'apply WG DELETE failed'
-              );
-
-              await scheduleAndRunRollback(
-                r5Client,
-                'mcp-safemode-wg-rb',
-                internalPlan.rollbackScript,
-                r5Mock
-              );
-              const restoredWg = await r5Client.print('interface/wireguard', {
-                query: ['=name=wg-mcp-live'],
-              });
-              suite.assert(
-                restoredWg.length === 1 && restoredWg[0]['public-key'] === origWgPubKey,
-                `Live WireGuard interface rollback failed to restore identical keypair! Got: ${JSON.stringify(restoredWg)}`
+                !planWgDel.ok && planWgDel.data.code === 'SENSITIVE_ROLLBACK_BLOCKED',
+                `Expected SENSITIVE_ROLLBACK_BLOCKED on WG DELETE, got: ${JSON.stringify(planWgDel.data)}`
               );
               return {
-                wg_keypair_restored_identical: true,
+                sensitive_rollback_blocked: true,
                 peer_rollback_restored: true,
                 private_key_redacted: true,
               };

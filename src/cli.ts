@@ -123,7 +123,14 @@ function installShutdownHooks(cleanup: () => Promise<void>): void {
       return;
     }
     shuttingDown = true;
-    void cleanup().finally(() => process.exit(0));
+    const forceTimer = setTimeout(() => process.exit(0), 2_000);
+    forceTimer.unref();
+    void cleanup()
+      .catch(() => undefined)
+      .finally(() => {
+        clearTimeout(forceTimer);
+        process.exit(0);
+      });
   };
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
@@ -156,7 +163,7 @@ async function launchServeTransport(
     await bundle.close();
   });
   process.stdin.once('end', () => {
-    void bundle.close();
+    void Promise.allSettled([mcpSrv.close(), bundle.close()]);
   });
 }
 

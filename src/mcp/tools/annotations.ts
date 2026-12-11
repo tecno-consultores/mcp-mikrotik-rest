@@ -17,6 +17,20 @@ const RO_OPEN_WORLD: ToolAnnotations = Object.freeze({
   openWorldHint: true,
 });
 
+const CONDITIONAL_MUTATE_LOCAL: ToolAnnotations = Object.freeze({
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: false,
+});
+
+const CONDITIONAL_MUTATE_OPEN_WORLD: ToolAnnotations = Object.freeze({
+  readOnlyHint: false,
+  destructiveHint: false,
+  idempotentHint: false,
+  openWorldHint: true,
+});
+
 export const MUTATION_TOOL_NAMES: ReadonlySet<string> = new Set([
   'mikrotik_plan_network_change',
   'mikrotik_apply_planned_change',
@@ -45,10 +59,10 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = Objec
   mikrotik_run_cis_audit: RO_LOCAL,
   mikrotik_check_fleet_cves: RO_OPEN_WORLD,
   mikrotik_router_triage_snapshot: RO_LOCAL,
-  mikrotik_diff_config: RO_LOCAL,
+  mikrotik_diff_config: CONDITIONAL_MUTATE_LOCAL,
   mikrotik_search_docs: RO_OPEN_WORLD,
   mikrotik_get_doc_topic: RO_OPEN_WORLD,
-  mikrotik_export_compliance_sarif: RO_OPEN_WORLD,
+  mikrotik_export_compliance_sarif: CONDITIONAL_MUTATE_OPEN_WORLD,
   mikrotik_plan_network_change: Object.freeze({
     readOnlyHint: false,
     destructiveHint: false,
@@ -67,7 +81,7 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = Objec
     idempotentHint: false,
     openWorldHint: false,
   }),
-  mikrotik_plan_poe_aware_upgrade: RO_LOCAL,
+  mikrotik_plan_poe_aware_upgrade: CONDITIONAL_MUTATE_OPEN_WORLD,
   mikrotik_plan_cis_remediation: Object.freeze({
     readOnlyHint: false,
     destructiveHint: false,

@@ -59,6 +59,8 @@ const DIFF_SCHEMA = z
     expected_baseline_sha256: strictNonEmptyString(128).optional(),
     save_golden_snapshot: STRICT_BOOL.optional(),
     write_sha256_sidecar: STRICT_BOOL.optional(),
+    allow_partial_snapshot: STRICT_BOOL.optional(),
+    force_overwrite_signed: STRICT_BOOL.optional(),
   })
   .strict();
 
@@ -304,6 +306,8 @@ export const SECURITY_AND_DOCS_TOOLS: readonly RegisteredToolSpec[] = [
           expected_baseline_sha256: { type: 'string' },
           save_golden_snapshot: { type: 'boolean' },
           write_sha256_sidecar: { type: 'boolean' },
+          allow_partial_snapshot: { type: 'boolean' },
+          force_overwrite_signed: { type: 'boolean' },
         },
       },
       outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_diff_config!,

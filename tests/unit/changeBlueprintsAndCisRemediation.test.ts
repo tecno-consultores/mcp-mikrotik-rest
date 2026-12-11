@@ -1752,9 +1752,9 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
       const rejected = outcomes.filter((o): o is PromiseRejectedResult => o.status === 'rejected');
       expect(rejected).toHaveLength(1);
       expect(rejected[0]?.reason).toBeInstanceOf(SafeModeError);
-      expect((rejected[0]?.reason as SafeModeError).code).toBe('PROPOSAL_NOT_FOUND');
+      expect((rejected[0]?.reason as SafeModeError).code).toBe('PROPOSAL_APPROVAL_IN_PROGRESS');
       expect((rejected[0]?.reason as SafeModeError).message).toBe(
-        'Proposal was already consumed concurrently.'
+        'Proposal is already awaiting approval or execution.'
       );
     } finally {
       await clients.closeAll();

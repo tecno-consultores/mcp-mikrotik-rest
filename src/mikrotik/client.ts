@@ -16,6 +16,7 @@ import {
   CircuitBreakerOpenError,
   RouterCircuitBreaker,
   isCircuitTrippingError,
+  isClientDisconnectedError,
   type CircuitBreakerSnapshot,
   type CircuitState,
   type RouterCircuitBreakerOptions,
@@ -30,11 +31,30 @@ export {
 
 const requestAbortSignalStorage = new AsyncLocalStorage<AbortSignal>();
 
+export const DEFAULT_CLEANUP_ABORT_TIMEOUT_MS = 5_000;
+
 export function runWithRequestAbortSignal<T>(
   signal: AbortSignal,
   fn: () => Promise<T>
 ): Promise<T> {
   return requestAbortSignalStorage.run(signal, fn);
+}
+
+export async function runWithoutRequestAbortSignal<T>(
+  fn: () => Promise<T>,
+  maxCleanupMs: number = DEFAULT_CLEANUP_ABORT_TIMEOUT_MS
+): Promise<T> {
+  const controller = new AbortController();
+  const timeoutErr = Object.assign(
+    new Error(`Cleanup operation timed out after ${maxCleanupMs}ms.`),
+    { code: 'ETIMEDOUT' }
+  );
+  const timer = setTimeout(() => controller.abort(timeoutErr), maxCleanupMs);
+  try {
+    return await requestAbortSignalStorage.run(controller.signal, fn);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 function composeAbortSignal(explicit?: AbortSignal): AbortSignal | undefined {
@@ -383,8 +403,27 @@ function isRetryableRestError(err: unknown): boolean {
   );
 }
 
-function sleepMs(ms: number): Promise<void> {
-  return new Promise((resolve) => setTimeout(resolve, ms));
+function readAbortReason(signal: AbortSignal): Error {
+  return signal.reason instanceof Error
+    ? signal.reason
+    : Object.assign(new Error('Client request aborted'), { code: 'CLIENT_DISCONNECTED' });
+}
+
+function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) {
+    return Promise.reject(readAbortReason(signal));
+  }
+  return new Promise((resolve, reject) => {
+    const onAbort = (): void => {
+      clearTimeout(timer);
+      reject(readAbortReason(signal!));
+    };
+    const timer = setTimeout(() => {
+      signal?.removeEventListener('abort', onAbort);
+      resolve();
+    }, ms);
+    signal?.addEventListener('abort', onAbort, { once: true });
+  });
 }
 
 export interface ClientTimeoutOverrides {
@@ -531,6 +570,10 @@ export class MikrotikRestClient {
   }
 
   private recordCircuitOutcomeOnError(err: unknown): void {
+    if (isClientDisconnectedError(err)) {
+      this.circuitBreaker.releaseHalfOpenProbe();
+      return;
+    }
     if (isCircuitTrippingError(err)) {
       this.circuitBreaker.recordFailure();
       return;
@@ -618,7 +661,7 @@ export class MikrotikRestClient {
       if (attempt >= maxAttempts || !isRetryableRestError(err)) {
         throw err;
       }
-      await sleepMs(RETRY_BASE_DELAY_MS * attempt);
+      await sleepMs(RETRY_BASE_DELAY_MS * attempt, params.signal);
       return this.executeWithRetry(params, maxAttempts, attempt + 1);
     }
   }

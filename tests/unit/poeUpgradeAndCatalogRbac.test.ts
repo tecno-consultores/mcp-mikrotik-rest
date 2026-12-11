@@ -165,8 +165,11 @@ describe('Task 8: PoE Upgrade Unknown Load, 25/5/9 vs 29/6/10 RBAC Surface, 6th 
     expect(ALL_TOOL_SPECS).toHaveLength(29);
     expect(MUTATION_TOOL_NAMES.size).toBe(4);
     expect(MUTATION_TOOL_NAMES.has('mikrotik_plan_poe_aware_upgrade')).toBe(false);
-    expect(TOOL_ANNOTATIONS.mikrotik_plan_poe_aware_upgrade?.readOnlyHint).toBe(true);
-    expect(TOOL_ANNOTATIONS.mikrotik_plan_poe_aware_upgrade?.idempotentHint).toBe(true);
+    expect(TOOL_ANNOTATIONS.mikrotik_plan_poe_aware_upgrade?.readOnlyHint).toBe(false);
+    expect(TOOL_ANNOTATIONS.mikrotik_plan_poe_aware_upgrade?.idempotentHint).toBe(false);
+    expect(TOOL_ANNOTATIONS.mikrotik_plan_poe_aware_upgrade?.openWorldHint).toBe(true);
+    expect(TOOL_ANNOTATIONS.mikrotik_diff_config?.readOnlyHint).toBe(false);
+    expect(TOOL_ANNOTATIONS.mikrotik_export_compliance_sarif?.readOnlyHint).toBe(false);
     expect(TOOLSET_PROFILES.full.has('mikrotik_plan_poe_aware_upgrade')).toBe(true);
     expect(TOOLSET_PROFILES['noc-l1'].has('mikrotik_plan_poe_aware_upgrade')).toBe(true);
     expect(TOOLSET_PROFILES['isp-bras'].has('mikrotik_plan_poe_aware_upgrade')).toBe(true);

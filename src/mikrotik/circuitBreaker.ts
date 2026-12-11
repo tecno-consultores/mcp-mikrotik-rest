@@ -83,6 +83,10 @@ function readErrorCode(err: unknown): string | undefined {
   return typeof code === 'string' ? code : undefined;
 }
 
+export function isClientDisconnectedError(err: unknown): boolean {
+  return readErrorCode(err) === 'CLIENT_DISCONNECTED';
+}
+
 export function isCircuitTrippingError(err: unknown): boolean {
   const code = readErrorCode(err);
   if (code !== undefined && NON_TRIPPING_ERROR_CODES.has(code)) {
@@ -164,6 +168,13 @@ export class RouterCircuitBreaker {
   recordNonTrippingResponse(): void {
     if (this.state === 'HALF_OPEN') {
       this.recordSuccess();
+    }
+  }
+
+  releaseHalfOpenProbe(nowMs?: number): void {
+    if (this.state === 'HALF_OPEN') {
+      this.state = 'OPEN';
+      this.openUntilMs = nowMs ?? this.now();
     }
   }
 

@@ -152,6 +152,16 @@ describe('CIS 36-Directive Comprehensive FAIL / NA / Edge Branch Coverage', () =
       // Dynamic ip/service entries (RouterOS 7.21+/7.25+ active www-ssl connections, ntp, discover)
       // must be excluded in CIS-1.04/1.05/1.06, and non-secret policy metadata preserved in evidence
       mock.state.singletons['system/resource']!.version = '7.25.2';
+      mock.state.tables.certificate = [
+        {
+          '.id': '*1',
+          name: 'rosgrid-ssl',
+          expired: 'false',
+          revoked: 'false',
+          'key-type': 'ec',
+          'key-size': '256',
+        },
+      ];
       mock.state.tables['ip/service'] = [
         {
           '.id': '*6',
@@ -190,6 +200,23 @@ describe('CIS 36-Directive Comprehensive FAIL / NA / Edge Branch Coverage', () =
       expect(dynBase.findings.find((f) => f.id === 'CIS-1.07')?.evidence[0]).toMatchObject({
         'password-authentication': 'yes',
       });
+
+      // Missing referenced certificate -> CIS-1.05 FAIL (fail-closed, never PASS)
+      mock.state.tables.certificate = [];
+      const missingCertBase = await runCisAudit(client, 'base');
+      expect(missingCertBase.findings.find((f) => f.id === 'CIS-1.05')?.status).toBe('FAIL');
+
+      // /certificate/print error -> CIS-1.05 FAIL_CLOSED; /routing/bgp/template error -> CIS-2.05/2.06 FAIL_CLOSED
+      mock.forcedStatusByPath.set('certificate/print', 403);
+      mock.forcedStatusByPath.set('routing/bgp/template/print', 403);
+      mock.state.tables['routing/bgp/connection'] = [
+        { '.id': '*1', name: 'isp-up', disabled: 'false', templates: 'isp-tpl' },
+      ];
+      const failClosedAll = await runCisAudit(client, 'all');
+      expect(failClosedAll.findings.find((f) => f.id === 'CIS-1.05')?.status).toBe('FAIL_CLOSED');
+      expect(failClosedAll.findings.find((f) => f.id === 'CIS-2.05')?.status).toBe('FAIL_CLOSED');
+      expect(failClosedAll.findings.find((f) => f.id === 'CIS-2.06')?.status).toBe('FAIL_CLOSED');
+      mock.forcedStatusByPath.clear();
     } finally {
       await reg.closeAll();
     }

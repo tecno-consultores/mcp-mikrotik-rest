@@ -1064,8 +1064,14 @@ function normalizeCacheTtlMs(raw: number | undefined): number {
   return Math.trunc(raw);
 }
 
+interface CachedRouterVersionEntry {
+  readonly version: string;
+  readonly expiresAtMs: number;
+}
+
 export class ConsoleSchemaInspector {
   private readonly cache = new Map<string, CachedMenuSchemaEntry>();
+  private readonly versionCache = new Map<string, CachedRouterVersionEntry>();
   private readonly maxEntries: number;
   private readonly ttlMs: number;
   private readonly now: () => number;
@@ -1082,6 +1088,41 @@ export class ConsoleSchemaInspector {
 
   clearCache(): void {
     this.cache.clear();
+    this.versionCache.clear();
+  }
+
+  private getCachedVersion(routerId: string): string | undefined {
+    const hit = this.versionCache.get(routerId);
+    if (!hit) {
+      return undefined;
+    }
+    if (this.now() >= hit.expiresAtMs) {
+      this.versionCache.delete(routerId);
+      return undefined;
+    }
+    return hit.version;
+  }
+
+  private async resolveCachedRouterOsVersion(
+    client: MikrotikRestClient,
+    explicitVersion?: string
+  ): Promise<string> {
+    const trimmed = explicitVersion?.trim();
+    if (trimmed) {
+      return trimmed;
+    }
+    const cachedVer = this.getCachedVersion(client.router.router_id);
+    if (cachedVer !== undefined) {
+      return cachedVer;
+    }
+    const liveVer = await resolveRouterOsVersion(client);
+    if (liveVer !== 'unknown') {
+      this.versionCache.set(client.router.router_id, {
+        version: liveVer,
+        expiresAtMs: this.now() + this.ttlMs,
+      });
+    }
+    return liveVer;
   }
 
   private getCached(cacheKey: string): MenuSchemaInspection | undefined {
@@ -1136,7 +1177,7 @@ export class ConsoleSchemaInspector {
     routerosVersion?: string
   ): Promise<MenuSchemaInspection> {
     const normalizedPath = normalizeInspectMenuPath(menuPath);
-    const resolvedVersion = await resolveRouterOsVersion(client, routerosVersion);
+    const resolvedVersion = await this.resolveCachedRouterOsVersion(client, routerosVersion);
     const cacheKey = `${client.router.router_id}::${resolvedVersion}::${normalizedPath}`;
     const cached = this.lookupCachedForVersion(cacheKey, resolvedVersion);
     if (cached !== undefined) {

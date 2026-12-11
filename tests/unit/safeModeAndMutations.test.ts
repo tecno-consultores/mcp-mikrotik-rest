@@ -362,7 +362,7 @@ describe('Safe Mode 60s & Two-Phase Mutation Planner', () => {
       expect(routeRb).not.toContain('ecmp=');
       expect(routeRb).not.toContain('hw-offloaded=');
 
-      // 2) /interface/wireguard DELETE rollback strips read-only public-key and redacts private-key in preview
+      // 2a) /interface/wireguard DELETE refuses to serialize plaintext private-key into scheduler on-event
       mock.state.tables['interface/wireguard'] = [
         {
           '.id': '*B01',
@@ -376,9 +376,32 @@ describe('Safe Mode 60s & Two-Phase Mutation Planner', () => {
           comment: 'wg-unit-test',
         },
       ];
+      await expect(
+        planner.planNetworkChange({
+          router_id: 'edge-01',
+          ros_path: 'interface/wireguard/*B01',
+          http_method: 'DELETE',
+          payload: {},
+          justification: 'Remove test WireGuard interface with exposed private-key',
+        })
+      ).rejects.toThrow(/Refusing to serialize sensitive attribute/);
+
+      // 2b) Least-privilege /interface/wireguard DELETE (private-key omitted by RouterOS) strips read-only public-key
+      mock.state.tables['interface/wireguard'] = [
+        {
+          '.id': '*B02',
+          name: 'wg-lab',
+          mtu: '1420',
+          'listen-port': '51820',
+          'public-key': 'BBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB=',
+          running: 'true',
+          disabled: 'false',
+          comment: 'wg-unit-test',
+        },
+      ];
       const wgDel = await planner.planNetworkChange({
         router_id: 'edge-01',
-        ros_path: 'interface/wireguard/*B01',
+        ros_path: 'interface/wireguard/*B02',
         http_method: 'DELETE',
         payload: {},
         justification: 'Remove test WireGuard interface',
@@ -388,8 +411,7 @@ describe('Safe Mode 60s & Two-Phase Mutation Planner', () => {
       expect(wgRb).toContain('name="wg-lab"');
       expect(wgRb).not.toContain('public-key=');
       expect(wgRb).not.toContain('running=');
-      expect(wgRb).toContain('private-key=[REDACTED]');
-      expect(wgRb).not.toContain('AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA=');
+      expect(wgRb).not.toContain('private-key=');
 
       // 3) /interface/wireguard/peers DELETE rollback PRESERVES writable public-key and strips runtime telemetry
       mock.state.tables['interface/wireguard/peers'] = [

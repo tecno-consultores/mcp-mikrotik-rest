@@ -576,6 +576,7 @@ export class MockRouterOsServer {
   exportTruncate4k = false;
   pingDropSizeThreshold: number | null = null;
   readonly forcedStatusByPath = new Map<string, number>();
+  readonly forcedDelayByPath = new Map<string, number>();
   readonly customPostHandlers = new Map<string, (body: Record<string, unknown>) => unknown>();
   private readonly policyDeniedPaths = new Set<string>();
 
@@ -867,6 +868,21 @@ export class MockRouterOsServer {
     if (this.simulateBlackoutOnPath === restPath) {
       req.socket.destroy(new Error('Simulated router network blackout'));
       return;
+    }
+
+    const forcedDelay = this.forcedDelayByPath.get(restPath);
+    if (forcedDelay !== undefined && forcedDelay > 0) {
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(resolve, forcedDelay);
+        timer.unref();
+        req.once('close', () => {
+          clearTimeout(timer);
+          resolve();
+        });
+      });
+      if (req.destroyed || res.destroyed || res.writableEnded) {
+        return;
+      }
     }
 
     if (this.oversizedResponsePath === restPath) {

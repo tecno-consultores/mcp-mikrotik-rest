@@ -2,8 +2,18 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import * as net from 'node:net';
-import { hasControlCharacters, REDACTED_VALUE, redactErrorMessage } from '../security/redactor.js';
-import { CANONICAL_SINGLETON_MENUS, MikrotikRestError, type MikrotikRestClient } from './client.js';
+import {
+  hasControlCharacters,
+  isSecretKey,
+  REDACTED_VALUE,
+  redactErrorMessage,
+} from '../security/redactor.js';
+import {
+  CANONICAL_SINGLETON_MENUS,
+  MikrotikRestError,
+  runWithoutRequestAbortSignal,
+  type MikrotikRestClient,
+} from './client.js';
 import {
   addSecondsToRouterOsClock,
   parseRouterOsBool,
@@ -23,14 +33,21 @@ export const DESTRUCTIVE_MUTATION_DENYLIST: readonly string[] = Object.freeze([
   'system/shutdown',
   'system/backup',
   'system/package',
+  'system/console',
+  'system/clock',
+  'system/routerboard/settings',
   'file',
   'console',
   'import',
   'system/script',
   'system/scheduler',
   'snmp/community',
+  'container',
   'container/envs',
   'ip/ipsec/key',
+  'tool/fetch',
+  'tool/e-mail',
+  'tool/sms',
 ]);
 
 export const FORBIDDEN_SCRIPT_PAYLOAD_ATTRS: ReadonlySet<string> = new Set([
@@ -38,11 +55,19 @@ export const FORBIDDEN_SCRIPT_PAYLOAD_ATTRS: ReadonlySet<string> = new Set([
   'down-script',
   'test-script',
   'lease-script',
+  'binding-script',
   'on-up',
   'on-down',
+  'on-login',
+  'on-logout',
+  'on-master',
+  'on-backup',
+  'on-fail',
   'script',
   'on-event',
 ]);
+
+const FORBIDDEN_SCRIPT_ATTR_RE = /^(?:on-[a-z0-9-]{1,64}|[a-z0-9-]{1,64}-script)$/;
 
 export const READONLY_RUNTIME_ATTRS: ReadonlySet<string> = new Set([
   '.id',
@@ -281,7 +306,17 @@ export function normalizeRouterOsId(rawId: string): string {
 }
 
 function isForbiddenScriptAttr(key: string): boolean {
-  return FORBIDDEN_SCRIPT_PAYLOAD_ATTRS.has(key.normalize('NFKC').toLowerCase());
+  const norm = key.normalize('NFKC').toLowerCase();
+  return FORBIDDEN_SCRIPT_PAYLOAD_ATTRS.has(norm) || FORBIDDEN_SCRIPT_ATTR_RE.test(norm);
+}
+
+function assertNotSensitiveRollbackAttr(key: string): void {
+  if (isSecretKey(key)) {
+    throw new SafeModeError(
+      'SENSITIVE_ROLLBACK_BLOCKED',
+      `Refusing to serialize sensitive attribute '${key}' into RouterOS Safe Mode rollback scheduler on-event.`
+    );
+  }
 }
 
 function assertNoForbiddenScriptAttrs(
@@ -511,6 +546,7 @@ function classifyUpdateRollbackKey(
   key: string
 ): { readonly kind: 'set' | 'unset'; readonly token: string } {
   assertValidAttrKey(key);
+  assertNotSensitiveRollbackAttr(key);
   if (Object.hasOwn(before, key) && before[key] !== undefined) {
     return { kind: 'set', token: formatUpdateRestoreToken(target.menuPath, key, before[key]) };
   }
@@ -776,6 +812,9 @@ function buildBaseDeleteAddCli(
       'NON_RECONSTRUCTIBLE_DELETE',
       `Entry '${target.itemId ?? target.menuPath}' has no reconstructible writable attributes for Safe Mode rollback.`
     );
+  }
+  for (const [key] of writableEntries) {
+    assertNotSensitiveRollbackAttr(key);
   }
   const attrs = writableEntries.map(([k, v]) => formatDeleteAttr(target.menuPath, k, v));
   return `/${target.menuPath} add ${attrs.join(' ')}`;
@@ -1221,6 +1260,7 @@ interface ArmedSchedulerRef {
   readonly schedulerName: string;
   readonly schedulerId: string;
   readonly safemodeSeconds: number;
+  readonly armedAtMs: number;
 }
 
 interface AppliedStepRecord {
@@ -1272,7 +1312,7 @@ async function disarmSchedulerBestEffort(
   schedulerId: string
 ): Promise<void> {
   try {
-    await client.delete(`system/scheduler/${schedulerId}`);
+    await runWithoutRequestAbortSignal(() => client.delete(`system/scheduler/${schedulerId}`));
   } catch {
     // Best-effort cleanup after definitive 4xx rejection
   }
@@ -1340,6 +1380,13 @@ function buildPingVerificationFields(
   return { verify_ping_target: target, ping_replies_received: pingReplies };
 }
 
+function runInOptionalSpan<T>(
+  span: { runInContext<R>(fn: () => R): R } | undefined,
+  fn: () => Promise<T>
+): Promise<T> {
+  return span ? span.runInContext(fn) : fn();
+}
+
 async function withSafeModeSpan<T>(
   client: MikrotikRestClient,
   stepsCount: number,
@@ -1356,7 +1403,7 @@ async function withSafeModeSpan<T>(
     'internal'
   );
   try {
-    const result = await fn();
+    const result = await runInOptionalSpan(span, fn);
     span?.end({
       status: 'ok',
       attributes: { 'mikrotik.circuit.state': client.getCircuitSnapshot().state },
@@ -1401,6 +1448,7 @@ export async function executeSafeModeMutation(
       schedulerName,
       schedulerId: armed.schedulerId,
       safemodeSeconds: options.safemodeSeconds,
+      armedAtMs,
     };
     const mutationResult = await applyArmedMutation(client, options.httpMethod, options.plan, ref);
     const verified = await verifyConnectivityAndDisarm(client, ref, {
@@ -1440,12 +1488,67 @@ function extractCommentMarker(comment: unknown): string | undefined {
   return typeof comment === 'string' ? COMMENT_MARKER_RE.exec(comment)?.[0] : undefined;
 }
 
-function findCreatedIdByCommentMarker(
+function findCreatedIdByFieldMatch(
   rows: readonly Record<string, unknown>[],
-  marker: string
+  field: string,
+  predicate: (value: string) => boolean
 ): string | undefined {
-  const match = rows.find((row) => typeof row.comment === 'string' && row.comment.includes(marker));
+  const match = rows.find((row) => typeof row[field] === 'string' && predicate(row[field]));
   return match && isRouterOsId(match['.id']) ? match['.id'] : undefined;
+}
+
+async function resolveLoggingActionCompensationId(
+  client: MikrotikRestClient,
+  payload: Record<string, unknown>
+): Promise<string> {
+  const name = readTrimmedStr(payload, 'name');
+  if (name.length === 0) {
+    throw new Error('Cannot resolve created .id for system/logging/action compensation.');
+  }
+  const rows = await client.print<Record<string, unknown>>('system/logging/action', {
+    proplist: ['.id', 'name'],
+  });
+  const found = findCreatedIdByFieldMatch(rows, 'name', (val) => val === name);
+  if (found === undefined) {
+    throw new Error(`Created logging action '${name}' not found for compensation.`);
+  }
+  return found;
+}
+
+async function resolveLoggingRuleCompensationId(
+  client: MikrotikRestClient,
+  payload: Record<string, unknown>
+): Promise<string> {
+  const marker = extractCommentMarker(payload.prefix);
+  if (marker === undefined) {
+    throw new Error('Cannot resolve created .id for system/logging compensation.');
+  }
+  const rows = await client.print<Record<string, unknown>>('system/logging', {
+    proplist: ['.id', 'prefix'],
+  });
+  const found = findCreatedIdByFieldMatch(rows, 'prefix', (val) => val.includes(marker));
+  if (found === undefined) {
+    throw new Error(`Created logging rule with marker '${marker}' not found for compensation.`);
+  }
+  return found;
+}
+
+async function resolveCommentMarkedCompensationId(
+  client: MikrotikRestClient,
+  record: AppliedStepRecord
+): Promise<string> {
+  const marker = extractCommentMarker(record.plan.effectivePayload.comment);
+  if (marker === undefined) {
+    throw new Error('Cannot resolve created .id for create compensation.');
+  }
+  const rows = await client.print<Record<string, unknown>>(record.plan.target.menuPath, {
+    proplist: ['.id', 'comment'],
+  });
+  const found = findCreatedIdByFieldMatch(rows, 'comment', (val) => val.includes(marker));
+  if (found === undefined) {
+    throw new Error(`Created entry with marker '${marker}' not found for compensation.`);
+  }
+  return found;
 }
 
 async function resolveCreatedCompensationId(
@@ -1456,18 +1559,14 @@ async function resolveCreatedCompensationId(
   if (directId !== undefined) {
     return directId;
   }
-  const marker = extractCommentMarker(record.plan.effectivePayload.comment);
-  if (marker === undefined) {
-    throw new Error('Cannot resolve created .id for create compensation.');
+  const menuPath = record.plan.target.menuPath;
+  if (menuPath === 'system/logging/action') {
+    return resolveLoggingActionCompensationId(client, record.plan.effectivePayload);
   }
-  const rows = await client.print<Record<string, unknown>>(record.plan.target.menuPath, {
-    proplist: ['.id', 'comment'],
-  });
-  const found = findCreatedIdByCommentMarker(rows, marker);
-  if (found === undefined) {
-    throw new Error(`Created entry with marker '${marker}' not found for compensation.`);
+  if (menuPath === 'system/logging') {
+    return resolveLoggingRuleCompensationId(client, record.plan.effectivePayload);
   }
-  return found;
+  return resolveCommentMarkedCompensationId(client, record);
 }
 
 async function compensateCreateStep(
@@ -1649,17 +1748,19 @@ async function compensateAppliedStepsLifo(
   client: MikrotikRestClient,
   appliedSteps: readonly AppliedStepRecord[]
 ): Promise<{ readonly compensatedCount: number; readonly failures: CompensationFailure[] }> {
-  let compensatedCount = 0;
-  const failures: CompensationFailure[] = [];
-  for (const rec of orderLifoWithAscendingOrderedDeletes(appliedSteps, (r) => r.plan)) {
-    const failure = await tryCompensateOneStep(client, rec);
-    if (failure === null) {
-      compensatedCount += 1;
-    } else {
-      failures.push(failure);
+  return runWithoutRequestAbortSignal(async () => {
+    let compensatedCount = 0;
+    const failures: CompensationFailure[] = [];
+    for (const rec of orderLifoWithAscendingOrderedDeletes(appliedSteps, (r) => r.plan)) {
+      const failure = await tryCompensateOneStep(client, rec);
+      if (failure === null) {
+        compensatedCount += 1;
+      } else {
+        failures.push(failure);
+      }
     }
-  }
-  return { compensatedCount, failures };
+    return { compensatedCount, failures };
+  });
 }
 
 async function handleMultiStepClientRejection(
@@ -1689,7 +1790,7 @@ async function handleMultiStepClientRejection(
       }
     );
   }
-  await disarmSchedulerStrict(client, ctx.ref);
+  await runWithoutRequestAbortSignal(() => disarmSchedulerStrict(client, ctx.ref));
   throw new SafeModeError(
     'SAFE_MODE_MULTI_STEP_COMPENSATED',
     `Multi-step mutation rejected at step ${ctx.failedStepIndex + 1} (${redactErrorMessage(ctx.triggerError)}); compensated ${comp.compensatedCount} prior step(s) via REST in LIFO order and disarmed scheduler '${ctx.ref.schedulerName}'.`,
@@ -1731,6 +1832,24 @@ async function applyOneMultiStep(
   }
 }
 
+const MIN_REMAINING_STEP_MARGIN_MS = 5_000;
+
+function assertRemainingSafemodeBudget(
+  ref: ArmedSchedulerRef,
+  stepIndex: number,
+  appliedCount: number
+): void {
+  const remainingMs = ref.safemodeSeconds * 1000 - (Date.now() - ref.armedAtMs);
+  if (remainingMs <= MIN_REMAINING_STEP_MARGIN_MS) {
+    throw makeRollbackTriggeredError(
+      `Remaining Safe Mode window (${Math.max(0, remainingMs)}ms) exhausted before step ${stepIndex + 1}`,
+      'Safe Mode window nearly elapsed',
+      ref,
+      { failed_step_index: stepIndex, applied_steps_count: appliedCount }
+    );
+  }
+}
+
 async function applyMultiStepArmedMutations(
   client: MikrotikRestClient,
   steps: readonly MultiStepExecutionStep[],
@@ -1738,6 +1857,7 @@ async function applyMultiStepArmedMutations(
 ): Promise<AppliedStepRecord[]> {
   const applied: AppliedStepRecord[] = [];
   for (let i = 0; i < steps.length; i += 1) {
+    assertRemainingSafemodeBudget(ref, i, applied.length);
     const step = steps[i]!;
     const result = await applyOneMultiStep(client, { step, stepIndex: i, applied, ref });
     applied.push({ stepIndex: i, httpMethod: step.httpMethod, plan: step.plan, result });
@@ -1768,6 +1888,7 @@ export async function executeMultiStepSafeMode(
       schedulerName,
       schedulerId: armed.schedulerId,
       safemodeSeconds: options.safemodeSeconds,
+      armedAtMs,
     };
     const appliedSteps = await applyMultiStepArmedMutations(client, options.steps, ref);
     const verified = await verifyConnectivityAndDisarm(client, ref, {
@@ -1929,17 +2050,19 @@ async function verifyConnectivityAndDisarm(
   opts: VerifyDisarmOptions
 ): Promise<VerifiedSafeModeOutcome> {
   const maxVerifyMs = computeVerifyBudgetMs(ref.safemodeSeconds, opts);
-  const startedAt = Date.now();
-  const identity = await fetchIdentityOrRollback(client, maxVerifyMs, ref);
-  const pingReplies = await runOptionalPingVerification(client, {
-    target: opts.verifyPingTarget,
-    remainingMs: Math.min(maxVerifyMs, Math.max(50, maxVerifyMs - (Date.now() - startedAt))),
-    ref,
-  });
-  await disarmSchedulerStrict(client, ref);
-  const routerIdentity = typeof identity.name === 'string' ? identity.name : client.router.name;
-  return {
-    routerIdentity,
-    ...(pingReplies !== undefined ? { pingReplies } : {}),
-  };
+  return runWithoutRequestAbortSignal(async () => {
+    const startedAt = Date.now();
+    const identity = await fetchIdentityOrRollback(client, maxVerifyMs, ref);
+    const pingReplies = await runOptionalPingVerification(client, {
+      target: opts.verifyPingTarget,
+      remainingMs: Math.min(maxVerifyMs, Math.max(50, maxVerifyMs - (Date.now() - startedAt))),
+      ref,
+    });
+    await disarmSchedulerStrict(client, ref);
+    const routerIdentity = typeof identity.name === 'string' ? identity.name : client.router.name;
+    return {
+      routerIdentity,
+      ...(pingReplies !== undefined ? { pingReplies } : {}),
+    };
+  }, maxVerifyMs + 5_000);
 }

@@ -175,6 +175,7 @@ describe('ConsoleSchemaInspector (/rest/console/inspect + LRU cache + static 7.1
       expect(subFail.attributes).toEqual([]);
 
       // 6. Version resolution fallback when system/resource fails or lacks version
+      inspector.clearCache();
       mock.forcedStatusByPath.set('system/resource', 500);
       mock.customPostHandlers.set('console/inspect', () => []);
       const unknownVer = await inspector.inspectMenu(client, 'ip/arp');

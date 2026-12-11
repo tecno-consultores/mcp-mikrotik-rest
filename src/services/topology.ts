@@ -200,13 +200,20 @@ function isActivePoeReading(reading: PoePortReading): boolean {
   return reading.powered || (reading.watts !== null && reading.watts > 0);
 }
 
+function hasIdentifiableNeighbor(edge: L2TopologyEdge): boolean {
+  return edge.neighbor_identity.trim().length > 0 || edge.neighbor_address.trim().length > 0;
+}
+
 function findUnknownPoeLoadPorts(
   poeMap: ReadonlyMap<string, PoePortReading>,
   edges: readonly L2TopologyEdge[]
 ): string[] {
   const unknown: string[] = [];
   for (const [portName, reading] of poeMap.entries()) {
-    if (isActivePoeReading(reading) && !edges.some((e) => edgeMatchesPoePort(e, portName))) {
+    const identified = edges.some(
+      (e) => edgeMatchesPoePort(e, portName) && hasIdentifiableNeighbor(e)
+    );
+    if (isActivePoeReading(reading) && !identified) {
       unknown.push(portName);
     }
   }
@@ -537,8 +544,13 @@ function peelParentWaves(
   return cycleDetected;
 }
 
-function isPureLeafProbe(probe: RouterUpgradeProbe): boolean {
-  return probe.poe_dependents.length === 0 && probe.unknown_poe_load_ports.length === 0;
+function isPureLeafProbe(probe: RouterUpgradeProbe, state: WavePeelState): boolean {
+  const inPlanDeps = state.depsByRouter.get(probe.router_id)?.length ?? 0;
+  return (
+    inPlanDeps === 0 &&
+    probe.poe_dependent_refs.length === 0 &&
+    probe.unknown_poe_load_ports.length === 0
+  );
 }
 
 function computeReverseDagWaves(probes: readonly RouterUpgradeProbe[]): {
@@ -554,7 +566,7 @@ function computeReverseDagWaves(probes: readonly RouterUpgradeProbe[]): {
     scheduled: new Set<string>(),
     waves: [],
   };
-  const leafIds = probes.filter(isPureLeafProbe).map((p) => p.router_id);
+  const leafIds = probes.filter((p) => isPureLeafProbe(p, state)).map((p) => p.router_id);
   if (leafIds.length > 0) {
     state.waves.push({ wave: 1, role: 'poe_leaves', router_ids: leafIds });
     for (const id of leafIds) {

@@ -285,6 +285,23 @@ function resolveExportTargetPath(filePath: string, baseDir?: string): string {
   return path.resolve(baseDir, filePath);
 }
 
+const FORBIDDEN_EXPORT_EXTENSIONS: ReadonlySet<string> = new Set(['.rsc', '.sha256', '.sig']);
+const ALLOWED_CONTAINED_EXPORT_EXTENSIONS: ReadonlySet<string> = new Set(['.sarif', '.json']);
+
+function assertExportFileExtension(resolvedTarget: string, requireContainedExt: boolean): void {
+  const ext = path.extname(resolvedTarget).toLowerCase();
+  if (FORBIDDEN_EXPORT_EXTENSIONS.has(ext)) {
+    throw new PathGuardError(
+      `Refusing to write compliance export to protected baseline extension '${ext}'.`
+    );
+  }
+  if (requireContainedExt && !ALLOWED_CONTAINED_EXPORT_EXTENSIONS.has(ext)) {
+    throw new PathGuardError(
+      `Compliance export output_file must end with .sarif or .json (got '${ext || 'none'}').`
+    );
+  }
+}
+
 export function writeComplianceExportFile(
   filePath: string,
   content: string,
@@ -293,6 +310,7 @@ export function writeComplianceExportFile(
   assertCleanExportPath(filePath);
   const resolved = resolveExportTargetPath(filePath, options.baseDir);
   assertBaseDirContainment(options.baseDir, resolved);
+  assertExportFileExtension(resolved, options.baseDir !== undefined);
   assertNoParentSymlinkPath(path.dirname(resolved));
   assertTargetNotSymlinkOrDir(resolved);
   const tmpPath = `${resolved}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
@@ -345,8 +363,15 @@ async function resolveRouterCertificates(
   try {
     const raw = await options.auditCertificates(client, routerId);
     return normalizeCertCallbackResult(raw);
-  } catch {
-    return [];
+  } catch (err) {
+    return [
+      {
+        router_id: routerId,
+        name: '__certificate_audit_error__',
+        severity: 'CRITICAL',
+        reason: `FAIL_CLOSED: Certificate audit collection failed (${redactErrorMessage(err)}).`,
+      },
+    ];
   }
 }
 

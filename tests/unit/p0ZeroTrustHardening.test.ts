@@ -276,14 +276,23 @@ describe('Task 3: P0 Zero-Trust security, IPv6 %zone CIDR, redactor precision & 
       const sidecar = `${first.path}.sha256`;
       expect(fs.existsSync(sidecar)).toBe(true);
 
-      // Add detached .sig to trigger STALE_DETACHED_SIGNATURE warning on overwrite
+      // Add detached .sig -> overwriting without forceOverwriteSigned fails closed
       fs.writeFileSync(`${first.path}.sig`, 'detached-signature-bytes', 'utf8');
 
       const v2Content = '/ip dns\nset servers=9.9.9.9\n';
+      expect(() =>
+        saveGoldenSnapshot({
+          baselinesDir: baseDir,
+          targetPath: 'edge-01.rsc',
+          content: v2Content,
+        })
+      ).toThrow(/force_overwrite_signed=true/);
+
       const v2 = saveGoldenSnapshot({
         baselinesDir: baseDir,
         targetPath: 'edge-01.rsc',
         content: v2Content,
+        forceOverwriteSigned: true,
       });
       const expectedV2Hash = crypto.createHash('sha256').update(v2Content, 'utf8').digest('hex');
       expect(v2.sha256_sidecar_path).toBe(sidecar);
@@ -296,6 +305,7 @@ describe('Task 3: P0 Zero-Trust security, IPv6 %zone CIDR, redactor precision & 
         targetPath: 'edge-01.rsc',
         content: '/ip dns\nset servers=8.8.8.8\n',
         writeSha256Sidecar: false,
+        forceOverwriteSigned: true,
       });
       expect(v3.sha256_sidecar_path).toBeUndefined();
       expect(fs.existsSync(sidecar)).toBe(false);

@@ -231,6 +231,8 @@ export const MUTATION_TOOLS: readonly RegisteredToolSpec[] = [
       const args = parseStrictToolArgs(RECONNECT_PPPOE_SCHEMA, rawArgs);
       const params: ReconnectPppoeParams = {
         ...(stripUndefinedKeys(args) as unknown as ReconnectPppoeParams),
+        approvalMode: ctx.inventory.runtimeConfig.approvalMode,
+        ...(ctx.requestHumanApproval ? { requestHumanApproval: ctx.requestHumanApproval } : {}),
         ...(ctx.principal ? { principal: ctx.principal } : {}),
       };
       const data = await ctx.mutationPlanner.reconnectPppoeSession(params);

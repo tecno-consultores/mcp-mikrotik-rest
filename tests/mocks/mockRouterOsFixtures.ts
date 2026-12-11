@@ -167,6 +167,20 @@ export function createDefaultMockState(): MockRouterState {
           'available-from': '10.10.0.0/24',
         },
       ],
+      certificate: [
+        {
+          '.id': '*1',
+          name: 'router-tls',
+          'common-name': 'edge-01.isp.local',
+          issuer: 'CorpCA',
+          'invalid-after': new Date(Date.now() + 180 * 86_400_000).toISOString(),
+          expired: 'false',
+          revoked: 'false',
+          trusted: 'true',
+          'key-type': 'ec',
+          'key-size': '256',
+        },
+      ],
       'snmp/community': [
         { '.id': '*1', name: 'secret-snmp-str', addresses: '10.10.0.0/24', security: 'private' },
       ],
@@ -306,6 +320,7 @@ export function createDefaultMockState(): MockRouterState {
           gateway: '198.51.100.1',
           'immediate-gw': '198.51.100.1%sfp-sfpplus1',
           active: 'true',
+          static: 'true',
           dynamic: 'false',
           disabled: 'false',
           distance: '1',
@@ -438,6 +453,7 @@ export function createDefaultMockState(): MockRouterState {
           'prefix-count': '920000',
         },
       ],
+      'routing/bgp/template': [],
       'routing/bgp/connection': [
         {
           '.id': '*1',

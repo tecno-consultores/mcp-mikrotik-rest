@@ -5,7 +5,11 @@ import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import type { FleetInventory } from '../config/inventory.js';
-import type { MikrotikRestClient } from '../mikrotik/client.js';
+import {
+  runWithoutRequestAbortSignal,
+  type MikrotikRestClient,
+  type PrintQueryOptions,
+} from '../mikrotik/client.js';
 import { parseRouterOsNumber } from '../mikrotik/normalizers.js';
 import { REDACTED_VALUE, redactSecrets, scrubSecretStrings } from '../security/redactor.js';
 import {
@@ -20,7 +24,11 @@ import { WriteGateDeniedError } from './topology.js';
 
 export type ConfigDiffSource = 'rest_snapshot' | 'export_file';
 
-export type BaselineIntegrityErrorCode = 'BASELINE_DIGEST_MISMATCH' | 'BASELINE_SIGNATURE_INVALID';
+export type BaselineIntegrityErrorCode =
+  | 'BASELINE_DIGEST_MISMATCH'
+  | 'BASELINE_SIGNATURE_INVALID'
+  | 'BASELINE_PARTIAL_SNAPSHOT'
+  | 'BASELINE_SIGNED_OVERWRITE_BLOCKED';
 
 export class BaselineIntegrityError extends Error {
   readonly code: BaselineIntegrityErrorCode;
@@ -42,6 +50,8 @@ export interface SaveGoldenSnapshotOptions {
   readonly targetPath: string;
   readonly content: string;
   readonly writeSha256Sidecar?: boolean;
+  readonly allowPartialSnapshot?: boolean;
+  readonly forceOverwriteSigned?: boolean;
 }
 
 export interface SavedGoldenSnapshotResult {
@@ -62,6 +72,8 @@ export interface DiffConfigParams {
   readonly baseline_pubkey_path?: string;
   readonly save_golden_snapshot?: boolean;
   readonly write_sha256_sidecar?: boolean;
+  readonly allow_partial_snapshot?: boolean;
+  readonly force_overwrite_signed?: boolean;
 }
 
 const EXPORT_TRUNCATION_THRESHOLD_BYTES = 4096;
@@ -148,14 +160,36 @@ function renderSection(title: string, data: unknown): string {
   return lines.join('\n');
 }
 
-const SNAPSHOT_SECTIONS: readonly {
+const STATIC_ROUTE_SNAPSHOT_PROPLIST: readonly string[] = Object.freeze([
+  'dst-address',
+  'gateway',
+  'routing-table',
+  'distance',
+  'scope',
+  'target-scope',
+  'blackhole',
+  'disabled',
+  'comment',
+  'vrf-interface',
+  'pref-src',
+  'check-gateway',
+]);
+
+interface SnapshotSectionSpec {
   readonly menu: string;
   readonly kind: 'singleton' | 'table';
-}[] = [
+  readonly printOptions?: PrintQueryOptions;
+}
+
+const SNAPSHOT_SECTIONS: readonly SnapshotSectionSpec[] = [
   { menu: 'system/identity', kind: 'singleton' },
   { menu: 'interface', kind: 'table' },
   { menu: 'ip/address', kind: 'table' },
-  { menu: 'ip/route', kind: 'table' },
+  {
+    menu: 'ip/route',
+    kind: 'table',
+    printOptions: { query: ['=static=true'], proplist: STATIC_ROUTE_SNAPSHOT_PROPLIST },
+  },
   { menu: 'ip/firewall/filter', kind: 'table' },
   { menu: 'ip/firewall/nat', kind: 'table' },
   { menu: 'ip/firewall/raw', kind: 'table' },
@@ -168,20 +202,26 @@ const SNAPSHOT_SECTIONS: readonly {
 
 async function fetchSnapshotSection(
   client: MikrotikRestClient,
-  spec: { readonly menu: string; readonly kind: 'singleton' | 'table' }
-): Promise<{ readonly ok: boolean; readonly text: string }> {
+  spec: SnapshotSectionSpec
+): Promise<{ readonly menu: string; readonly ok: boolean; readonly text: string }> {
   try {
     const data =
       spec.kind === 'singleton'
         ? await client.get<Record<string, unknown>>(spec.menu)
-        : await client.print<Record<string, unknown>>(spec.menu);
-    return { ok: true, text: renderSection(spec.menu, data) };
+        : await client.print<Record<string, unknown>>(spec.menu, spec.printOptions);
+    return { menu: spec.menu, ok: true, text: renderSection(spec.menu, data) };
   } catch {
-    return { ok: false, text: `${formatRouterOsSectionHeader(spec.menu)}\n# unavailable` };
+    return {
+      menu: spec.menu,
+      ok: false,
+      text: `${formatRouterOsSectionHeader(spec.menu)}\n# unavailable`,
+    };
   }
 }
 
-export async function captureReadonlyRestSnapshot(client: MikrotikRestClient): Promise<string> {
+async function captureReadonlyRestSnapshotDetailed(
+  client: MikrotikRestClient
+): Promise<{ readonly snapshot: string; readonly warnings: readonly string[] }> {
   const results = await Promise.all(
     SNAPSHOT_SECTIONS.map((spec) => fetchSnapshotSection(client, spec))
   );
@@ -190,7 +230,17 @@ export async function captureReadonlyRestSnapshot(client: MikrotikRestClient): P
       `Failed to capture any REST configuration snapshot section from router '${client.router.router_id}'.`
     );
   }
-  return scrubSecretStrings(results.map((r) => r.text).join('\n\n'));
+  const warnings = results
+    .filter((r) => !r.ok)
+    .map((r) => `SNAPSHOT_SECTION_UNAVAILABLE:${r.menu}`);
+  return {
+    snapshot: scrubSecretStrings(results.map((r) => r.text).join('\n\n')),
+    warnings,
+  };
+}
+
+export async function captureReadonlyRestSnapshot(client: MikrotikRestClient): Promise<string> {
+  return (await captureReadonlyRestSnapshotDetailed(client)).snapshot;
 }
 
 const SNMP_NAME_QUOTED_RE = /(\bname=)"[^"]*"/g;
@@ -229,18 +279,36 @@ function stripVolatileExportHeaders(rawRsc: string): string {
   return scrubSecretStrings(out.join('\n').trim());
 }
 
+async function removeTempExportByName(
+  client: MikrotikRestClient,
+  ephemeralBase: string
+): Promise<void> {
+  for (const name of [`${ephemeralBase}.rsc`, `flash/${ephemeralBase}.rsc`]) {
+    try {
+      await client.postCommand('file/remove', { numbers: name });
+      return;
+    } catch {
+      // Try alternate flash/ prefix
+    }
+  }
+}
+
 async function deleteTempExportFile(
   client: MikrotikRestClient,
-  fileId: string | undefined
+  fileId: string | undefined,
+  ephemeralBase: string
 ): Promise<void> {
-  if (!fileId) {
-    return;
-  }
-  try {
-    await client.delete(`file/${fileId}`);
-  } catch {
-    // Best-effort cleanup in finally block
-  }
+  await runWithoutRequestAbortSignal(async () => {
+    if (fileId) {
+      try {
+        await client.delete(`file/${fileId}`);
+        return;
+      } catch {
+        // Fall through to remove-by-name cleanup
+      }
+    }
+    await removeTempExportByName(client, ephemeralBase);
+  });
 }
 
 function buildExportWarnings(rawContents: string, reportedSize: number | null): readonly string[] {
@@ -298,7 +366,7 @@ async function captureExportFileSnapshot(
     fileId = parsed.fileId;
     return { snapshot: stripVolatileExportHeaders(parsed.rawContents), warnings: parsed.warnings };
   } finally {
-    await deleteTempExportFile(client, fileId);
+    await deleteTempExportFile(client, fileId, ephemeralBase);
   }
 }
 
@@ -731,6 +799,7 @@ function prepareContainedWriteTarget(
 }
 
 function writeAtomicSecureFile0600(targetPath: string, bytes: Buffer): void {
+  assertNotExistingDirectory(targetPath);
   const tmpPath = `${targetPath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   try {
     writeSecureFile0600(tmpPath, bytes);
@@ -778,13 +847,32 @@ function collectGoldenSaveWarnings(resolvedTarget: string): readonly string[] {
   return [];
 }
 
+function assertGoldenSnapshotGuards(
+  resolvedTarget: string,
+  options: SaveGoldenSnapshotOptions
+): void {
+  if (options.allowPartialSnapshot !== true && options.content.includes('\n# unavailable')) {
+    throw new BaselineIntegrityError(
+      'BASELINE_PARTIAL_SNAPSHOT',
+      'Refusing to overwrite golden snapshot with partial (# unavailable) sections; pass allow_partial_snapshot=true to override.'
+    );
+  }
+  if (options.forceOverwriteSigned !== true && fs.existsSync(`${resolvedTarget}.sig`)) {
+    throw new BaselineIntegrityError(
+      'BASELINE_SIGNED_OVERWRITE_BLOCKED',
+      `Refusing to overwrite signed golden snapshot '${path.basename(resolvedTarget)}' while detached .sig exists; pass force_overwrite_signed=true to override.`
+    );
+  }
+}
+
 export function saveGoldenSnapshot(options: SaveGoldenSnapshotOptions): SavedGoldenSnapshotResult {
   const { realRoot, resolvedTarget } = prepareContainedWriteTarget(
     options.baselinesDir,
     options.targetPath
   );
+  assertGoldenSnapshotGuards(resolvedTarget, options);
   const bytes = Buffer.from(options.content, 'utf8');
-  writeSecureFile0600(resolvedTarget, bytes);
+  writeAtomicSecureFile0600(resolvedTarget, bytes);
   const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
   const sha256SidecarPath = syncGoldenSha256Sidecar(
     realRoot,
@@ -882,25 +970,47 @@ function resolveSaveTargetPath(
   return target;
 }
 
+function buildSaveGoldenOptions(
+  baselinesDir: string,
+  targetPath: string,
+  content: string,
+  params: DiffConfigParams
+): SaveGoldenSnapshotOptions {
+  return {
+    baselinesDir,
+    targetPath,
+    content,
+    ...(params.write_sha256_sidecar !== undefined
+      ? { writeSha256Sidecar: params.write_sha256_sidecar }
+      : {}),
+    ...(params.allow_partial_snapshot !== undefined
+      ? { allowPartialSnapshot: params.allow_partial_snapshot }
+      : {}),
+    ...(params.force_overwrite_signed !== undefined
+      ? { forceOverwriteSigned: params.force_overwrite_signed }
+      : {}),
+  };
+}
+
 function saveRouterGoldenSnapshot(
   inventory: FleetInventory,
   routerId: string,
   params: DiffConfigParams,
   captured: CapturedSnapshot
 ): SavedGoldenSnapshotResult {
+  if (!inventory.canMutateRouter(routerId)) {
+    throw new WriteGateDeniedError(
+      `save_golden_snapshot=true requires MIKROTIK_ENABLE_MUTATIONS=true and router allow_writes=true for '${routerId}'.`
+    );
+  }
   const baselinesDir = inventory.runtimeConfig.baselinesDir;
   if (!baselinesDir) {
     throw new Error('MIKROTIK_BASELINES_DIR must be configured to save golden snapshots.');
   }
   const targetPath = resolveSaveTargetPath(inventory, routerId, params);
-  return saveGoldenSnapshot({
-    baselinesDir,
-    targetPath,
-    content: captured.snapshot,
-    ...(params.write_sha256_sidecar !== undefined
-      ? { writeSha256Sidecar: params.write_sha256_sidecar }
-      : {}),
-  });
+  return saveGoldenSnapshot(
+    buildSaveGoldenOptions(baselinesDir, targetPath, captured.snapshot, params)
+  );
 }
 
 function buildSavedSnapshotResponse(
@@ -932,7 +1042,7 @@ async function captureConfigSnapshot(
   if (source === 'export_file') {
     return captureExportFileSnapshot(inventory, client);
   }
-  return { snapshot: await captureReadonlyRestSnapshot(client), warnings: [] };
+  return captureReadonlyRestSnapshotDetailed(client);
 }
 
 export async function diffRouterConfig(

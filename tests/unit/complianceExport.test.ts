@@ -632,18 +632,20 @@ describe('Compliance Export (SARIF 2.1.0, RoSGrid Federation Bundle v1, and atom
       expect(filteredDoc.routers[0]?.cis?.profile).toBe('base');
       expect(filteredDoc.routers[0]?.cves.feed_source).toBe('disabled');
 
-      // 3) auditCertificates callback throwing degrades cleanly to [] without spurious findings
-      const resilient = await exportFleetCompliance(inv, clients, {
+      // 3) auditCertificates callback throwing fails closed with CRITICAL synthetic finding
+      const failClosedCert = await exportFleetCompliance(inv, clients, {
         format: 'sarif',
         router_id: 'corp-02',
         auditCertificates: async () => {
           throw new Error('HTTP 403 /certificate unavailable');
         },
       });
-      expect(resilient.routers_evaluated).toBe(1);
-      expect(resilient.findings_count).toBe(0);
-      expect(resilient.summary.cert_critical_total).toBe(0);
-      expect((resilient.document as unknown as SarifDoc).runs[0]?.results).toEqual([]);
+      expect(failClosedCert.routers_evaluated).toBe(1);
+      expect(failClosedCert.findings_count).toBe(1);
+      expect(failClosedCert.summary.cert_critical_total).toBe(1);
+      expect(
+        (failClosedCert.document as unknown as SarifDoc).runs[0]?.results[0]?.message.text
+      ).toContain('FAIL_CLOSED');
 
       // 4) No auditCertificates and no static cert findings produces clean empty certificates list
       const noCertBundle = await exportFleetCompliance(inv, clients, {

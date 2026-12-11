@@ -115,9 +115,23 @@ describe('Adversarial Security Suite', () => {
     for (const bad of ['line1\n/system reboot', 'a\rb', 'null\x00byte', 'ctrl\x1b']) {
       expect(() => escapeRouterOsCliValue(bad)).toThrow(SafeModeError);
     }
-    expect(DESTRUCTIVE_MUTATION_DENYLIST).toHaveLength(17);
+    expect(DESTRUCTIVE_MUTATION_DENYLIST).toHaveLength(24);
     for (const denied of DESTRUCTIVE_MUTATION_DENYLIST) {
       expect(() => validateMutationTarget(denied, 'PUT', { name: 'x' })).toThrow(SafeModeError);
+    }
+    for (const scriptAttr of [
+      'on-login',
+      'on-logout',
+      'binding-script',
+      'on-master',
+      'on-backup',
+      'on-fail',
+      'on-custom-trigger',
+      'dhcp-script',
+    ]) {
+      expect(() =>
+        validateMutationTarget('tool/netwatch', 'PUT', { [scriptAttr]: '/system reboot' })
+      ).toThrow(SafeModeError);
     }
     expect(() => validateMutationTarget('ip/address', 'POST', { address: '1.2.3.4/32' })).toThrow(
       SafeModeError

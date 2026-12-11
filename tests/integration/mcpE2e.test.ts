@@ -70,8 +70,13 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
     try {
       const toolsRes = await client.listTools();
       expect(toolsRes.tools).toHaveLength(25);
+      const conditionalMutateTools = new Set([
+        'mikrotik_diff_config',
+        'mikrotik_export_compliance_sarif',
+        'mikrotik_plan_poe_aware_upgrade',
+      ]);
       for (const t of toolsRes.tools) {
-        expect(t.annotations?.readOnlyHint).toBe(true);
+        expect(t.annotations?.readOnlyHint).toBe(!conditionalMutateTools.has(t.name));
         expect(t.annotations?.destructiveHint).toBe(false);
       }
 

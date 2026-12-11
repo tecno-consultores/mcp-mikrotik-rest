@@ -32,6 +32,8 @@ import { WriteGateDeniedError } from './topology.js';
 
 const PROPOSAL_TTL_MS = 5 * 60 * 1000;
 const MAX_ACTIVE_PROPOSALS = 100;
+const MAX_PROPOSALS_PER_PRINCIPAL = 25;
+const ROUTEROS_ID_RE = /^\*[0-9A-Fa-f]+$/;
 
 export type PlanMode = 'single_step' | 'multi_step' | 'blueprint';
 
@@ -116,6 +118,8 @@ export interface ReconnectPppoeParams {
   readonly pppoe_username: string;
   readonly reason: string;
   readonly confirm?: boolean;
+  readonly approvalMode?: ApprovalMode;
+  readonly requestHumanApproval?: HumanApprovalCallback;
   readonly actor?: MutationActorMetadata;
   readonly principal?: ScopedPrincipal;
 }
@@ -627,7 +631,7 @@ function buildDisconnectResponse(
   params: ReconnectPppoeParams,
   sessionId: string,
   sessionsCount: number,
-  actor?: MutationActorMetadata
+  extra: { readonly actor?: MutationActorMetadata; readonly approval?: ApprovalOutcome }
 ): Record<string, unknown> {
   return {
     status: 'DISCONNECTED',
@@ -639,9 +643,39 @@ function buildDisconnectResponse(
     matching_sessions_count: sessionsCount,
     ...pickDefined({
       additional_sessions_present: sessionsCount > 1 ? true : undefined,
-      actor,
+      actor: extra.actor,
+      approval_method: extra.approval?.approvalMethod,
+      operator_note: extra.approval?.operatorNote,
     }),
   };
+}
+
+function buildReconnectApprovalSummary(
+  params: ReconnectPppoeParams,
+  sessionId: string,
+  actor?: MutationActorMetadata
+): ApprovalProposalSummary {
+  return {
+    proposal_id: `pppoe-${sessionId}`,
+    router_id: params.router_id,
+    plan_mode: 'single_step',
+    justification: params.reason,
+    safemode_seconds: 0,
+    steps_count: 1,
+    rest_paths: [`ppp/active/${sessionId}`],
+    rollback_script_preview: `# Disconnect active PPPoE session '${params.pppoe_username}' (${sessionId})`,
+    ...(actor !== undefined ? { actor } : {}),
+  };
+}
+
+function assertValidSessionRouterOsId(rawId: unknown): string {
+  if (typeof rawId !== 'string' || !ROUTEROS_ID_RE.test(rawId)) {
+    throw new SafeModeError(
+      'INVALID_ITEM_ID',
+      'Active PPPoE session returned invalid RouterOS .id.'
+    );
+  }
+  return rawId;
 }
 
 function buildStoredBase(
@@ -717,6 +751,8 @@ async function executeMultiStepProposal(
 
 export class MutationPlanner {
   private readonly proposals = new Map<string, StoredProposal>();
+  private readonly pendingApproval = new Set<string>();
+  private readonly routerLocks = new Map<string, Promise<void>>();
   private readonly inventory: FleetInventory;
   private readonly clients: MikrotikClientRegistry;
   private readonly schemaInspector: ConsoleSchemaInspector;
@@ -731,6 +767,25 @@ export class MutationPlanner {
     this.clients = clients;
     this.schemaInspector = options.schemaInspector ?? new ConsoleSchemaInspector();
     this.defaultApprovalMode = options.approvalMode ?? inventory.runtimeConfig.approvalMode;
+  }
+
+  private async withRouterLock<T>(routerId: string, fn: () => Promise<T>): Promise<T> {
+    const prev = this.routerLocks.get(routerId) ?? Promise.resolve();
+    let release!: () => void;
+    const current = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    const queued = prev.then(() => current);
+    this.routerLocks.set(routerId, queued);
+    await prev;
+    try {
+      return await fn();
+    } finally {
+      release();
+      if (this.routerLocks.get(routerId) === queued) {
+        this.routerLocks.delete(routerId);
+      }
+    }
   }
 
   private assertWriteAuthorized(routerId: string, principal?: ScopedPrincipal): void {
@@ -750,13 +805,38 @@ export class MutationPlanner {
     }
   }
 
-  private assertCapacity(): void {
+  private countPrincipalProposals(principalId: string): number {
+    let count = 0;
+    for (const entry of this.proposals.values()) {
+      if (entry.plannedBy?.principal_id === principalId) {
+        count += 1;
+      }
+    }
+    return count;
+  }
+
+  private assertCapacity(principalId?: string): void {
     if (this.proposals.size >= MAX_ACTIVE_PROPOSALS) {
       throw new SafeModeError(
         'PROPOSAL_CAPACITY_EXCEEDED',
         `Maximum of ${MAX_ACTIVE_PROPOSALS} concurrent active proposals reached.`
       );
     }
+    if (
+      principalId !== undefined &&
+      this.countPrincipalProposals(principalId) >= MAX_PROPOSALS_PER_PRINCIPAL
+    ) {
+      throw new SafeModeError(
+        'PROPOSAL_CAPACITY_EXCEEDED',
+        `Principal '${principalId}' reached maximum of ${MAX_PROPOSALS_PER_PRINCIPAL} concurrent active proposals.`
+      );
+    }
+  }
+
+  private storeProposalWithQuota(entry: StoredProposal, nowMs: number): void {
+    this.purgeExpired(nowMs);
+    this.assertCapacity(entry.plannedBy?.principal_id);
+    this.proposals.set(entry.proposalId, entry);
   }
 
   private validateOptionalPingTarget(target: string | undefined): void {
@@ -784,12 +864,15 @@ export class MutationPlanner {
       params.routeros_version
     );
     enforceStrictSchemaIfRequested(params.strict_schema_validation, schemaValidation);
-    this.proposals.set(meta.proposalId, {
-      ...buildStoredBase(params.router_id, params.justification, meta, params.verify_ping_target),
-      planMode: 'single_step',
-      httpMethod: single.httpMethod,
-      plan,
-    });
+    this.storeProposalWithQuota(
+      {
+        ...buildStoredBase(params.router_id, params.justification, meta, params.verify_ping_target),
+        planMode: 'single_step',
+        httpMethod: single.httpMethod,
+        plan,
+      },
+      meta.expiresAtMs - PROPOSAL_TTL_MS
+    );
     return {
       status: 'PLANNED',
       router_mutated: false,
@@ -866,13 +949,16 @@ export class MutationPlanner {
       readonly rollbackPlan: BuiltMultiStepRollbackPlan;
     }
   ): void {
-    this.proposals.set(meta.proposalId, {
-      ...buildStoredBase(params.router_id, params.justification, meta, params.verify_ping_target),
-      planMode: built.planMode,
-      ...(built.blueprint !== undefined ? { blueprint: built.blueprint } : {}),
-      steps: built.execSteps,
-      combinedRollbackScript: built.rollbackPlan.combinedRollbackScript,
-    });
+    this.storeProposalWithQuota(
+      {
+        ...buildStoredBase(params.router_id, params.justification, meta, params.verify_ping_target),
+        planMode: built.planMode,
+        ...(built.blueprint !== undefined ? { blueprint: built.blueprint } : {}),
+        steps: built.execSteps,
+        combinedRollbackScript: built.rollbackPlan.combinedRollbackScript,
+      },
+      meta.expiresAtMs - PROPOSAL_TTL_MS
+    );
   }
 
   private async planBatchInternal(
@@ -945,9 +1031,9 @@ export class MutationPlanner {
     this.assertWriteAuthorized(params.router_id, params.principal);
     this.validateOptionalPingTarget(params.verify_ping_target);
     const mode = detectPlanMode(params);
-    this.purgeExpired(nowMs);
-    this.assertCapacity();
     const meta = this.allocateProposalMeta(params, nowMs);
+    this.purgeExpired(nowMs);
+    this.assertCapacity(meta.actor?.principal_id);
     if (mode === 'single_step') {
       return await this.planSingleStepInternal(params, meta);
     }
@@ -976,9 +1062,23 @@ export class MutationPlanner {
     return entry;
   }
 
-  private consumeProposalAtomically(proposalId: string): void {
-    if (!this.proposals.delete(proposalId)) {
+  private reserveProposalForApproval(proposalId: string): void {
+    if (this.pendingApproval.has(proposalId)) {
+      throw new SafeModeError(
+        'PROPOSAL_APPROVAL_IN_PROGRESS',
+        'Proposal is already awaiting approval or execution.'
+      );
+    }
+    this.pendingApproval.add(proposalId);
+  }
+
+  private consumeProposalAtomically(proposalId: string, effectiveNowMs: number): void {
+    const entry = this.proposals.get(proposalId);
+    if (!entry || !this.proposals.delete(proposalId)) {
       throw new SafeModeError('PROPOSAL_NOT_FOUND', 'Proposal was already consumed concurrently.');
+    }
+    if (entry.expiresAtMs <= effectiveNowMs) {
+      throw new SafeModeError('PROPOSAL_EXPIRED', 'Proposal expired while awaiting approval.');
     }
   }
 
@@ -1013,16 +1113,24 @@ export class MutationPlanner {
     if (params.dry_run === true) {
       return buildDryRunResponse(entry, safemodeSeconds);
     }
-    const approvalMode = this.resolveApplyApprovalMode(params.approvalMode);
-    const approvalSummary = buildApprovalSummary(entry, safemodeSeconds);
-    const approval = await enforceApprovalPolicy(
-      approvalMode,
-      params.requestHumanApproval,
-      approvalSummary
-    );
-    this.consumeProposalAtomically(entry.proposalId);
-    const appliedBy = resolveActorMetadata(params.principal, params.actor);
-    return this.executeProposalMutation(entry, safemodeSeconds, approval, appliedBy);
+    this.reserveProposalForApproval(entry.proposalId);
+    const approvalStartWallMs = Date.now();
+    try {
+      const approvalMode = this.resolveApplyApprovalMode(params.approvalMode);
+      const approval = await enforceApprovalPolicy(
+        approvalMode,
+        params.requestHumanApproval,
+        buildApprovalSummary(entry, safemodeSeconds)
+      );
+      const effectiveConsumeNowMs = nowMs + Math.max(0, Date.now() - approvalStartWallMs);
+      this.consumeProposalAtomically(entry.proposalId, effectiveConsumeNowMs);
+      const appliedBy = resolveActorMetadata(params.principal, params.actor);
+      return await this.withRouterLock(entry.routerId, () =>
+        this.executeProposalMutation(entry, safemodeSeconds, approval, appliedBy)
+      );
+    } finally {
+      this.pendingApproval.delete(entry.proposalId);
+    }
   }
 
   private async loadAuditReportForCis(
@@ -1086,6 +1194,28 @@ export class MutationPlanner {
     };
   }
 
+  private async executePppoeDisconnect(
+    params: ReconnectPppoeParams,
+    sessionId: string,
+    sessionsCount: number,
+    actor?: MutationActorMetadata
+  ): Promise<Record<string, unknown>> {
+    const approvalMode = this.resolveApplyApprovalMode(params.approvalMode);
+    const approval = await enforceApprovalPolicy(
+      approvalMode,
+      params.requestHumanApproval,
+      buildReconnectApprovalSummary(params, sessionId, actor)
+    );
+    return this.withRouterLock(params.router_id, async () => {
+      const client = this.clients.getClient(params.router_id);
+      await client.delete(`ppp/active/${sessionId}`);
+      return buildDisconnectResponse(params, sessionId, sessionsCount, {
+        ...(actor !== undefined ? { actor } : {}),
+        approval,
+      });
+    });
+  }
+
   async reconnectPppoeSession(params: ReconnectPppoeParams): Promise<Record<string, unknown>> {
     this.assertWriteAuthorized(params.router_id, params.principal);
     const actor = resolveActorMetadata(params.principal, params.actor);
@@ -1094,7 +1224,7 @@ export class MutationPlanner {
       query: [`=name=${params.pppoe_username}`],
     });
     const session = sessions[0];
-    if (!session || typeof session['.id'] !== 'string') {
+    if (!session || session['.id'] === undefined) {
       return {
         status: 'SESSION_NOT_FOUND',
         router_id: params.router_id,
@@ -1103,10 +1233,10 @@ export class MutationPlanner {
         ...pickDefined({ actor }),
       };
     }
+    const sessionId = assertValidSessionRouterOsId(session['.id']);
     if (params.confirm !== true) {
       return this.buildReconnectPreview(params, sessions, actor);
     }
-    await client.delete(`ppp/active/${session['.id']}`);
-    return buildDisconnectResponse(params, session['.id'], sessions.length, actor);
+    return this.executePppoeDisconnect(params, sessionId, sessions.length, actor);
   }
 }

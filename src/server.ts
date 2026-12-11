@@ -1445,17 +1445,30 @@ export async function startStatelessHttpMcpServer(
     toolset_profile: bundle.ctx.inventory.runtimeConfig.toolsetProfile,
     approval_mode: bundle.ctx.inventory.runtimeConfig.approvalMode,
   });
-  let closed = false;
+  let closePromise: Promise<void> | null = null;
+  const performClose = async (): Promise<void> => {
+    httpServer.closeIdleConnections();
+    await new Promise<void>((resolve) => {
+      const drainTimer = setTimeout(() => {
+        httpServer.closeAllConnections();
+        resolve();
+      }, 1_500);
+      drainTimer.unref();
+      httpServer.close(() => {
+        clearTimeout(drainTimer);
+        resolve();
+      });
+    });
+    await sec.auditLogger.flush();
+  };
   return {
     host,
     port: actualPort,
-    close: async () => {
-      if (!closed) {
-        closed = true;
-        httpServer.closeIdleConnections();
-        await new Promise<void>((resolve) => httpServer.close(() => resolve()));
+    close: (): Promise<void> => {
+      if (closePromise === null) {
+        closePromise = performClose();
       }
-      await sec.auditLogger.flush();
+      return closePromise;
     },
   };
 }

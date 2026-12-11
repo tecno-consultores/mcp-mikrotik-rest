@@ -112,7 +112,7 @@ function isWeakRsaCert(cert: Record<string, unknown>): boolean {
 
 function isCertificateUnhealthy(cert: Record<string, unknown> | undefined): boolean {
   if (!cert) {
-    return false;
+    return true;
   }
   return parseRouterOsBool(cert.expired) || parseRouterOsBool(cert.revoked) || isWeakRsaCert(cert);
 }
@@ -144,11 +144,9 @@ function isTlsServiceMisconfigured(
 async function fetchCertIndexForCis105(
   ctx: CisAuditContext
 ): Promise<Map<string, Record<string, unknown>>> {
-  const rows = await ctx.client
-    .print<Record<string, unknown>>('certificate', {
-      proplist: ['.id', 'name', 'expired', 'revoked', 'key-type', 'key-size'],
-    })
-    .catch(() => []);
+  const rows = await ctx.client.print<Record<string, unknown>>('certificate', {
+    proplist: ['.id', 'name', 'expired', 'revoked', 'key-type', 'key-size'],
+  });
   return indexCertificatesByName(rows);
 }
 
@@ -156,13 +154,19 @@ async function evalCis105(
   ctx: CisAuditContext,
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
-  const [services, certsByName] = await Promise.all([
-    ctx.client.print<Record<string, unknown>>('ip/service'),
-    fetchCertIndexForCis105(ctx),
-  ]);
+  const services = await ctx.client.print<Record<string, unknown>>('ip/service');
   const activeTls = services.filter(
     (s) => TLS_SERVICES.has(readStr(s, 'name')) && isNonDynamicActive(s)
   );
+  if (activeTls.length === 0) {
+    return makeFinding(
+      meta,
+      'PASS',
+      'Active TLS management services enforce healthy certificates and modern TLS.',
+      activeTls
+    );
+  }
+  const certsByName = await fetchCertIndexForCis105(ctx);
   const bad = activeTls.filter((s) => isTlsServiceMisconfigured(s, certsByName));
   if (bad.length > 0) {
     return makeFinding(

@@ -669,6 +669,11 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
       additional_sessions_present: BOOL,
       matching_sessions: OBJ_ARR,
       actor: OBJ,
+      approval_method: {
+        type: 'string',
+        enum: ['elicitation+confirmation_code', 'confirmation_code'],
+      },
+      operator_note: STR,
     },
     ['status', 'router_id', 'pppoe_username', 'disconnected']
   ),
