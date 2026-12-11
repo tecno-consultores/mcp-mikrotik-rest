@@ -49,7 +49,6 @@ describe('Task 13: Mutation hardening for configDiff LCS, normalization & warnin
       MIKROTIK_TLS_FINGERPRINT_SHA256: mock.fingerprintSha256,
       MIKROTIK_BASELINES_DIR: baseDir,
       MIKROTIK_ENABLE_MUTATIONS: 'true',
-      MIKROTIK_ALLOW_WRITES: 'true',
     };
     const inv = loadFleetInventory(parseRuntimeEnv(env), env);
     const client = new MikrotikRestClient(

@@ -355,7 +355,10 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
           severity_min: { type: 'string', enum: ['debug', 'info', 'warning', 'error', 'critical'] },
           topic_contains: { type: 'string' },
           topics: {
-            oneOf: [{ type: 'string' }, { type: 'array', items: { type: 'string' } }],
+            oneOf: [
+              { type: 'string' },
+              { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 16 },
+            ],
           },
           search_text: { type: 'string' },
         },

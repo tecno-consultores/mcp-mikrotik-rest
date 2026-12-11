@@ -12,10 +12,14 @@ export interface CliCommandOutput {
 
 export const FORBIDDEN_SECRET_FLAGS: readonly string[] = Object.freeze([
   '--password',
+  '--passwd',
   '--pass',
+  '--pwd',
   '--token',
+  '--bearer',
   '--bearer-token',
   '--http-bearer-token',
+  '--auth',
   '--secret',
   '--api-key',
   '--apikey',

@@ -7,11 +7,11 @@ import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import {
   HttpAuditLogger,
+  HttpRequestAuthenticator,
   SlidingWindowRateLimiter,
   isIpAllowed,
   parseCidrList,
   resolveClientIp,
-  validateBearerToken,
 } from '../../src/security/httpAuth.js';
 import {
   BGP_COMMUNITY_ALLOWLIST,
@@ -368,11 +368,14 @@ describe('security/httpAuth', () => {
     expect(resolveClientIp(undefined, undefined, false)).toBe('');
 
     const token = 'a'.repeat(40);
-    expect(validateBearerToken(`Bearer ${token}`, token)).toBe(true);
-    expect(validateBearerToken(`Bearer ${'b'.repeat(40)}`, token)).toBe(false);
-    expect(validateBearerToken(`Basic ${token}`, token)).toBe(false);
-    expect(validateBearerToken(undefined, token)).toBe(false);
-    expect(validateBearerToken(`Bearer short`, 'short')).toBe(false);
+    const auth = new HttpRequestAuthenticator({ bearerToken: token });
+    expect(auth.authenticate(`Bearer ${token}`)?.authMethod).toBe('legacy_bearer');
+    expect(auth.authenticate(`Bearer ${'b'.repeat(40)}`)).toBeNull();
+    expect(auth.authenticate(`Basic ${token}`)).toBeNull();
+    expect(auth.authenticate(undefined)).toBeNull();
+    const shortAuth = new HttpRequestAuthenticator({ bearerToken: 'short' });
+    expect(shortAuth.isConfigured).toBe(false);
+    expect(shortAuth.authenticate('Bearer short')).toBeNull();
   });
 
   it('enforces differentiated sliding-window rate limits and rotating audit logs', async () => {

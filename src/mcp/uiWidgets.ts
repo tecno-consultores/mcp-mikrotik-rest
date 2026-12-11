@@ -147,11 +147,27 @@ const WIDGET_CLIENT_SCRIPT = [
   '});',
   '}',
   'function applyCis(){',
-  'd.querySelectorAll("tbody[data-findings-body] tr[data-severity]").forEach(function(r){',
+  'var vis=0;',
+  'var rows=d.querySelectorAll("tbody[data-findings-body] tr[data-severity]");',
+  'rows.forEach(function(r){',
   'var okS=st.cis==="all"||r.dataset.severity===st.cis;',
   'var okPg=st.expanded||r.dataset.extraFinding!=="true"||st.cis!=="all";',
-  'r.hidden=!(okS&&okPg);',
+  'var show=okS&&okPg;',
+  'r.hidden=!show;',
+  'if(show){vis+=1;}',
   '});',
+  'var pt=d.querySelector("[data-pagination-text]");',
+  'var tg=d.querySelector("button[data-toggle-all-findings]");',
+  'if(pt&&tg){',
+  'var tot=tg.dataset.total||String(rows.length);',
+  'if(st.cis!=="all"){',
+  'tg.hidden=true;',
+  'pt.textContent="Showing "+vis+" filtered "+st.cis.toUpperCase()+" findings ("+tot+" total).";',
+  '}else{',
+  'tg.hidden=false;',
+  'pt.textContent=st.expanded?"Showing all "+tot+" actionable findings.":"Showing first "+vis+" of "+tot+" actionable findings.";',
+  '}',
+  '}',
   '}',
   'd.querySelectorAll("button[data-filter-group]").forEach(function(btn){',
   'btn.addEventListener("click",function(){',
@@ -218,7 +234,7 @@ function renderRefreshHeader(title: string, metaText: string, uri: string): stri
   return [
     '<header class="topbar">',
     `<div><h1>${escapeSafeWidgetText(title)}</h1><div class="meta">${escapeSafeWidgetText(metaText)}</div></div>`,
-    `<div><button type="button" class="btn" data-refresh-uri="${safeUri}" aria-label="Refrescar ${safeUri}"><span aria-hidden="true">🔄</span> Refrescar</button>`,
+    `<div><button type="button" class="btn" data-refresh-uri="${safeUri}" aria-label="Refresh ${safeUri}"><span aria-hidden="true">🔄</span> Refresh</button>`,
     '<div class="refresh-status" role="status" aria-live="polite" data-refresh-status></div></div>',
     '</header>',
   ].join('\n');
@@ -658,7 +674,7 @@ function renderFindingsPaginationBanner(totalCount: number): string {
   if (totalCount <= INITIAL_FINDINGS_PAGE_SIZE) {
     return '';
   }
-  return `<div class="notice" data-pagination-banner><span>Showing first ${INITIAL_FINDINGS_PAGE_SIZE} of ${totalCount} actionable findings.</span><button type="button" class="btn" data-toggle-all-findings data-total="${totalCount}">Show all ${totalCount} findings</button></div>`;
+  return `<div class="notice" data-pagination-banner><span data-pagination-text>Showing first ${INITIAL_FINDINGS_PAGE_SIZE} of ${totalCount} actionable findings.</span><button type="button" class="btn" data-toggle-all-findings data-total="${totalCount}">Show all ${totalCount} findings</button></div>`;
 }
 
 function renderCisToolbar(): string {

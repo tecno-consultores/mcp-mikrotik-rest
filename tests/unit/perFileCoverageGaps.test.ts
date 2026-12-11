@@ -297,7 +297,6 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
       MIKROTIK_ROUTER_ID: 'cov-r1',
       MIKROTIK_TLS_FINGERPRINT_SHA256: mock.fingerprintSha256,
       MIKROTIK_ENABLE_MUTATIONS: 'true',
-      MIKROTIK_ALLOW_WRITES: 'true',
       MIKROTIK_BASELINES_DIR: baselinesDir,
     };
     const bundle = createMikrotikRuntimeBundle(loadFleetInventory(parseRuntimeEnv(env), env));

@@ -342,11 +342,11 @@ export const SECURITY_AND_DOCS_TOOLS: readonly RegisteredToolSpec[] = [
     },
     handler: async (ctx, rawArgs) => {
       const args = parseStrictToolArgs(SEARCH_DOCS_SCHEMA, rawArgs);
-      const data = await searchMikrotikDocs(
-        ctx.docsCache,
-        stripUndefinedKeys(args) as unknown as Parameters<typeof searchMikrotikDocs>[1],
-        ctx.externalFetchFn
-      );
+      const searchParams = stripUndefinedKeys({
+        ...args,
+        ...(ctx.inventory.runtimeConfig.offline ? { offline: true } : {}),
+      }) as unknown as Parameters<typeof searchMikrotikDocs>[1];
+      const data = await searchMikrotikDocs(ctx.docsCache, searchParams, ctx.externalFetchFn);
       return toDualToolResult(data);
     },
   },
@@ -371,10 +371,11 @@ export const SECURITY_AND_DOCS_TOOLS: readonly RegisteredToolSpec[] = [
     },
     handler: async (ctx, rawArgs) => {
       const args = parseStrictToolArgs(GET_DOC_SCHEMA, rawArgs);
-      const data = await getMikrotikDocTopic(
-        stripUndefinedKeys(args) as unknown as Parameters<typeof getMikrotikDocTopic>[0],
-        ctx.externalFetchFn
-      );
+      const topicParams = stripUndefinedKeys({
+        ...args,
+        ...(ctx.inventory.runtimeConfig.offline ? { offline: true } : {}),
+      }) as unknown as Parameters<typeof getMikrotikDocTopic>[0];
+      const data = await getMikrotikDocTopic(topicParams, ctx.externalFetchFn);
       return toDualToolResult(data);
     },
   },

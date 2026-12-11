@@ -23,6 +23,8 @@ export const SKILL_VERSION_STAMP_FILE = '.mikrotik-mcp-version';
 const TARGET_FLAGS = new Set(['--target', '-t', '--client']);
 const KNOWN_FLAGS = ['--target', '-t', '--client', '--dry-run', '--json', '--help', '-h'] as const;
 
+export const ANTIGRAVITY_CANONICAL_SKILL_REL_DIR = path.join('.gemini', 'antigravity', 'skills');
+
 export const GLOBAL_SKILL_TARGET_REL_DIRS: Readonly<Record<string, string>> = Object.freeze({
   antigravity: path.join('.gemini', 'config', 'skills'),
   'gemini-cli': path.join('.gemini', 'skills'),
@@ -35,6 +37,19 @@ export const GLOBAL_SKILL_TARGET_REL_DIRS: Readonly<Record<string, string>> = Ob
   copilot: path.join('.copilot', 'skills'),
   agents: path.join('.agents', 'skills'),
 });
+
+export function expandGlobalSkillRelDirs(target: string, defaultRelDir: string): readonly string[] {
+  return target === 'antigravity'
+    ? [ANTIGRAVITY_CANONICAL_SKILL_REL_DIR, defaultRelDir]
+    : [defaultRelDir];
+}
+
+function resolveKnownGlobalSkillRelDir(name: string, relDir: string, homeDir: string): string {
+  if (name === 'antigravity' && fs.existsSync(path.join(homeDir, '.gemini', 'antigravity'))) {
+    return ANTIGRAVITY_CANONICAL_SKILL_REL_DIR;
+  }
+  return relDir;
+}
 
 export interface SkillInstallItem {
   readonly target: string;
@@ -97,7 +112,10 @@ function detectAutoSkillTargets(homeDir: string): { target: string; rootDir: str
   const found: { target: string; rootDir: string }[] = [];
   for (const [name, relDir] of Object.entries(GLOBAL_SKILL_TARGET_REL_DIRS)) {
     if (hasAutoTargetMarkerDir(homeDir, name, relDir)) {
-      found.push({ target: name, rootDir: path.join(homeDir, relDir) });
+      found.push({
+        target: name,
+        rootDir: path.join(homeDir, resolveKnownGlobalSkillRelDir(name, relDir, homeDir)),
+      });
     }
   }
   if (found.length === 0) {
@@ -123,7 +141,7 @@ function resolveSpecialDestination(
   if (canonical === 'all') {
     return Object.entries(GLOBAL_SKILL_TARGET_REL_DIRS).map(([name, rel]) => ({
       target: name,
-      rootDir: path.join(homeDir, rel),
+      rootDir: path.join(homeDir, resolveKnownGlobalSkillRelDir(name, rel, homeDir)),
     }));
   }
   if (canonical === 'workspace') {
@@ -175,7 +193,12 @@ function resolveInstallDestinations(
   }
   const rel = lookupOwnRecord(GLOBAL_SKILL_TARGET_REL_DIRS, canonical);
   if (rel) {
-    return [{ target: canonical, rootDir: path.join(homeDir, rel) }];
+    return [
+      {
+        target: canonical,
+        rootDir: path.join(homeDir, resolveKnownGlobalSkillRelDir(canonical, rel, homeDir)),
+      },
+    ];
   }
   if (!isExplicitCustomPath(target)) {
     throwUnknownSkillTarget(target);

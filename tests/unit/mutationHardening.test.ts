@@ -36,11 +36,11 @@ import {
   validateMutationTarget,
 } from '../../src/mikrotik/safeMode.js';
 import {
+  HttpRequestAuthenticator,
   SlidingWindowRateLimiter,
   isIpAllowed,
   parseCidrList,
   resolveClientIp,
-  validateBearerToken,
 } from '../../src/security/httpAuth.js';
 import {
   BGP_COMMUNITY_ALLOWLIST,
@@ -431,9 +431,11 @@ describe('Mutation Hardening: httpAuth.ts', () => {
 
     const exact32 = 'a'.repeat(32);
     const short31 = 'a'.repeat(31);
-    expect(validateBearerToken(`Bearer ${exact32}`, exact32)).toBe(true);
-    expect(validateBearerToken(`Bearer ${short31}`, short31)).toBe(false);
-    expect(validateBearerToken(`Token ${exact32}`, exact32)).toBe(false);
+    const auth32 = new HttpRequestAuthenticator({ bearerToken: exact32 });
+    const auth31 = new HttpRequestAuthenticator({ bearerToken: short31 });
+    expect(auth32.authenticate(`Bearer ${exact32}`)?.principalId).toBe('legacy-bearer-admin');
+    expect(auth31.authenticate(`Bearer ${short31}`)).toBeNull();
+    expect(auth32.authenticate(`Token ${exact32}`)).toBeNull();
   });
 
   it('verifies SlidingWindowRateLimiter math, separate read/mut buckets, cutoff, and eviction', () => {

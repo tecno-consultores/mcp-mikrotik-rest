@@ -145,11 +145,6 @@ export function getRequiredScopesForTool(toolName: string): readonly McpScope[] 
   return AUDIT_SCOPE_TOOL_NAMES.has(toolName) ? ['mikrotik:audit'] : ['mikrotik:read'];
 }
 
-export function getRequiredScopeForTool(toolName: string): McpScope {
-  const scopes = getRequiredScopesForTool(toolName);
-  return scopes[scopes.length - 1] ?? 'mikrotik:read';
-}
-
 export function isToolAllowedInProfile(toolName: string, profile: ToolsetProfileName): boolean {
   return TOOLSET_PROFILES[profile].has(toolName);
 }

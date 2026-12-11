@@ -269,8 +269,12 @@ async function fetchAndCacheDocsIndex(
 
 async function loadDocsIndex(
   cache: DocsIndexCache,
-  fetchFn?: typeof fetch
+  fetchFn?: typeof fetch,
+  offline = false
 ): Promise<LoadedDocsIndex> {
+  if (offline) {
+    return { source: 'offline_fallback', items: OFFLINE_MIKROTIK_DOCS_INDEX };
+  }
   const cached = cache.get();
   if (cached) {
     return { source: 'cache', items: cached };
@@ -283,12 +287,17 @@ async function loadDocsIndex(
 
 export async function searchMikrotikDocs(
   cache: DocsIndexCache,
-  params: { readonly query: string; readonly category?: string; readonly max_results?: number },
+  params: {
+    readonly query: string;
+    readonly category?: string;
+    readonly max_results?: number;
+    readonly offline?: boolean;
+  },
   fetchFn?: typeof fetch
 ): Promise<Record<string, unknown>> {
   const cleanQuery = params.query.trim();
   const maxResults = Math.min(Math.max(1, params.max_results ?? 5), 10);
-  const loaded = await loadDocsIndex(cache, fetchFn);
+  const loaded = await loadDocsIndex(cache, fetchFn, params.offline === true);
   const results = rankDocs(loaded.items, cleanQuery, params.category, maxResults);
   return {
     query: cleanQuery,
@@ -363,10 +372,23 @@ export function extractReadableDocText(rawBody: string): string {
     .join('\n');
 }
 
+function assertDocsOnline(offline: boolean | undefined): void {
+  if (offline === true) {
+    throw new Error(
+      'OFFLINE_MODE_ACTIVE: External MikroTik documentation fetches are disabled when MIKROTIK_OFFLINE is enabled.'
+    );
+  }
+}
+
 export async function getMikrotikDocTopic(
-  params: { readonly doc_path_or_url: string; readonly max_characters?: number },
+  params: {
+    readonly doc_path_or_url: string;
+    readonly max_characters?: number;
+    readonly offline?: boolean;
+  },
   fetchFn?: typeof fetch
 ): Promise<Record<string, unknown>> {
+  assertDocsOnline(params.offline);
   const url = assertAllowedDocsUrl(params.doc_path_or_url);
   const maxChars = Math.min(Math.max(256, params.max_characters ?? 8000), 32_000);
   const res = await safeExternalFetch(url, {

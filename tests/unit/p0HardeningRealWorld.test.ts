@@ -18,11 +18,11 @@ import { loadFleetInventory } from '../../src/config/inventory.js';
 import { MikrotikRestClient } from '../../src/mikrotik/client.js';
 import {
   HttpAuditLogger,
+  HttpRequestAuthenticator,
   canonicalizeClientIp,
   isIpAllowed,
   parseCidrList,
   resolveClientIp,
-  validateBearerToken,
 } from '../../src/security/httpAuth.js';
 import {
   REDACTED_VALUE,
@@ -153,7 +153,11 @@ describe('Wave 1 P0 Real-World Security, Timeout, CLI & CVE Hardening', () => {
         trustedProxyCidrs: parseCidrList('127.0.0.1/32'),
       })
     ).toBe('203.0.113.55');
-    expect(validateBearerToken(`bearer ${'k'.repeat(32)}`, 'k'.repeat(32))).toBe(true);
+    expect(
+      new HttpRequestAuthenticator({ bearerToken: 'k'.repeat(32) }).authenticate(
+        `bearer ${'k'.repeat(32)}`
+      )?.authMethod
+    ).toBe('legacy_bearer');
 
     const token = 's'.repeat(32);
     const dir = makeTempDir('mcp-http-p0-');

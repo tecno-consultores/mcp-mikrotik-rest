@@ -393,7 +393,7 @@ async function resolveRouterCves(
     return { feedSource: 'disabled', matched: [], unanalyzedCount: 0 };
   }
   const feed = await loadCveCatalog({
-    offlineOnly: ctx.options.offline_cve_only !== false,
+    offlineOnly: ctx.options.offline_cve_only !== false || inventory.runtimeConfig.offline,
     cache: ctx.cache,
     ...(inventory.runtimeConfig.nvdApiKey ? { nvdApiKey: inventory.runtimeConfig.nvdApiKey } : {}),
     ...(ctx.options.nvd_fetch_fn !== undefined ? { fetchFn: ctx.options.nvd_fetch_fn } : {}),

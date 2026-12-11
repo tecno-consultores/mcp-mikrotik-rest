@@ -316,25 +316,30 @@ function resolveActiveOpenCodeRel(homeDir: string): string {
   return !canonicalExists && fallbackExists ? OPENCODE_FALLBACK_REL : OPENCODE_CANONICAL_REL;
 }
 
+type NonJsonClient = Exclude<SingleClient, JsonMcpClient>;
+
+const SPECIAL_CLIENT_RESOLVERS: Readonly<
+  Record<NonJsonClient, (homeDir: string, platform: NodeJS.Platform) => string>
+> = {
+  opencode: (homeDir) => resolveActiveOpenCodeRel(homeDir),
+  zed: (_homeDir, platform) => resolveZedRel(platform),
+  vscode: (_homeDir, platform) => resolveVsCodeRel(platform),
+  'claude-code': () => CLAUDE_CODE_REL,
+  'gemini-cli': () => GEMINI_CLI_REL,
+  codex: () => CODEX_REL,
+  continue: () => CONTINUE_REL,
+  goose: (_homeDir, platform) => resolveGooseRel(platform),
+};
+
 function resolveInstallRelPath(
   client: SingleClient,
   homeDir: string,
   platform: NodeJS.Platform
-): string | null {
+): string {
   if (JSON_CLIENTS.has(client)) {
     return resolveActiveJsonClientRelPath(client as JsonMcpClient, homeDir, platform);
   }
-  const specials: Readonly<Partial<Record<SingleClient, string>>> = {
-    opencode: resolveActiveOpenCodeRel(homeDir),
-    zed: resolveZedRel(platform),
-    vscode: resolveVsCodeRel(platform),
-    'claude-code': CLAUDE_CODE_REL,
-    'gemini-cli': GEMINI_CLI_REL,
-    codex: CODEX_REL,
-    continue: CONTINUE_REL,
-    goose: resolveGooseRel(platform),
-  };
-  return specials[client] ?? null;
+  return SPECIAL_CLIENT_RESOLVERS[client as NonJsonClient](homeDir, platform);
 }
 
 function asPlainObject(value: unknown): Record<string, unknown> {
@@ -459,27 +464,45 @@ function mergeGooseYamlContent(targetPath: string, npxArgs: readonly string[]): 
   return stringifyYaml({ ...doc, extensions });
 }
 
+function mergeHermesYamlContent(targetPath: string, npxArgs: readonly string[]): string {
+  const existingRaw = fs.existsSync(targetPath) ? fs.readFileSync(targetPath, 'utf8') : '';
+  const doc = existingRaw.trim().length > 0 ? asPlainObject(parseYaml(existingRaw)) : {};
+  const servers = asPlainObject(doc.mcp_servers);
+  servers[MCP_SERVER_KEY] = {
+    command: 'npx',
+    args: [...npxArgs],
+    env: ENV_PLACEHOLDERS,
+  };
+  return stringifyYaml({ ...doc, mcp_servers: servers });
+}
+
+const CUSTOM_INSTALL_BUILDERS: Readonly<
+  Partial<Record<SingleClient, (targetPath: string, npxArgs: readonly string[]) => string>>
+> = {
+  codex: mergeCodexTomlContent,
+  continue: (_targetPath, npxArgs) => buildContinueYamlSnippet(npxArgs),
+  goose: mergeGooseYamlContent,
+  hermes: (targetPath, npxArgs) =>
+    targetPath.endsWith('.yaml')
+      ? mergeHermesYamlContent(targetPath, npxArgs)
+      : mergeJsonConfigContent('hermes', readExistingJsonObject(targetPath), npxArgs),
+};
+
 function buildInstallContent(
   client: SingleClient,
   targetPath: string,
   npxArgs: readonly string[]
 ): string {
-  if (client === 'codex') {
-    return mergeCodexTomlContent(targetPath, npxArgs);
-  }
-  if (client === 'continue') {
-    return buildContinueYamlSnippet(npxArgs);
-  }
-  if (client === 'goose') {
-    return mergeGooseYamlContent(targetPath, npxArgs);
-  }
-  return mergeJsonConfigContent(client, readExistingJsonObject(targetPath), npxArgs);
+  const builder = CUSTOM_INSTALL_BUILDERS[client];
+  return builder
+    ? builder(targetPath, npxArgs)
+    : mergeJsonConfigContent(client, readExistingJsonObject(targetPath), npxArgs);
 }
 
 interface McpConfigOutcome {
   readonly client: SingleClient;
-  readonly status: 'printed' | 'installed' | 'dry-run' | 'manual-command';
-  readonly target_path?: string;
+  readonly status: 'printed' | 'installed' | 'dry-run';
+  readonly target_path: string;
   readonly backup_path?: string;
   readonly snippet: string;
 }
@@ -533,15 +556,14 @@ function applySingleClientConfig(
   }
 ): McpConfigOutcome {
   const snippet = buildSnippetForClient(client, opts.npxArgs);
-  const relPath = resolveInstallRelPath(client, opts.homeDir, opts.platform);
+  const targetPath = path.join(
+    opts.homeDir,
+    resolveInstallRelPath(client, opts.homeDir, opts.platform)
+  );
   if (!opts.install) {
-    const pathProp = relPath ? { target_path: path.join(opts.homeDir, relPath) } : {};
-    return { client, status: 'printed', ...pathProp, snippet };
+    return { client, status: 'printed', target_path: targetPath, snippet };
   }
-  if (!relPath) {
-    return { client, status: 'manual-command', snippet };
-  }
-  return installSingleClientFile(client, path.join(opts.homeDir, relPath), snippet, opts);
+  return installSingleClientFile(client, targetPath, snippet, opts);
 }
 
 function resolveAutoClients(
@@ -581,10 +603,9 @@ function formatMcpConfigOutput(outcomes: readonly McpConfigOutcome[], json: bool
   if (json) {
     return `${JSON.stringify({ package: PACKAGE_NAME, version: PACKAGE_VERSION, results: outcomes }, null, 2)}\n`;
   }
-  const blocks = outcomes.map((o) => {
-    const loc = o.target_path ? ` (${o.target_path})` : '';
-    return `# [${o.client}] status=${o.status}${loc}\n${o.snippet}`;
-  });
+  const blocks = outcomes.map(
+    (o) => `# [${o.client}] status=${o.status} (${o.target_path})\n${o.snippet}`
+  );
   return `${blocks.join('\n\n')}\n`;
 }
 

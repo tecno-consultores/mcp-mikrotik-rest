@@ -4,6 +4,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
+import { parseOfflineEnvFlag } from '../config/env.js';
 import { redactErrorMessage } from '../security/redactor.js';
 import { safeExternalFetch } from '../security/ssrfGuard.js';
 import { assertNoSymlinkSegments, assertParentSegmentsNoSymlink } from '../utils/pathGuard.js';
@@ -76,11 +77,11 @@ function applyUpgradeBoolFlag(token: string, state: ParsedUpgradeArgs): boolean 
   return true;
 }
 
-function parseUpgradeArgs(args: readonly string[]): ParsedUpgradeArgs {
+function parseUpgradeArgs(args: readonly string[], env: NodeJS.ProcessEnv): ParsedUpgradeArgs {
   const state: ParsedUpgradeArgs = {
     cacheOnly: false,
     target: 'auto',
-    offline: false,
+    offline: parseOfflineEnvFlag(env.MIKROTIK_OFFLINE),
     dryRun: false,
     json: false,
   };
@@ -273,8 +274,9 @@ async function executeUpgrade(
 ): Promise<CliCommandOutput> {
   const homeDir = deps.homeDir ?? os.homedir();
   const cwd = deps.cwd ?? process.cwd();
+  const env = deps.env ?? process.env;
   const customCache = resolveEffectiveNpmCache(deps);
-  const parsed = parseUpgradeArgs(args);
+  const parsed = parseUpgradeArgs(args, env);
   const npxRoot = resolveNpxRoot(homeDir, customCache);
   const targeted = findStaleNpxCacheTargets(homeDir, customCache);
   const removed = pruneTargets(targeted, npxRoot, parsed.dryRun);

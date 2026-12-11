@@ -116,7 +116,6 @@ async function main() {
     MIKROTIK_ROUTER_ID: 'bdd-edge',
     MIKROTIK_TLS_FINGERPRINT_SHA256: mockServer.fingerprintSha256,
     MIKROTIK_ENABLE_MUTATIONS: 'true',
-    MIKROTIK_ALLOW_WRITES: 'true',
     MCP_HTTP_HOST: '0.0.0.0',
     MCP_HTTP_PORT: String(PORT),
     MCP_HTTP_SCOPED_TOKENS_FILE: tokensFile,

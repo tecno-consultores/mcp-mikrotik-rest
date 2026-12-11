@@ -25,7 +25,7 @@ import {
 } from '../../src/mcp/resources.js';
 import {
   TOOLSET_PROFILES,
-  getRequiredScopeForTool,
+  getRequiredScopesForTool,
   isToolAllowedInProfile,
 } from '../../src/mcp/toolProfiles.js';
 import {
@@ -169,9 +169,14 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
       expect(TOOLSET_PROFILES.full.has(spec.name)).toBe(true);
     }
     expect(() => getToolOutputSchema('mikrotik_does_not_exist')).toThrow(/Missing outputSchema/);
-    expect(getRequiredScopeForTool('mikrotik_export_compliance_sarif')).toBe('mikrotik:audit');
-    expect(getRequiredScopeForTool('mikrotik_plan_cis_remediation')).toBe('mikrotik:mutate');
-    expect(getRequiredScopeForTool('mikrotik_inspect_menu_schema')).toBe('mikrotik:read');
+    expect(getRequiredScopesForTool('mikrotik_export_compliance_sarif')).toEqual([
+      'mikrotik:audit',
+    ]);
+    expect(getRequiredScopesForTool('mikrotik_plan_cis_remediation')).toEqual([
+      'mikrotik:audit',
+      'mikrotik:mutate',
+    ]);
+    expect(getRequiredScopesForTool('mikrotik_inspect_menu_schema')).toEqual(['mikrotik:read']);
   });
 
   it('invokes new v1.3.0 tools and extended input schemas via real MCP SDK Client with AJV outputSchema validation', async () => {

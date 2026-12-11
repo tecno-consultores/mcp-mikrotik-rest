@@ -4,7 +4,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { parseRuntimeEnv } from '../config/env.js';
+import { parseOfflineEnvFlag, parseRuntimeEnv } from '../config/env.js';
 import { loadFleetInventory, type FleetInventory } from '../config/inventory.js';
 import { MikrotikClientRegistry } from '../mikrotik/client.js';
 import { compareRouterOsVersions, parseRouterOsVersion } from '../mikrotik/normalizers.js';
@@ -31,6 +31,7 @@ import {
   GLOBAL_SKILL_TARGET_REL_DIRS,
   SKILL_FOLDER_NAME,
   SKILL_VERSION_STAMP_FILE,
+  expandGlobalSkillRelDirs,
 } from './installSkill.js';
 import { MCP_SERVER_KEY } from './mcpConfig.js';
 import { findStaleNpxCacheTargets } from './upgrade.js';
@@ -130,7 +131,11 @@ function parseDoctorArgs(
   readonly strict: boolean;
   readonly json: boolean;
 } {
-  const state = { offline: env.MIKROTIK_OFFLINE === '1', strict: false, json: false };
+  const state = {
+    offline: parseOfflineEnvFlag(env.MIKROTIK_OFFLINE),
+    strict: false,
+    json: false,
+  };
   for (const arg of args) {
     applyDoctorFlag(arg, state);
   }
@@ -216,6 +221,26 @@ function readSkillStampSafe(stampPath: string): string | null {
   }
 }
 
+function collectTargetSkillStamps(
+  homeDir: string,
+  target: string,
+  relDir: string
+): { readonly target: string; readonly installed_version: string; readonly drift: boolean }[] {
+  const found: {
+    readonly target: string;
+    readonly installed_version: string;
+    readonly drift: boolean;
+  }[] = [];
+  for (const candidateRel of expandGlobalSkillRelDirs(target, relDir)) {
+    const stampPath = path.join(homeDir, candidateRel, SKILL_FOLDER_NAME, SKILL_VERSION_STAMP_FILE);
+    const installed = readSkillStampSafe(stampPath);
+    if (installed !== null) {
+      found.push({ target, installed_version: installed, drift: installed !== PACKAGE_VERSION });
+    }
+  }
+  return found;
+}
+
 function inspectSkillStamps(homeDir: string, cwd: string): DoctorReport['skill_stamps'] {
   const stamps: {
     readonly target: string;
@@ -238,12 +263,7 @@ function inspectSkillStamps(homeDir: string, cwd: string): DoctorReport['skill_s
     });
   }
   for (const [target, relDir] of Object.entries(GLOBAL_SKILL_TARGET_REL_DIRS)) {
-    const stampPath = path.join(homeDir, relDir, SKILL_FOLDER_NAME, SKILL_VERSION_STAMP_FILE);
-    const installed = readSkillStampSafe(stampPath);
-    if (installed === null) {
-      continue;
-    }
-    stamps.push({ target, installed_version: installed, drift: installed !== PACKAGE_VERSION });
+    stamps.push(...collectTargetSkillStamps(homeDir, target, relDir));
   }
   return stamps;
 }

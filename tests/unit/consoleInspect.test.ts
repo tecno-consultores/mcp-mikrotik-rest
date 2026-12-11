@@ -9,7 +9,6 @@ import {
   ConsoleInspectError,
   ConsoleSchemaInspector,
   DEFAULT_SCHEMA_CACHE_MAX_ENTRIES,
-  STATIC_ROUTEROS_SCHEMA_MENUS,
   normalizeInspectMenuPath,
 } from '../../src/mikrotik/consoleInspect.js';
 import { MockRouterOsServer } from '../mocks/mockRouterOsServer.js';
@@ -41,11 +40,8 @@ describe('ConsoleSchemaInspector (/rest/console/inspect + LRU cache + static 7.1
     );
   }
 
-  it('validates menu paths, cache bounds, and exposes static schema catalog', () => {
+  it('validates menu paths and cache bounds', () => {
     expect(DEFAULT_SCHEMA_CACHE_MAX_ENTRIES).toBe(128);
-    expect(STATIC_ROUTEROS_SCHEMA_MENUS).toContain('ip/service');
-    expect(STATIC_ROUTEROS_SCHEMA_MENUS).toContain('interface/wifi');
-    expect(STATIC_ROUTEROS_SCHEMA_MENUS).toContain('routing/bgp/connection');
 
     expect(normalizeInspectMenuPath('  ///ip/service///  ')).toBe('ip/service');
     expect(normalizeInspectMenuPath('container')).toBe('container');

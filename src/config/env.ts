@@ -36,6 +36,21 @@ export function assertNoControlChars(value: string, label: string): string {
   return value;
 }
 
+const OFFLINE_FALSE_VALUES = new Set(['', 'false', '0']);
+const OFFLINE_TRUE_VALUES = new Set(['true', '1']);
+
+export function parseOfflineEnvFlag(raw: string | undefined): boolean {
+  if (raw === undefined || OFFLINE_FALSE_VALUES.has(raw)) {
+    return false;
+  }
+  if (OFFLINE_TRUE_VALUES.has(raw)) {
+    return true;
+  }
+  throw new ConfigValidationError(
+    `MIKROTIK_OFFLINE must be "true", "false", "1", or "0" (received "${raw}").`
+  );
+}
+
 export function parseStrictEnvBoolean(
   raw: string | undefined,
   defaultValue: boolean,
@@ -183,6 +198,7 @@ export interface HttpRuntimeConfig {
 export interface RuntimeEnvConfig {
   readonly enableMutations: boolean;
   readonly readOnlyMode: boolean;
+  readonly offline: boolean;
   readonly approvalMode: ApprovalMode;
   readonly toolsetProfile: ToolsetProfileName;
   readonly inventoryFile?: string;
@@ -459,6 +475,7 @@ export function parseRuntimeEnv(
   return {
     enableMutations: rawEnableMutations && !readOnlyMode,
     readOnlyMode,
+    offline: parseOfflineEnvFlag(env.MIKROTIK_OFFLINE),
     approvalMode: parseApprovalMode(env.MIKROTIK_APPROVAL_MODE),
     toolsetProfile: parseToolsetProfile(env.MIKROTIK_TOOLSET_PROFILE),
     ...optionalProp(

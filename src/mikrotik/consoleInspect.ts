@@ -615,10 +615,6 @@ const STATIC_SCHEMA_DICTIONARY: Readonly<Record<string, StaticMenuSchemaDef>> = 
   },
 });
 
-export const STATIC_ROUTEROS_SCHEMA_MENUS: readonly string[] = Object.freeze(
-  Object.keys(STATIC_SCHEMA_DICTIONARY).sort((a, b) => a.localeCompare(b))
-);
-
 function trimEdgeSlashes(value: string): string {
   let start = 0;
   let end = value.length;

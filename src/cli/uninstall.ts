@@ -20,7 +20,11 @@ import {
   type CliCommandOutput,
 } from './argHelpers.js';
 import { renderSubcommandHelpText, suggestClosestToken } from './commandCatalog.js';
-import { GLOBAL_SKILL_TARGET_REL_DIRS, SKILL_FOLDER_NAME } from './installSkill.js';
+import {
+  GLOBAL_SKILL_TARGET_REL_DIRS,
+  SKILL_FOLDER_NAME,
+  expandGlobalSkillRelDirs,
+} from './installSkill.js';
 import { MCP_SERVER_KEY, stripCodexTomlSection } from './mcpConfig.js';
 
 type UninstallScope = 'global' | 'workspace' | 'all';
@@ -184,11 +188,13 @@ function lookupOwnString(
 
 function resolveGlobalSkillRelDirs(client: string): string[] {
   if (client === 'all') {
-    return Object.values(GLOBAL_SKILL_TARGET_REL_DIRS);
+    return Object.entries(GLOBAL_SKILL_TARGET_REL_DIRS).flatMap(([target, rel]) => [
+      ...expandGlobalSkillRelDirs(target, rel),
+    ]);
   }
   const skillKey = lookupOwnString(CLIENT_TO_SKILL_TARGET, client);
   const rel = skillKey ? lookupOwnString(GLOBAL_SKILL_TARGET_REL_DIRS, skillKey) : undefined;
-  return rel ? [rel] : [];
+  return skillKey && rel ? [...expandGlobalSkillRelDirs(skillKey, rel)] : [];
 }
 
 function collectGlobalSkillsToRemove(

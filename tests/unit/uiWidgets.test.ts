@@ -96,7 +96,7 @@ describe('Task 9: Interactive L2 SVG & CIS Scorecard Widgets with SHA-256 CSP', 
     expect(html).not.toContain('<script>alert(1)</script>');
     expect(html).toContain('Generated at 2026-12-08T15:00:00.000Z');
     expect(html).toContain('mikrotik://ui/topology-l2');
-    expect(html).toContain('Refrescar');
+    expect(html).toContain('Refresh');
     expect(html).toContain('All Links');
     expect(html).toContain('PoE Only');
     expect(html).toContain('.table-wrap');
@@ -168,7 +168,7 @@ describe('Task 9: Interactive L2 SVG & CIS Scorecard Widgets with SHA-256 CSP', 
     expect(html).not.toContain('frame-ancestors');
     expect(html).toContain('Generated at 2026-12-08T15:05:00.000Z');
     expect(html).toContain('mikrotik://ui/cis-scorecard');
-    expect(html).toContain('Refrescar');
+    expect(html).toContain('Refresh');
     expect(html).toContain('FAIL / CRITICAL');
     expect(html).toContain('Show all 65 findings');
     expect(html).toContain('<details');

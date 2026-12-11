@@ -1774,7 +1774,7 @@ async function main() {
               !html.includes('frame-ancestors'),
               `${label} must NOT place frame-ancestors inside <meta> CSP`
             );
-            suite.assert(html.includes('Refrescar'), `${label} missing Refrescar action button`);
+            suite.assert(html.includes('Refresh'), `${label} missing Refresh action button`);
           }
           suite.assert(
             topoHtml.includes('<svg') && (topoHtml.includes('<line') || topoHtml.includes('<path')),

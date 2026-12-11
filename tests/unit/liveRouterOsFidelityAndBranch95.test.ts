@@ -34,10 +34,7 @@ import {
   MikrotikRestClient,
   MikrotikRestError,
 } from '../../src/mikrotik/client.js';
-import {
-  ConsoleSchemaInspector,
-  STATIC_ROUTEROS_SCHEMA_MENUS,
-} from '../../src/mikrotik/consoleInspect.js';
+import { ConsoleSchemaInspector } from '../../src/mikrotik/consoleInspect.js';
 import {
   parseMultiLaneNumbers,
   parseRouterOsUptimeSeconds,
@@ -103,7 +100,6 @@ describe('Real RouterOS v7.21.5/7.25.2 Fidelity & QA-11X >=95% Per-File Branch/F
       MIKROTIK_ROUTER_ID: routerId,
       MIKROTIK_TLS_FINGERPRINT_SHA256: mock.fingerprintSha256,
       MIKROTIK_ENABLE_MUTATIONS: enableMutations ? 'true' : 'false',
-      MIKROTIK_ALLOW_WRITES: enableMutations ? 'true' : 'false',
       ...extra,
     };
   }
@@ -235,8 +231,6 @@ describe('Real RouterOS v7.21.5/7.25.2 Fidelity & QA-11X >=95% Per-File Branch/F
   });
 
   it('compiles remote_syslog_siem for RouterOS >= 7.18 vs < 7.18 and validates alphanumeric action_name', () => {
-    expect(STATIC_ROUTEROS_SCHEMA_MENUS).toContain('system/logging/action');
-
     expect(() =>
       compileChangeBlueprint('remote_syslog_siem', {
         action_name: 'mcp-bad-name',

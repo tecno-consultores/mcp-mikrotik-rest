@@ -1,7 +1,6 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
-import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
@@ -111,25 +110,6 @@ export function resolveClientIp(
     return remote;
   }
   return extractTrustedForwardedHop(xForwardedFor, options?.trustedProxyHops) ?? remote;
-}
-
-const BEARER_SCHEME_RE = /^bearer\s+/i;
-
-export function validateBearerToken(
-  authorizationHeader: string | undefined,
-  expectedToken: string
-): boolean {
-  if (!authorizationHeader || expectedToken.length < 32) {
-    return false;
-  }
-  const match = BEARER_SCHEME_RE.exec(authorizationHeader);
-  if (!match) {
-    return false;
-  }
-  const supplied = authorizationHeader.slice(match[0].length);
-  const a = crypto.createHash('sha256').update(supplied, 'utf8').digest();
-  const b = crypto.createHash('sha256').update(expectedToken, 'utf8').digest();
-  return crypto.timingSafeEqual(a, b);
 }
 
 export interface RateLimitDecision {

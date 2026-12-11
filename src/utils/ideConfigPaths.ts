@@ -143,6 +143,7 @@ const JSON_CLIENT_FALLBACKS: Readonly<Partial<Record<JsonMcpClient, string>>> = 
   antigravity: ANTIGRAVITY_FALLBACK_REL,
   cline: CLINE_CLI_REL,
   'kilo-code': KILO_CODE_GLOBAL_REL,
+  hermes: HERMES_FALLBACK_REL,
 });
 
 export function resolveActiveJsonClientRelPath(

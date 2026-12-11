@@ -617,6 +617,15 @@ async function evaluateFleetWithBoundedConcurrency(
   return results;
 }
 
+function resolveCveTargetIds(
+  inventory: FleetInventory,
+  routerId: string | undefined
+): readonly string[] {
+  return routerId
+    ? [inventory.getRouter(routerId).router_id]
+    : inventory.listRouters().map((r) => r.router_id);
+}
+
 export async function checkFleetCves(
   inventory: FleetInventory,
   clients: MikrotikClientRegistry,
@@ -627,11 +636,9 @@ export async function checkFleetCves(
     readonly fetchFn?: typeof fetch;
   } = {}
 ): Promise<Record<string, unknown>> {
-  const targetIds = options.router_id
-    ? [inventory.getRouter(options.router_id).router_id]
-    : inventory.listRouters().map((r) => r.router_id);
+  const targetIds = resolveCveTargetIds(inventory, options.router_id);
   const feed = await loadCveCatalog({
-    offlineOnly: options.offline_only === true,
+    offlineOnly: options.offline_only === true || inventory.runtimeConfig.offline,
     cache,
     ...(inventory.runtimeConfig.nvdApiKey ? { nvdApiKey: inventory.runtimeConfig.nvdApiKey } : {}),
     ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),

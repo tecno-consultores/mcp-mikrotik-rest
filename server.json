@@ -36,9 +36,10 @@
         },
         {
           "name": "MIKROTIK_ROUTER_ID",
-          "description": "Optional router_id slug in single-router mode (default derived from host).",
+          "description": "Optional router_id slug in single-router mode (default 'default').",
           "isRequired": false,
           "isSecret": false,
+          "default": "default",
           "placeholder": "edge-01"
         },
         {
@@ -46,7 +47,7 @@
           "description": "Logical router role in single-router mode (EDGE_BGP, CORE, BRAS, ACCESS, CAPSMAN, CORP).",
           "isRequired": false,
           "isSecret": false,
-          "default": "ACCESS",
+          "default": "CORP",
           "choices": ["EDGE_BGP", "CORE", "BRAS", "ACCESS", "CAPSMAN", "CORP"]
         },
         {
@@ -108,7 +109,7 @@
         },
         {
           "name": "MIKROTIK_OFFLINE",
-          "description": "Disable external HTTPS calls (NVD, MikroTik docs, npmjs) when running air-gapped (default false).",
+          "description": "Disable external HTTPS calls (NVD, MikroTik docs, npmjs) when running air-gapped (accepts true/false/1/0; default false).",
           "isRequired": false,
           "isSecret": false,
           "default": "false",
@@ -116,15 +117,7 @@
         },
         {
           "name": "MIKROTIK_ENABLE_MUTATIONS",
-          "description": "Fail-closed global mutation gate (default false).",
-          "isRequired": false,
-          "isSecret": false,
-          "default": "false",
-          "choices": ["false", "true"]
-        },
-        {
-          "name": "MIKROTIK_ALLOW_WRITES",
-          "description": "Per-router write opt-in for single-router mode (requires MIKROTIK_ENABLE_MUTATIONS=true).",
+          "description": "Fail-closed global mutation gate (default false; multi-router inventory also requires per-router allow_writes: true).",
           "isRequired": false,
           "isSecret": false,
           "default": "false",
@@ -203,32 +196,46 @@
         },
         {
           "name": "MCP_HTTP_JWT_ISSUER",
-          "description": "Expected JWT issuer (iss) claim when MCP_HTTP_JWT_PUBKEY_PATH is enabled.",
+          "description": "Required expected JWT issuer (iss) claim when MCP_HTTP_JWT_PUBKEY_PATH is enabled.",
           "isRequired": false,
           "isSecret": false,
           "placeholder": "https://idp.example.net"
         },
         {
           "name": "MCP_HTTP_JWT_AUDIENCE",
-          "description": "Expected JWT audience (aud) claim when MCP_HTTP_JWT_PUBKEY_PATH is enabled.",
+          "description": "Required expected JWT audience (aud) claim when MCP_HTTP_JWT_PUBKEY_PATH is enabled.",
           "isRequired": false,
           "isSecret": false,
           "placeholder": "mcp-mikrotik-rest"
         },
         {
           "name": "MCP_HTTP_ALLOWED_CIDRS",
-          "description": "Comma-separated IPv4/IPv6 CIDR allowlist evaluated pre-route in HTTP mode.",
+          "description": "Required fail-closed comma-separated IPv4/IPv6 CIDR allowlist evaluated pre-route in HTTP mode.",
           "isRequired": false,
           "isSecret": false,
-          "default": "127.0.0.1/32,::1/128"
+          "placeholder": "127.0.0.1/32,::1/128"
+        },
+        {
+          "name": "MCP_HTTP_ALLOWED_HOSTS",
+          "description": "Optional comma-separated Host header allowlist (DNS-rebinding protection; required when binding non-loopback without MCP_HTTP_PUBLIC_URL).",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "mcp.example.net,127.0.0.1"
         },
         {
           "name": "MCP_HTTP_TRUST_PROXY",
-          "description": "Enable X-Forwarded-For extraction behind a trusted reverse proxy (default false).",
+          "description": "Enable X-Forwarded-For extraction behind a trusted reverse proxy (default false; requires MCP_HTTP_TRUSTED_PROXY_CIDRS).",
           "isRequired": false,
           "isSecret": false,
           "default": "false",
           "choices": ["false", "true"]
+        },
+        {
+          "name": "MCP_HTTP_TRUSTED_PROXY_CIDRS",
+          "description": "Required comma-separated CIDR allowlist of reverse-proxy peers when MCP_HTTP_TRUST_PROXY=true.",
+          "isRequired": false,
+          "isSecret": false,
+          "placeholder": "127.0.0.1/32,::1/128"
         },
         {
           "name": "MCP_HTTP_TRUSTED_PROXY_HOPS",
@@ -246,7 +253,7 @@
         },
         {
           "name": "MCP_HTTP_AUDIT_LOG_PATH",
-          "description": "Optional symlink-safe NDJSON HTTP audit log file path (0600, auto-rotated).",
+          "description": "Optional symlink-safe append-only 0600 NDJSON HTTP audit log file path (auto-rotated).",
           "isRequired": false,
           "isSecret": false,
           "placeholder": "~/.config/mcp-mikrotik-rest/http-audit.ndjson"
