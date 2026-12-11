@@ -72,3 +72,14 @@ EOF
   run bash "${CLEAN_SCRIPT}" --bogus
   [ "${status}" -eq 1 ]
 }
+
+@test "certify-11x.sh supports --help and rejects unknown flags without needing GNU make" {
+  run bash "${REPO_ROOT}/scripts/certify-11x.sh" --help
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"--skip-mutation"* ]]
+  [[ "${output}" == *"zero GNU make"* ]]
+
+  run bash "${REPO_ROOT}/scripts/certify-11x.sh" --unknown-flag
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"Unknown option"* ]]
+}

@@ -6,7 +6,7 @@
         "standard": "QA-11X v3.17",
         "tier": "enterprise",
         "package": "@sinfallas/mcp-mikrotik-rest",
-        "version": "1.4.0",
+        "version": "2.0.0",
         "topology": "zero-infra-standalone",
         "owner": "Tecno Consultores"
       }
@@ -78,7 +78,7 @@
     },
     {
       "unique-id": "rel-host-to-mcp-http",
-      "description": "Optional stateless Streamable HTTP POST /mcp transport bound to 127.0.0.1 with timing-safe legacy Bearer, 0600 token_env RBAC (MCP_HTTP_SCOPED_TOKENS_FILE), local ES256/RS256 PEM JWT verification (anti algorithm-confusion), RFC 9728 GET /.well-known/oauth-protected-resource, rightmost XFF hop (MCP_HTTP_TRUSTED_PROXY_HOPS), IPv4/IPv6 CIDR allowlist pre-route, Content-Type 415 enforcement, RFC/OSHP headers, atomic batch rate limiting, and symlink-safe principal_id NDJSON audit.",
+      "description": "Optional stateless Streamable HTTP POST /mcp transport (plus unauthenticated local-only GET /healthz) bound to 127.0.0.1 with fail-closed proxy/Host allowlists (MCP_HTTP_TRUSTED_PROXY_CIDRS, MCP_HTTP_ALLOWED_HOSTS/MCP_HTTP_PUBLIC_URL), timing-safe legacy Bearer, 0600 token_env RBAC (MCP_HTTP_SCOPED_TOKENS_FILE), local ES256/RS256 PEM JWT verification requiring iss/aud/mikrotik:* scopes and namespaced mcp_role/mikrotik_role, RFC 9728 GET /.well-known/oauth-protected-resource, rightmost XFF hop, shared ipCidr IPv4/IPv6 CIDR allowlist pre-route, Content-Type 415 enforcement, RFC/OSHP headers, IPv6 /64 atomic batch rate limiting, and symlink-safe append-only 0600 principal_id NDJSON audit.",
       "protocol": "HTTP",
       "relationship-type": {
         "connects": {
@@ -132,7 +132,7 @@
     },
     {
       "unique-id": "rel-server-to-intel",
-      "description": "SSRF-allowlisted HTTPS queries to manual.mikrotik.com (1 same-origin redirect max), services.nvd.nist.gov (paginated v2.0 + 5-min negative cache), registry.npmjs.org (doctor/upgrade), and strictly opt-in zero-secret OTLP traces (MCP_OTLP_ENDPOINT, HTTPS or loopback only).",
+      "description": "SSRF-allowlisted HTTPS queries (with DNS IP verification via src/security/ipCidr.ts and strict MIKROTIK_OFFLINE fail-closed cutoff) to manual.mikrotik.com (1 same-origin redirect max), services.nvd.nist.gov (paginated v2.0 + 5-min negative cache), registry.npmjs.org (doctor/upgrade), and strictly opt-in zero-secret OTLP traces (MCP_OTLP_ENDPOINT, HTTPS or loopback only, W3C traceparent/AsyncLocalStorage propagation, 21-key attribute allowlist).",
       "protocol": "HTTPS",
       "relationship-type": {
         "connects": {
@@ -150,7 +150,7 @@
   ],
   "controls": {
     "zero-trust-readonly-guard": {
-      "description": "5-barrier universal read-only guard: 3x decodeURIComponent + NFKC, 34-path denylist (keeping /console blocked in generic queries), 35 mutating verbs + 12 prefixes, 11-table anti-OOM cap with compact pagination, 28-substring recursive redaction.",
+      "description": "5-barrier universal read-only guard: 3x decodeURIComponent + NFKC, 35-path denylist (including user-manager and keeping /console blocked in generic queries), 35 mutating verbs + 12 prefixes, 11-table anti-OOM cap with compact pagination, 28-substring recursive redaction (camelCase/Buffer/PEM/Cookie).",
       "nodes": ["mcp-mikrotik-rest-server"],
       "relationships": ["rel-server-to-routeros"],
       "requirements": [
@@ -159,13 +159,13 @@
           "config": {
             "control-id": "MTK-RO-GUARD",
             "name": "Zero-Trust Read-Only Guard",
-            "description": "Enforce strict path normalization, 34-path denylist, 35-verb/12-prefix blocking, anti-OOM row limits with compact counter stripping, and 28-substring deep [REDACTED] scrubbing."
+            "description": "Enforce strict path normalization, 35-path denylist, 35-verb/12-prefix blocking, anti-OOM row limits with compact counter stripping, and 28-substring deep [REDACTED] scrubbing."
           }
         }
       ]
     },
     "double-lock-safemode-60s": {
-      "description": "Fail-closed single/multi-step (1..10 ops), blueprint (9 typed templates including remote_syslog_siem), and CIS remediation mutations gated by MIKROTIK_ENABLE_MUTATIONS=true + per-router allow_writes=true, LIFO :do {} on-error={} rollback scripts, ordered-chain place-before=*NEXT_ID, active REST 4xx compensation, optional verify_ping_target, and /rest/console/inspect pre-flight validation.",
+      "description": "Fail-closed single/multi-step (1..10 ops), blueprint (9 typed templates including remote_syslog_siem), and CIS remediation mutations gated by MIKROTIK_ENABLE_MUTATIONS=true + per-router allow_writes=true, per-router mutex serialization, 24-path destructive denylist + script-payload attribute blocking, LIFO :do {} on-error={} rollback scripts, ordered-chain place-before=*NEXT_ID, active REST 4xx compensation, abort-shielded cleanup, optional verify_ping_target, and /rest/console/inspect pre-flight validation.",
       "nodes": ["mcp-mikrotik-rest-server", "routeros-v7-fleet"],
       "relationships": ["rel-server-to-routeros"],
       "requirements": [

@@ -4,7 +4,7 @@
 .PHONY: help lint unit mutation bdd e2e perf dast chaos bats zap docker sbom all \
 	qa-install qa-build qa-lint qa-format qa-typecheck qa-unit qa-mutation \
 	qa-bats qa-bdd qa-e2e qa-perf qa-dast qa-chaos qa-zap qa-docker \
-	qa-security qa-sbom qa-pack qa-all smoke-npm sync-governance certify \
+	qa-security qa-sbom qa-pack qa-graph qa-all smoke-npm sync-governance certify \
 	publish-mcp-dry publish-mcp publish-mcp-registry clean
 
 NODE_IMAGE := sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
@@ -41,6 +41,7 @@ help:
 	@echo "  make qa-security     Run pnpm audit --prod, secret scan & Trivy IaC/CVE scan"
 	@echo "  make qa-sbom         Generate deterministic offline CycloneDX 1.5 SBOM"
 	@echo "  make qa-pack         Verify npm pack --dry-run and isolated .tgz smoke test"
+	@echo "  make qa-graph        Refresh Graphify AST knowledge graph in offline Docker"
 	@echo "  make smoke-npm       Run clean-room npx smoke test against live registry.npmjs.org"
 	@echo "  make qa-all          Run full PR QA gate (lint, format, unit, bats, bdd, e2e, perf, dast, chaos, pack, governance)"
 	@echo "  make sync-governance Verify all 6 manifests, CALM architecture, and bilingual docs"
@@ -60,7 +61,7 @@ qa-typecheck:
 
 qa-lint:
 	$(COMPOSE_RUN) qa-runner sh -c "pnpm run typecheck && pnpm run lint"
-	./scripts/verificar-secretos.sh
+	bash ./scripts/verificar-secretos.sh
 
 qa-format:
 	$(COMPOSE_RUN) qa-runner pnpm run format:check
@@ -103,10 +104,12 @@ qa-zap: qa-build
 
 qa-docker:
 	docker build -t mcp-mikrotik-rest:qa-smoke .
-	docker run --rm --restart=no --network none --read-only \
-		--tmpfs /tmp:size=32M,noexec,nosuid,nodev \
-		--security-opt=no-new-privileges:true --cap-drop=ALL \
-		mcp-mikrotik-rest:qa-smoke --version | grep -Fx "1.4.0"
+	@set -eu; \
+		EXPECTED_VER=$$($(COMPOSE_RUN) qa-runner node -p 'require("./package.json").version' | tr -d '\r\n'); \
+		docker run --rm --restart=no --network none --read-only \
+			--tmpfs /tmp:size=32M,noexec,nosuid,nodev \
+			--security-opt=no-new-privileges:true --cap-drop=ALL \
+			mcp-mikrotik-rest:qa-smoke --version | grep -Fx "$$EXPECTED_VER"
 	docker run --rm --restart=no --network none --read-only \
 		--security-opt=no-new-privileges:true --cap-drop=ALL \
 		--entrypoint sh mcp-mikrotik-rest:qa-smoke -c 'test "$$(id -u)" = "10001"'
@@ -132,11 +135,14 @@ qa-mutation:
 
 qa-security:
 	$(DOCKER_NODE_NET) pnpm audit --prod --audit-level=high
-	./scripts/verificar-secretos.sh
-	./scripts/auditar-infra.sh
+	bash ./scripts/verificar-secretos.sh
+	bash ./scripts/auditar-infra.sh
 
 qa-sbom:
-	./scripts/generar-sbom-cyclonedx.sh
+	bash ./scripts/generar-sbom-cyclonedx.sh
+
+qa-graph:
+	bash ./scripts/actualizar-grafos-graphify.sh
 
 qa-pack: qa-build
 	$(COMPOSE_RUN) qa-runner sh -c '\
@@ -178,18 +184,19 @@ all: qa-all
 qa-all: qa-lint qa-format qa-unit qa-bats qa-bdd qa-e2e qa-perf qa-dast qa-chaos qa-pack sync-governance
 
 smoke-npm:
-	./scripts/smoke-npmjs-install.sh
+	bash ./scripts/smoke-npmjs-install.sh
 
-certify: qa-all qa-zap qa-docker qa-mutation qa-security qa-sbom
+certify:
+	bash ./scripts/certify-11x.sh
 
 publish-mcp-dry:
-	./scripts/publicar-mcp.sh --dry-run --registry
+	bash ./scripts/publicar-mcp.sh --dry-run --registry
 
 publish-mcp:
-	./scripts/publicar-mcp.sh --registry
+	bash ./scripts/publicar-mcp.sh --registry
 
 publish-mcp-registry:
-	./scripts/publicar-mcp.sh --registry-only
+	bash ./scripts/publicar-mcp.sh --registry-only
 
 clean:
-	./scripts/limpieza.sh
+	bash ./scripts/limpieza.sh

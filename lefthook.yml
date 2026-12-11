@@ -15,4 +15,4 @@ pre-push:
   parallel: false
   commands:
     unit-and-bats:
-      run: QA_UID="$(id -u)" QA_GID="$(id -g)" docker compose -f docker-compose.qa.yml run --rm -T qa-runner pnpm run test:unit && QA_UID="$(id -u)" QA_GID="$(id -g)" docker compose -f docker-compose.qa.yml run --rm -T qa-bash && ./scripts/verificar-secretos.sh
+      run: QA_UID="$(id -u)" QA_GID="$(id -g)" docker compose -f docker-compose.qa.yml run --rm -T qa-runner pnpm run test:unit && QA_UID="$(id -u)" QA_GID="$(id -g)" docker compose -f docker-compose.qa.yml run --rm -T qa-bash && bash ./scripts/verificar-secretos.sh

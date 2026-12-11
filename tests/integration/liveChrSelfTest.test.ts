@@ -9,7 +9,7 @@ import { describe, expect, it } from 'vitest';
 const execFileAsync = promisify(execFile);
 
 describe('Task 11: Self-tested scripts/live-chr-suite.mjs --self-test-mock', () => {
-  it('executes full v1.4.0 live-chr-suite against in-process MockRouterOsServer fleet (dual CSV, 25/5/9 RO, 29/6/10 RW, Scenarios 31-35, UDP syslog, OTLP & widgets)', async () => {
+  it('executes full v2.0.0 live-chr-suite against in-process MockRouterOsServer fleet (dual CSV, 25/5/9 RO, 29/6/10 RW, Scenarios 30-38, UDP syslog, OTLP & widgets)', async () => {
     const scriptPath = path.resolve(process.cwd(), 'scripts', 'live-chr-suite.mjs');
     const { stdout, stderr } = await execFileAsync(
       process.execPath,

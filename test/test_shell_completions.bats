@@ -3,10 +3,16 @@
 # Copyright (C) 2026 Tecno Consultores
 
 setup() {
+  REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/.." && pwd)"
+  CLI_DIST="${REPO_ROOT}/dist/cli.js"
+  if [ ! -f "${CLI_DIST}" ]; then
+    echo "ERROR: Built CLI artifact missing at ${CLI_DIST}. Run 'make qa-build' first." >&2
+    return 1
+  fi
   TEST_TMP="$(mktemp -d)"
-  node /app/dist/cli.js completion bash > "${TEST_TMP}/comp.bash"
-  node /app/dist/cli.js completion zsh > "${TEST_TMP}/comp.zsh"
-  node /app/dist/cli.js completion fish > "${TEST_TMP}/comp.fish"
+  node "${CLI_DIST}" completion bash > "${TEST_TMP}/comp.bash"
+  node "${CLI_DIST}" completion zsh > "${TEST_TMP}/comp.zsh"
+  node "${CLI_DIST}" completion fish > "${TEST_TMP}/comp.fish"
 }
 
 teardown() {

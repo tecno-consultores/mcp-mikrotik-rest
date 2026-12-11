@@ -10,8 +10,9 @@ Hoja de ruta estratégica de `@sinfallas/mcp-mikrotik-rest` bajo gobernanza QA-1
 | Endurecimiento Vivo | `v1.1.0–1.1.1` | Completado | Flujo corporativo de 7 etapas, guía de flota de 6 routers, smoke Docker limpio contra npmjs           |
 | Pirámide QA-11X     | `v1.2.0`       | Completado | Seguridad P0 TLS/HTTP/SSRF, semántica RouterOS v7, pirámide de 13 capas, 30 escenarios CHR en vivo    |
 | MCP 2026 y RBAC     | `v1.3.0`       | Completado | Safe Mode multi-paso, 8 blueprints, remediación CIS, RBAC/JWT/RFC 9728, SARIF/RoSGrid, OTLP           |
-| Enterprise 11X      | `v1.4.0`       | Completado | 9º blueprint `remote_syslog_siem`, Playwright+axe E2E, `perFile` 95%/90%, Stryker 71 arch. >=80%      |
-| Futuro              | `v2.0.0`       | Planeado   | Certificados cliente mTLS nativos para REST RouterOS y orquestación programada de ventanas multi-nodo |
+| Enterprise 11X      | `v1.4.0`       | Completado | 9º blueprint `remote_syslog_siem`, Playwright+axe E2E, `perFile >= 95%`, Stryker 71 arch. >=80%       |
+| Auditoría ZeroTrust | `v2.0.0`       | Completado | Cierre 42/42 auditoría: HTTP/JWT/baselines/air-gap fail-closed, `/healthz`, ZAP bloqueante CI, POSIX  |
+| Futuro              | `v2.1.0+`      | Planeado   | Certificados cliente mTLS nativos para REST RouterOS y orquestación programada de ventanas multi-nodo |
 
 ---
 
@@ -68,11 +69,19 @@ Hoja de ruta estratégica de `@sinfallas/mcp-mikrotik-rest` bajo gobernanza QA-1
 - [x] Reclasificación de `mikrotik_plan_poe_aware_upgrade` como solo-lectura (`25` RO + `4` Mut = `29` herramientas, `5` RO / `6` RW recursos, `9` RO / `10` RW prompts) con promoción de `unknown_poe_load_parents` y 11 tablas anti-OOM de alta cardinalidad.
 - [x] Widgets UI interactivos WCAG 2.1 AA (`mikrotik://ui/topology-l2`, `mikrotik://ui/cis-scorecard`) con CSP SHA-256, tablas enfocables por teclado, filtros, paginación y 24 aserciones E2E en Chromium headless + `axe-core` (`Dockerfile.qa` `qa-e2e`).
 - [x] CLI compatible con JSONC (`mcp-config`, `uninstall` en 21 clientes IDE, respaldando comentarios originales en `.bak`), `doctor --strict`, `upgrade` en vivo contra npmjs, guardia Levenshtein en `install-skill` y completado `bash`/`zsh`/`fish` por subcomando.
-- [x] Política de publicación exclusiva en `npmjs` (1 entrada `npm` en `server.json`, `Dockerfile` solo local con `HEALTHCHECK` HTTP/stdio vivo), SBOM CycloneDX `1.5` offline determinista (`make qa-sbom`), cobertura `perFile >= 95%/90%`, Stryker en los 71 archivos fuente (`MSI >= 80%`, sin mutadores excluidos), 35/35 escenarios CHR automatizados (`--self-test-mock`) y paridad bilingüe 1:1 EN/ES bajo QA-11X Spec 19.
+- [x] Política de publicación exclusiva en `npmjs` (1 entrada `npm` en `server.json`, `Dockerfile` solo local con `HEALTHCHECK` HTTP/stdio vivo), SBOM CycloneDX `1.5` offline determinista (`make qa-sbom`), cobertura `perFile >= 95%` en las 4 métricas, Stryker en los 71 archivos fuente (`MSI >= 80%`, sin mutadores excluidos), 38/38 escenarios CHR automatizados (`--self-test-mock`) y paridad bilingüe 1:1 EN/ES bajo QA-11X Spec 19.
 
 ---
 
-## v2.0.0 — Exploración Futura
+## v2.0.0 — Remediación Integral de Auditoría y Endurecimiento Zero-Trust Fail-Closed Completado
+
+- [x] Cierre de seguridad Zero-Trust P0/P1: registros `Map` anti-prototype-pollution, `outputValidator.ts` fail-closed con `additionalProperties: false`, redacción `camelCase`/Buffer/PEM/Cookie, redacción de logs previa a búsqueda, módulo compartido `src/security/ipCidr.ts` + validación DNS SSRF, contratos fail-closed HTTP (`MCP_HTTP_TRUSTED_PROXY_CIDRS`, `MCP_HTTP_ALLOWED_HOSTS`, JWT `iss`+`aud`+`mikrotik:*`+`mcp_role`) y corte air-gap `MIKROTIK_OFFLINE`.
+- [x] Endurecimiento de Safe Mode y concurrencia: denylist destructiva de 24 rutas, 14 atributos de script + regex, mutex por `router_id` + reserva atómica en `MutationPlanner`, limpieza blindada con `runWithoutRequestAbortSignal`, aislamiento `CLIENT_DISCONNECTED` en `HALF_OPEN`, CIS `FAIL_CLOSED` en `/certificate` y `/routing/bgp/template`, `save_golden_snapshot` fail-closed y drenaje limpio HTTP ante `SIGTERM`.
+- [x] QA de mundo real y gobernanza Enterprise: sonda local `GET /healthz`, compuerta bloqueante OWASP ZAP 2.15 en CI de PR (`make qa-zap`), `MockRouterOsServer` estricto RouterOS v7, Playwright E2E sobre `readMikrotikResource` real + `iframe sandbox`, 15/15 Karate BDD, 14/14 DAST, Stryker en 72 archivos (`MSI >= 80%`), orquestador POSIX/Docker compartido `scripts/certify-11x.sh`, versionado dinámico en 6 manifiestos (`2.0.0`) y pruebas unitarias de paridad docs-código.
+
+---
+
+## v2.1.0+ — Exploración Futura
 
 - [ ] Autenticación mutua TLS (mTLS) nativa con certificados de cliente contra endpoints REST RouterOS v7.
 - [ ] Orquestación programada de ventanas de mantenimiento multi-router con oleadas de dependencia y compuertas de telemetría post-cambio.

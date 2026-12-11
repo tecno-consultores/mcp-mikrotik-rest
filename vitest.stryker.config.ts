@@ -7,6 +7,11 @@ export default defineConfig({
   test: {
     environment: 'node',
     pool: 'threads',
+    poolOptions: {
+      threads: {
+        singleThread: true,
+      },
+    },
     isolate: false,
     include: ['tests/**/*.test.ts'],
     exclude: ['tests/integration/liveChrSelfTest.test.ts'],

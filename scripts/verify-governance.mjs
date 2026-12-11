@@ -3,6 +3,9 @@
 
 import * as fs from 'node:fs';
 
+const SEMVER_CORE_RE = /^\d+\.\d+\.\d+$/;
+const SEMVER_PRERELEASE_RE = /^[0-9A-Za-z.-]+$/;
+
 const REQUIRED_GOVERNANCE_FILES = [
   '.qa-11x.json',
   'AGENTS.md',
@@ -16,6 +19,7 @@ const REQUIRED_GOVERNANCE_FILES = [
   'GEMINI_EXTENSION.es.md',
   '.github/CODEOWNERS',
   '.agents/scripts/certify_task_completion.sh',
+  'scripts/certify-11x.sh',
   'scripts/generar-sbom-cyclonedx.sh',
   'README.md',
   'README.es.md',
@@ -27,6 +31,37 @@ const REQUIRED_GOVERNANCE_FILES = [
   'SECURITY.es.md',
   'ROADMAP.md',
   'ROADMAP.es.md',
+];
+
+const STALE_DOC_PATTERNS = [
+  /ghcr\.io\/tecno-consultores\/mcp-mikrotik-rest/,
+  /zero GitHub Actions/i,
+  /sin GitHub Actions/i,
+  /output_path\?/,
+  /syslog_remote\?/,
+  /tests\/unit\/realTimeoutsAndSockets\.test\.ts/,
+  /22 MCP/,
+  /44 runtime/,
+];
+
+const GOVERNANCE_DOC_SCAN_FILES = [
+  'README.md',
+  'README.es.md',
+  'TESTING.md',
+  'TESTING.es.md',
+  'SECURITY.md',
+  'SECURITY.es.md',
+  'ROADMAP.md',
+  'ROADMAP.es.md',
+  'docs/TOOLS_REFERENCE.md',
+  'docs/TOOLS_REFERENCE.es.md',
+  'docs/SAFE_MODE_AND_SECURITY.md',
+  'docs/SAFE_MODE_AND_SECURITY.es.md',
+  'docs/ROUTEROS_SETUP.md',
+  'docs/ROUTEROS_SETUP.es.md',
+  'docs/LIVE_CHR_TESTING.md',
+  'docs/LIVE_CHR_TESTING.es.md',
+  'assets/SKILL.md',
 ];
 
 function fail(message) {
@@ -43,6 +78,26 @@ function assertRequiredFiles() {
     if (!fs.existsSync(filePath)) {
       fail(`Missing required governance file: ${filePath}`);
     }
+  }
+}
+
+function isValidSemVer(version) {
+  if (typeof version !== 'string' || version.length > 64) {
+    return false;
+  }
+  const dashIdx = version.indexOf('-');
+  if (dashIdx === -1) {
+    return SEMVER_CORE_RE.test(version);
+  }
+  return (
+    SEMVER_CORE_RE.test(version.slice(0, dashIdx)) &&
+    SEMVER_PRERELEASE_RE.test(version.slice(dashIdx + 1))
+  );
+}
+
+function assertSemVer(version) {
+  if (!isValidSemVer(version)) {
+    fail(`Invalid SemVer in package.json: ${String(version)}`);
   }
 }
 
@@ -65,6 +120,13 @@ function assertNpmOnlyServerPackages(srv) {
   }
 }
 
+function assertEmbeddedArgsVersion(manifestName, manifest, expectedSpec) {
+  const args = manifest?.mcpServers?.['mikrotik-rest']?.args;
+  if (!Array.isArray(args) || !args.includes(expectedSpec)) {
+    fail(`${manifestName} mcpServers.mikrotik-rest.args must pin '${expectedSpec}'`);
+  }
+}
+
 function assertManifestVersions(pkg, manifests) {
   const { srv, plugin, market, gemini, calm } = manifests;
   const calmVer = calm.metadata?.[0]?.['qa-11x']?.version;
@@ -84,6 +146,9 @@ function assertManifestVersions(pkg, manifests) {
       fail(`Version mismatch in ${label}: ${String(version)} != ${String(pkg.version)}`);
     }
   }
+  const expectedSpec = `${pkg.name}@${pkg.version}`;
+  assertEmbeddedArgsVersion('gemini-extension.json', gemini, expectedSpec);
+  assertEmbeddedArgsVersion('.claude-plugin/plugin.json', plugin, expectedSpec);
 }
 
 function assertNormalizedPackageBin(pkg) {
@@ -103,6 +168,38 @@ function assertCalmGraph(calm) {
   }
 }
 
+function assertAgentsEnterpriseTier() {
+  const agentsMd = fs.readFileSync('AGENTS.md', 'utf8');
+  if (!agentsMd.includes('Enterprise QA-11X') || agentsMd.includes('Standard QA-11X')) {
+    fail('AGENTS.md must declare Enterprise QA-11X tier aligned with .qa-11x.json');
+  }
+}
+
+function assertChangelogEntries(version) {
+  const heading = `## [${version}]`;
+  for (const filePath of ['CHANGELOG.md', 'CHANGELOG.es.md']) {
+    const text = fs.readFileSync(filePath, 'utf8');
+    if (!text.includes(heading)) {
+      fail(`${filePath} is missing release heading '${heading}'`);
+    }
+  }
+}
+
+function assertNoStaleClaimsInFile(filePath) {
+  const content = fs.readFileSync(filePath, 'utf8');
+  for (const pattern of STALE_DOC_PATTERNS) {
+    if (pattern.test(content)) {
+      fail(`Stale governance claim matched ${String(pattern)} in ${filePath}`);
+    }
+  }
+}
+
+function assertGovernanceDocsClean() {
+  for (const filePath of GOVERNANCE_DOC_SCAN_FILES) {
+    assertNoStaleClaimsInFile(filePath);
+  }
+}
+
 function main() {
   assertRequiredFiles();
   const pkg = readJson('package.json');
@@ -115,19 +212,20 @@ function main() {
   if (pkg.mcpName !== srv.name) {
     fail('mcpName mismatch');
   }
-  if (pkg.version !== '1.4.0') {
-    fail(`Expected package.json version 1.4.0, got ${String(pkg.version)}`);
-  }
+  assertSemVer(pkg.version);
   assertNormalizedPackageBin(pkg);
   assertNpmOnlyServerPackages(srv);
   assertManifestVersions(pkg, { srv, plugin, market, gemini, calm });
   assertCalmGraph(calm);
+  assertAgentsEnterpriseTier();
+  assertChangelogEntries(pkg.version);
+  assertGovernanceDocsClean();
 
   console.log(
     'Governance & CALM parity verified OK for',
     pkg.name,
     pkg.version,
-    '(npmjs-only, 1 registry package)'
+    '(npmjs-only, 1 registry package, @version args & EN/ES docs verified)'
   );
 }
 

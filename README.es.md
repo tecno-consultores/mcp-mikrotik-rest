@@ -23,7 +23,7 @@ Diseñado para equipos NOC de ISP, WISP, Carrier, Enterprise y SecOps que operan
 - **Benchmark CIS de 36 Directivas, Ciclo de Vida TLS `/certificate` e Inspector Moderno v7**: estrictamente **fail-closed** (`FAIL_CLOSED` en HTTP `403`, exención CHR en `CIS-1.13`), alertas de expiración TLS sin claves privadas en `mikrotik_get_router_health` y `doctor`, y 6 dominios en `mikrotik_inspect_modern_v7` (`certificates`, `wireguard_vpn`, `ipsec_ikev2`, `containers`, `netwatch_v7`, `bgp_evpn_rpki`).
 - **Inteligencia CVE NIST NVD v2.0 y Exportación Local SARIF 2.1.0 / RoSGrid**: consultas paginadas `cpeName` + 5 CVEs RouterOS v7 verificados offline, más `mikrotik_export_compliance_sarif` y subcomando CLI `export-compliance` escribiendo reportes locales `0600` con digest SHA-256 y cero push externo.
 - **Diff de Configuración Firmado (`mikrotik_diff_config`)**: snapshot declarativo puro REST por defecto (preservando orden firewall y filtrando contadores volátiles), verificación `.sha256` / `expected_baseline_sha256` + firma detached **Ed25519** `<baseline>.sig` (`MIKROTIK_BASELINE_PUBKEY_PATH`), captura local `0600` (`save_golden_snapshot`) y `source="export_file"` bajo doble candado.
-- **Seguridad Zero-Trust, RBAC/JWT Multi-Operador y Resiliencia**: aislamiento `password_env` / `token_env`, HTTPS-only TLS 1.2+ con pinning TOFU SHA-256, `RouterCircuitBreaker` por router (`CLOSED -> OPEN -> HALF_OPEN`), guardia solo-lectura de 5 barreras (**34 rutas**, **35 verbos + 12 prefijos**, paginación compacta `offset`), redacción recursiva de **28 subcadenas**, guardia SSRF, Streamable HTTP endurecido (`POST /mcp` con RBAC `0600`, JWT local `ES256`/`RS256`, RFC 9728 `/.well-known/oauth-protected-resource`) y OTLP opt-in cero-secretos (`MCP_OTLP_ENDPOINT`).
+- **Seguridad Zero-Trust, RBAC/JWT Multi-Operador y Resiliencia**: aislamiento `password_env` / `token_env`, HTTPS-only TLS 1.2+ con pinning TOFU SHA-256, `RouterCircuitBreaker` por router (`CLOSED -> OPEN -> HALF_OPEN`), guardia solo-lectura de 5 barreras (**35 rutas**, **35 verbos + 12 prefijos**, paginación compacta `offset`), redacción recursiva de **28 subcadenas** (`camelCase`/Buffer/PEM/Cookie), guardia SSRF + DNS (`src/security/ipCidr.ts`, corte air-gap `MIKROTIK_OFFLINE`), Streamable HTTP endurecido (`POST /mcp` + `GET /healthz` local, listas blancas proxy/Host fail-closed, RBAC `0600`, JWT local `ES256`/`RS256` con `iss`/`aud`/`mikrotik:*`/`mcp_role` obligatorios, RFC 9728 `/.well-known/oauth-protected-resource`) y OTLP opt-in cero-secretos (`MCP_OTLP_ENDPOINT`, **21** atributos + W3C `traceparent`).
 - **CLI de Ciclo de Vida Completo (9 subcomandos)**: `serve`, `doctor`, `init-inventory`, `install-skill`, `mcp-config` (`print-config`), `upgrade`, `uninstall`, `completion` (`bash|zsh|fish`) y `export-compliance`.
 
 ---
@@ -86,7 +86,7 @@ export MIKROTIK_INVENTORY_FILE="$HOME/.config/mcp-mikrotik-rest/routers.yaml"
 export MIKROTIK_PASS_CORE_01="secreto-robusto-para-core-01"
 ```
 
-> **Invariante de seguridad:** los campos `password` en texto plano dentro del archivo de inventario y los flags CLI de secretos (`--password`, `--token`, `--secret`, `--api-key`) son **rechazados de inmediato** al arrancar (código de salida `2`).
+> **Invariante de seguridad:** los campos `password` en texto plano dentro del archivo de inventario y los **13** flags CLI de secretos (`--password`, `--passwd`, `--pass`, `--pwd`, `--token`, `--bearer`, `--bearer-token`, `--http-bearer-token`, `--auth`, `--secret`, `--api-key`, `--apikey`, `--nvd-api-key`) son **rechazados de inmediato** al arrancar (código de salida `2`).
 
 ---
 
@@ -339,7 +339,7 @@ Si deseas que el agente IA pueda aplicar cambios (reglas de firewall, address-li
 
 - **Confirmación bifásica y `elicitation` adaptable:** Toda escritura exige `mikrotik_plan_network_change` (clásico, multi-paso `1..10` ops o 9 blueprints tipados incluyendo `remote_syslog_siem`) o `mikrotik_plan_cis_remediation` (`proposal_id` + `confirmation_code` de un solo uso válido 5 min + pre-vuelo `/rest/console/inspect` + vista previa de rollback LIFO) antes de `mikrotik_apply_planned_change`. Con `MIKROTIK_APPROVAL_MODE=auto` (defecto), los clientes `stdio` con `capabilities.elicitation` muestran formulario humano en UI; HTTP stateless (`POST /mcp`) degrada limpiamente a `confirmation_code` sin bloquearse.
 - **Rollback automático multi-paso LIFO en 60s:** Antes de aplicar, el servidor programa un `/system/scheduler` según `/system/clock + 60s` envolviendo cada undo en `:do { ... } on-error={}` (preservando orden en tablas firewall vía `place-before=*NEXT_ID`) y verificando opcionalmente `/rest/ping` (`verify_ping_target`) antes de desarmar.
-- **14 rutas destructivas bloqueadas permanentemente:** Incluso con `mcp-rw` + Doble Candado activos, el MCP bloquea siempre `system/reset-configuration`, `system/license`, `disk/format-drive`, `user`, `certificate`, `system/reboot`, `system/shutdown`, `system/backup`, `system/package`, `file`, `console`, `import`, `system/script` y `system/scheduler`.
+- **24 rutas destructivas bloqueadas permanentemente y defensa de atributos script:** Incluso con `mcp-rw` + Doble Candado activos (mantén las cuentas solo-lectura `mcp-cis` estrictamente segregadas de `mcp-rw` por el alcance de `write+policy`), el MCP bloquea siempre **24** menús destructivos (`system/reset-configuration`, `system/license`, `disk/format-drive`, `user`, `certificate`, `system/reboot`, `system/shutdown`, `system/backup`, `system/package`, `system/console`, `system/clock`, `system/routerboard/settings`, `file`, `console`, `import`, `system/script`, `system/scheduler`, `snmp/community`, `container`, `container/envs`, `ip/ipsec/key`, `tool/fetch`, `tool/e-mail`, `tool/sms`) y todos los **14+** atributos de payload de script (`on-*`, `*-script`).
 
 ---
 
@@ -355,6 +355,14 @@ npx -y @sinfallas/mcp-mikrotik-rest mcp-config --client auto --install
 # Instalar la Skill operativa embebida (SKILL.md) con sello de versión
 npx -y @sinfallas/mcp-mikrotik-rest install-skill --target auto
 ```
+
+### Distribución Nativa Multi-Ecosistema
+
+- **Official MCP Registry (Paquete Exclusivo `npmjs`)**: `server.json` (`io.github.tecno-consultores/mcp-mikrotik-rest`) publicando el paquete `npm` (`stdio`) firmado (`@sinfallas/mcp-mikrotik-rest`)
+- **Contenedor Local de Compilación Propia (`UID 10001`, `--read-only`)**: compila localmente con `docker build -t mcp-mikrotik-rest:local .` (no se publica imagen pública en GHCR ni Docker Hub)
+- **Plugin / Marketplace Claude Code**: `.claude-plugin/plugin.json` y `.claude-plugin/marketplace.json`
+- **Extensión Gemini CLI**: `gemini-extension.json` y `GEMINI_EXTENSION.es.md`
+- **Autocompletado de Shell**: `mcp-mikrotik-rest completion bash|zsh|fish`
 
 ---
 
@@ -444,13 +452,16 @@ export MCP_HTTP_JWT_AUDIENCE="mcp-mikrotik-rest"
 
 # Red, políticas, líneas base firmadas y telemetría OTLP cero-secretos opcional
 export MCP_HTTP_ALLOWED_CIDRS="127.0.0.1/32,10.255.0.0/24"
-export MCP_HTTP_HOST="127.0.0.1"                         # Loopback por defecto
-export MCP_HTTP_TRUST_PROXY="false"                      # Activar solo detrás de proxy inverso confiable
+export MCP_HTTP_HOST="127.0.0.1"                         # Loopback por defecto (no-loopback exige PUBLIC_URL o ALLOWED_HOSTS)
+export MCP_HTTP_TRUST_PROXY="false"                      # Activar solo detrás de proxy inverso confiable (exige TRUSTED_PROXY_CIDRS)
+export MCP_HTTP_TRUSTED_PROXY_CIDRS="127.0.0.1/32"       # Obligatorio cuando MCP_HTTP_TRUST_PROXY=true
 export MCP_HTTP_TRUSTED_PROXY_HOPS="1"                   # Hops derechos confiables en XFF (1..10)
-export MCP_HTTP_PUBLIC_URL="https://mcp.example.net"     # Origen externo opcional para metadatos RFC 9728
+export MCP_HTTP_PUBLIC_URL="https://mcp.example.net"     # Origen externo canónico para metadatos RFC 9728 y guardia Host
+export MCP_HTTP_ALLOWED_HOSTS="mcp.example.net"          # Lista blanca explícita de cabecera Host (alternativa a MCP_HTTP_PUBLIC_URL)
 export MCP_HTTP_REQUEST_TIMEOUT_MS="60000"               # Timeout por solicitud 504 (100..300000 ms)
 export MCP_HTTP_AUDIT_LOG_PATH="/var/log/mcp-mikrotik/audit.ndjson"
 export MCP_HTTP_AUDIT_MAX_BYTES="10485760"               # Umbral de rotación del log (>= 1024 bytes)
+export MIKROTIK_OFFLINE="false"                          # true/1 corta todas las llamadas HTTPS externas (NVD/docs/npmjs)
 export LOG_LEVEL="info"                                  # error | warn | info | debug
 export MIKROTIK_TOOLSET_PROFILE="full"                   # full | noc-l1 | isp-bras | core-routing | secops-audit
 export MIKROTIK_APPROVAL_MODE="auto"                     # auto | elicitation-required | code-only
@@ -461,7 +472,7 @@ export MCP_OTLP_HEADERS="x-tenant=noc"                   # Cabeceras OTLP k=v se
 npx -y @sinfallas/mcp-mikrotik-rest serve --transport http --port 3000
 ```
 
-También puede construirse localmente como contenedor **no-root `UID 10001`** (`docker build -t mcp-mikrotik-rest:local .`, sin imagen pública en GHCR/Docker Hub; la distribución oficial es exclusivamente el paquete `npm` en `npmjs.org` y `server.json`). El modo HTTP evalúa listas CIDR IPv4/IPv6 (incluyendo sufijos `%zone`) **antes** de exponer rutas o métodos, resuelve el hop derecho confiable de `X-Forwarded-For` según `MCP_HTTP_TRUSTED_PROXY_HOPS`, soporta RBAC `0600` (`viewer` | `operator` | `secops` | `admin`, `allowed_tags`/`allowed_roles`), verificación local JWT `ES256`/`RS256` (rechazando `alg: "none"` y `HS*`, exponiendo URLs absolutas RFC 9728 con IPv6 entre corchetes en `GET /.well-known/oauth-protected-resource`) y Bearer heredado, rechaza `Content-Type` no JSON con `415`, emite cabeceras RFC/OWASP, aplica rate limiting compuesto pre/post-auth por lote (`60` lecturas/min, `15` mutaciones/min), limita cuerpos (incluyendo chunked) a `1 MiB` (`413` + `Connection: close`), aplica protección Slowloris + timeout `504` y escribe auditoría NDJSON `0600` con atribución `principal_id` y rotación `.1`.
+También puede construirse localmente como contenedor **no-root `UID 10001`** (`docker build -t mcp-mikrotik-rest:local .`, sin imagen pública en GHCR/Docker Hub; la distribución oficial es exclusivamente el paquete `npm` en `npmjs.org` y `server.json`). El modo HTTP expone además `GET /healthz` local sin autenticación (`200 {"status":"ok"}`, excluido de auditoría y rate limit pre-auth), evalúa listas CIDR IPv4/IPv6 vía `src/security/ipCidr.ts` **antes** de exponer rutas o métodos, exige `MCP_HTTP_TRUSTED_PROXY_CIDRS` con `MCP_HTTP_TRUST_PROXY=true` y `MCP_HTTP_PUBLIC_URL`/`MCP_HTTP_ALLOWED_HOSTS` en bind no-loopback o tras proxy, soporta RBAC `0600` (`viewer` | `operator` | `secops` | `admin`, `allowed_tags`/`allowed_roles`), verificación local JWT `ES256`/`RS256` (exigiendo `iss`/`aud`, scopes `mikrotik:*` explícitos y `mcp_role`/`mikrotik_role`, rechazando `alg: "none"` y `HS*`, exponiendo URLs absolutas RFC 9728 en `GET /.well-known/oauth-protected-resource`) y Bearer heredado, rechaza `Content-Type` no JSON con `415`, emite cabeceras RFC/OWASP, aplica rate limiting compuesto pre/post-auth normalizado a `/64` en IPv6 (`60` lecturas/min, `15` mutaciones/min), limita cuerpos (incluyendo chunked) a `1 MiB` (`413` + `Connection: close`), aplica protección Slowloris + timeout `504` y escribe auditoría NDJSON append-only `0600` con atribución `principal_id` y rotación `.1`.
 
 ---
 
@@ -489,7 +500,7 @@ También puede construirse localmente como contenedor **no-root `UID 10001`** (`
 | Referencia Completa de 29 Tools, 9 Blueprints, 5 Perfiles y UI | [docs/TOOLS_REFERENCE.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/TOOLS_REFERENCE.md)                                                                       | [docs/TOOLS_REFERENCE.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/TOOLS_REFERENCE.es.md)                                                                             |
 | Configuración RouterOS v7, TLS/TOFU y 21 IDEs                  | [docs/ROUTEROS_SETUP.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/ROUTEROS_SETUP.md)                                                                         | [docs/ROUTEROS_SETUP.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/ROUTEROS_SETUP.es.md)                                                                               |
 | Seguridad Zero-Trust, RBAC/JWT, 36 CIS y Safe Mode Multi-Paso  | [docs/SAFE_MODE_AND_SECURITY.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/SAFE_MODE_AND_SECURITY.md)                                                         | [docs/SAFE_MODE_AND_SECURITY.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/SAFE_MODE_AND_SECURITY.es.md)                                                               |
-| Pruebas en Vivo con CHRs (Escenarios 1–35) y Publicación       | [docs/LIVE_CHR_TESTING.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/LIVE_CHR_TESTING.md)                                                                     | [docs/LIVE_CHR_TESTING.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/LIVE_CHR_TESTING.es.md)                                                                           |
+| Pruebas en Vivo con CHRs (Escenarios 1–38) y Publicación       | [docs/LIVE_CHR_TESTING.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/LIVE_CHR_TESTING.md)                                                                     | [docs/LIVE_CHR_TESTING.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/docs/LIVE_CHR_TESTING.es.md)                                                                           |
 | Política de Seguridad                                          | [SECURITY.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/SECURITY.md)                                                                                               | [SECURITY.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/SECURITY.es.md)                                                                                                     |
 | Pruebas y Certificación QA-11X Enterprise (13 Capas)           | [TESTING.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/TESTING.md)                                                                                                 | [TESTING.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/TESTING.es.md)                                                                                                       |
 | Historial de Cambios y Hoja de Ruta                            | [CHANGELOG.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/CHANGELOG.md) / [ROADMAP.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/ROADMAP.md) | [CHANGELOG.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/CHANGELOG.es.md) / [ROADMAP.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/ROADMAP.es.md) |
@@ -498,15 +509,17 @@ También puede construirse localmente como contenedor **no-root `UID 10001`** (`
 
 ## Desarrollo y Certificación QA-11X Enterprise
 
-Las 13 capas QA-11X Enterprise — tipado, ESLint (`CC <= 5`), Prettier, Vitest (`perFile >= 95%` en las 4 métricas, `100%` funciones), Stryker en todo el repositorio (**71** archivos `src/`, `MSI >= 80%`, sin mutadores excluidos), ShellCheck + BATS (`bash`/`zsh`/`fish`), Playwright Chromium + `axe-core` E2E (`24/24`), Karate 2.1.4 BDD (`13/13`), Carga/Estrés, DAST Activo OWASP (`12/12`) + ZAP, Chaos (`5/5`), Dockerfile local `UID 10001` `--read-only`, Trivy IaC/secretos, SBOM CycloneDX `1.5` offline, FINOS CALM `1.4.0` (7 controles), DAG AST Graphify, CI GitHub Actions fijado por SHA-40 y 38/38 Escenarios CHR automatizados (`--self-test-mock` + laboratorio EVE-NG vivo) — se ejecutan dentro de contenedores Docker efímeros no-root (Regla Cero). Consulta [TESTING.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/TESTING.es.md) y [SECURITY.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/SECURITY.es.md).
+Las 13 capas QA-11X Enterprise — tipado, ESLint (`CC <= 5`), Prettier, Vitest (`perFile >= 95%` en las 4 métricas, `100%` funciones), Stryker en todo el repositorio (**72** archivos `src/`, `MSI >= 80%`, sin mutadores excluidos), ShellCheck + BATS (`bash`/`zsh`/`fish`), Playwright Chromium + `axe-core` E2E (`22/22` ejecuciones vivas incl. `iframe sandbox`), Karate 2.1.4 BDD (`15/15`), Carga/Estrés (`100/100`), DAST Activo OWASP (`14/14`) + OWASP ZAP 2.15 bloqueante en CI de PR, Chaos (`5/5`), Dockerfile local `UID 10001` `--read-only` (`/healthz`), Trivy IaC/secretos, SBOM CycloneDX `1.5` offline, FINOS CALM `2.0.0` (7 controles), DAG AST Graphify, CI GitHub Actions fijado por SHA-40 y 38/38 Escenarios CHR automatizados (`--self-test-mock` + laboratorio EVE-NG vivo) — se ejecutan dentro de contenedores Docker efímeros no-root (Regla Cero). Consulta [TESTING.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/TESTING.es.md) y [SECURITY.es.md](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/SECURITY.es.md).
 
 ```bash
-make qa-all        # Offline: lint, format, unit (perFile >=95%/90%), BATS, Karate BDD, Playwright E2E, perf, DAST, chaos, pack, gobernanza
-make qa-docker     # Build Dockerfile local + smoke test UID 10001 --read-only + HTTP vivo + HEALTHCHECK
-make qa-mutation   # Stryker offline en los 71 archivos src/ (MSI >= 80%)
+make qa-all        # Offline: lint, format, unit (perFile >= 95%), BATS, Karate BDD, Playwright E2E, perf, DAST, chaos, pack, gobernanza
+make qa-zap        # Escaneo autenticado OWASP ZAP 2.15 bloqueante + chequeo JSON riskcode >= 2 (también en CI de PR)
+make qa-docker     # Build Dockerfile local + smoke test UID 10001 --read-only + HTTP vivo + HEALTHCHECK /healthz
+make qa-mutation   # Stryker offline en los 72 archivos src/ (MSI >= 80%)
 make qa-security   # pnpm audit --prod + Trivy IaC/secretos/CVE
 make qa-sbom       # SBOM CycloneDX 1.5 JSON determinista offline (reports/sbom.cdx.json)
-make certify       # Pipeline completo de certificación Enterprise QA-11X
+make qa-graph      # Refrescar grafo AST Graphify en Docker offline
+make certify       # Pipeline compartido POSIX/Docker de certificación Enterprise QA-11X (bash ./scripts/certify-11x.sh)
 make smoke-npm     # Smoke test limpio con npx directo contra registry.npmjs.org
 ```
 

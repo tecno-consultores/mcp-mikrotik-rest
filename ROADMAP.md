@@ -2,14 +2,15 @@
 
 Strategic roadmap for `@sinfallas/mcp-mikrotik-rest` aligned with QA-11X Enterprise governance.
 
-| Phase / Milestone | Target Version | Status    | Summary                                                                                        |
-| ----------------- | -------------- | --------- | ---------------------------------------------------------------------------------------------- |
-| Foundation        | `v1.0.0`       | Completed | Zero-trust REST HTTPS client, 25 tools, 36 CIS directives, Safe Mode 60s, dual transport       |
-| Live Hardening    | `v1.1.0–1.1.1` | Completed | 7-stage corporate workflow, 6-router fleet guide, clean-room npmjs Docker smoke                |
-| 13-Layer QA-11X   | `v1.2.0`       | Completed | P0 TLS/HTTP/SSRF hardening, RouterOS v7 semantics, 13-layer QA pyramid, 30 live CHR scenarios  |
-| MCP 2026 & RBAC   | `v1.3.0`       | Completed | Multi-step Safe Mode, 8 blueprints, CIS remediation, RBAC/JWT/RFC 9728, SARIF/RoSGrid, OTLP    |
-| Enterprise 11X    | `v1.4.0`       | Completed | 9th blueprint `remote_syslog_siem`, Playwright+axe E2E, `perFile` 95%/90%, full-repo MSI >=80% |
-| Future            | `v2.0.0`       | Planned   | Native RouterOS REST mTLS client certs & scheduled multi-router maintenance orchestration      |
+| Phase / Milestone | Target Version | Status    | Summary                                                                                         |
+| ----------------- | -------------- | --------- | ----------------------------------------------------------------------------------------------- |
+| Foundation        | `v1.0.0`       | Completed | Zero-trust REST HTTPS client, 25 tools, 36 CIS directives, Safe Mode 60s, dual transport        |
+| Live Hardening    | `v1.1.0–1.1.1` | Completed | 7-stage corporate workflow, 6-router fleet guide, clean-room npmjs Docker smoke                 |
+| 13-Layer QA-11X   | `v1.2.0`       | Completed | P0 TLS/HTTP/SSRF hardening, RouterOS v7 semantics, 13-layer QA pyramid, 30 live CHR scenarios   |
+| MCP 2026 & RBAC   | `v1.3.0`       | Completed | Multi-step Safe Mode, 8 blueprints, CIS remediation, RBAC/JWT/RFC 9728, SARIF/RoSGrid, OTLP     |
+| Enterprise 11X    | `v1.4.0`       | Completed | 9th blueprint `remote_syslog_siem`, Playwright+axe E2E, `perFile >= 95%`, full-repo MSI >=80%   |
+| Zero-Trust Audit  | `v2.0.0`       | Completed | 42/42 audit closure: fail-closed HTTP/JWT/baselines/air-gap, `/healthz`, blocking ZAP CI, POSIX |
+| Future            | `v2.1.0+`      | Planned   | Native RouterOS REST mTLS client certs & scheduled multi-router maintenance orchestration       |
 
 ---
 
@@ -66,11 +67,19 @@ Strategic roadmap for `@sinfallas/mcp-mikrotik-rest` aligned with QA-11X Enterpr
 - [x] Reclassified `mikrotik_plan_poe_aware_upgrade` to read-only (`25` RO + `4` Mut = `29` tools, `5` RO / `6` RW resources, `9` RO / `10` RW prompts) with `unknown_poe_load_parents` wave promotion and 11 anti-OOM high-cardinality tables.
 - [x] WCAG 2.1 AA interactive UI widgets (`mikrotik://ui/topology-l2`, `mikrotik://ui/cis-scorecard`) with SHA-256 CSP, keyboard-focusable tables, filters, pagination, and 24 headless Chromium + `axe-core` E2E assertions (`Dockerfile.qa` `qa-e2e`).
 - [x] JSONC-compatible CLI (`mcp-config`, `uninstall` across 21 IDE clients, backing up original comments in `.bak`), `doctor --strict`, live npmjs `upgrade`, `install-skill` Levenshtein typo guard, and subcommand-scoped `bash`/`zsh`/`fish` completions.
-- [x] `npmjs`-only release policy (1 `npm` entry in `server.json`, local-only `Dockerfile` with live HTTP/stdio `HEALTHCHECK`), deterministic offline CycloneDX `1.5` SBOM (`make qa-sbom`), `perFile` coverage `>= 95%/90%`, full-repo 71-file Stryker mutation gate (`MSI >= 80%`, zero mutators excluded), 35/35 automated CHR scenarios (`--self-test-mock`), and 1:1 EN/ES QA-11X Spec 19 governance parity.
+- [x] `npmjs`-only release policy (1 `npm` entry in `server.json`, local-only `Dockerfile` with live HTTP/stdio `HEALTHCHECK`), deterministic offline CycloneDX `1.5` SBOM (`make qa-sbom`), `perFile` coverage `>= 95%` across all 4 metrics, full-repo 71-file Stryker mutation gate (`MSI >= 80%`, zero mutators excluded), 38/38 automated CHR scenarios (`--self-test-mock`), and 1:1 EN/ES QA-11X Spec 19 governance parity.
 
 ---
 
-## v2.0.0 — Future Exploration
+## v2.0.0 — Completed Enterprise Audit Remediation & Fail-Closed Zero-Trust Hardening
+
+- [x] P0/P1 Zero-Trust security closure: `Map`-based anti-prototype-pollution registries, fail-closed `outputValidator.ts` with `additionalProperties: false`, `camelCase`/Buffer/PEM/Cookie redaction, pre-search log redaction, shared `src/security/ipCidr.ts` + DNS SSRF checks, fail-closed HTTP `MCP_HTTP_TRUSTED_PROXY_CIDRS` / `MCP_HTTP_ALLOWED_HOSTS` / JWT `iss`+`aud`+`mikrotik:*`+`mcp_role`, and `MIKROTIK_OFFLINE` air-gap cutoff.
+- [x] Safe Mode & concurrency hardening: 24-path destructive denylist, 14 script-payload attrs + regex block, per-router `MutationPlanner` mutex + atomic proposal reservation, `runWithoutRequestAbortSignal` cleanup shielding, `CLIENT_DISCONNECTED` `HALF_OPEN` breaker isolation, CIS `FAIL_CLOSED` on `/certificate` and `/routing/bgp/template`, fail-closed `save_golden_snapshot`, and graceful HTTP `SIGTERM` drain.
+- [x] Real-world QA & Enterprise governance: unauthenticated local `GET /healthz`, blocking OWASP ZAP 2.15 gate in PR CI (`make qa-zap`), strict RouterOS v7 `MockRouterOsServer`, real `readMikrotikResource` + sandboxed `iframe` Playwright E2E, 15/15 Karate BDD, 14/14 DAST, 72-file Stryker (`MSI >= 80%`), shared POSIX/Docker orchestrator `scripts/certify-11x.sh`, dynamic versioning across 6 manifests (`2.0.0`), and doc-to-code parity unit tests.
+
+---
+
+## v2.1.0+ — Future Exploration
 
 - [ ] Native mutual TLS (mTLS) client certificate authentication support for RouterOS v7 REST endpoints.
 - [ ] Scheduled multi-router maintenance window orchestration with cross-router dependency waves and automated post-change telemetry gates.

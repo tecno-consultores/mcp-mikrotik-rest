@@ -10,7 +10,7 @@
 #
 # Usage:
 #   ./scripts/smoke-npmjs-install.sh            # tests @latest
-#   ./scripts/smoke-npmjs-install.sh 1.4.0      # tests @1.4.0
+#   ./scripts/smoke-npmjs-install.sh 2.0.0      # tests @2.0.0
 
 LC_ALL=C
 set -euo pipefail
@@ -170,7 +170,7 @@ function checkStdioMode(label, extraArgs, envOverrides, expectedTools, expectedP
       jsonrpc: "2.0",
       id: 1,
       method: "initialize",
-      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "npmjs-smoke", version: "1.4.0" } },
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "npmjs-smoke", version: "2.0.0" } },
     }) + "\n");
   });
 }

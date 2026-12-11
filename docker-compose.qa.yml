@@ -6,7 +6,7 @@ services:
     image: sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
     hostname: mcp_mikrotik_qa
     pull_policy: if_not_present
-    mem_limit: 4g
+    mem_limit: '${QA_MEM_LIMIT:-4g}'
     restart: 'no'
     cpus: '${QA_CPU_LIMIT:-2.0}'
     pids_limit: 512
@@ -52,7 +52,7 @@ services:
     volumes:
       - .:/app:ro
     working_dir: /app
-    command: ['sh', '-c', 'shellcheck scripts/*.sh && bats test/*.bats']
+    command: ['sh', '-c', 'shellcheck scripts/*.sh .agents/scripts/*.sh && bats test/*.bats']
 
   qa-bdd-sut:
     image: sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4

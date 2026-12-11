@@ -45,7 +45,7 @@ jobs:
           - 'Content-Type: application/json'
           - 'Accept: application/json, text/event-stream'
           - 'Authorization: Bearer fake-bdd-fixture-bearer-token-0123456789abcdef'
-        data: '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"zap-dast","version":"1.4.0"}}}'
+        data: '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-03-26","capabilities":{},"clientInfo":{"name":"zap-dast","version":"2.15.0"}}}'
         responseCode: 200
       - url: 'http://qa-bdd-sut:8080/mcp'
         method: 'POST'

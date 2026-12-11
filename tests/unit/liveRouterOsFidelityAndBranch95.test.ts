@@ -64,6 +64,7 @@ import { profileRouterPerformance } from '../../src/services/diagnostics/profile
 import { MutationPlanner } from '../../src/services/mutationPlanner.js';
 import { planPoeAwareUpgrade } from '../../src/services/topology.js';
 import { OtlpConfigError, validateOtlpEndpoint } from '../../src/utils/otlpExporter.js';
+import { PACKAGE_NAME, PACKAGE_VERSION } from '../../src/utils/version.js';
 import { startSlowTlsServer } from '../helpers/realNetworkHarnesses.js';
 import { MockRouterOsServer } from '../mocks/mockRouterOsServer.js';
 
@@ -1065,7 +1066,7 @@ describe('Real RouterOS v7.21.5/7.25.2 Fidelity & QA-11X >=95% Per-File Branch/F
       JSON.stringify({
         mcpServers: {
           'mikrotik-rest': {
-            args: ['@sinfallas/mcp-mikrotik-rest@1.4.0-rc1', '@sinfallas/mcp-mikrotik-rest@1.4.0'],
+            args: [`${PACKAGE_NAME}@${PACKAGE_VERSION}-rc1`, `${PACKAGE_NAME}@${PACKAGE_VERSION}`],
           },
         },
       })

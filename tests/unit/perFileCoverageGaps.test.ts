@@ -75,7 +75,7 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
     expect(resolvePackageRoot(pathToFileURL(nestedFile).href)).toBe(tmp);
 
     fs.writeFileSync(path.join(tmp, 'package.json'), JSON.stringify({ version: '' }));
-    expect(readPackageVersion(tmp)).toBe('1.4.0');
+    expect(readPackageVersion(tmp)).toBe('2.0.0');
 
     expect(stripJsoncComments('{"a": 1} /* unterminated')).toBe('{"a": 1} ');
     expect(() => parseJsoncObject('{ bad json', 'broken.jsonc')).toThrow(

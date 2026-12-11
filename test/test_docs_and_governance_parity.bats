@@ -6,10 +6,12 @@ setup() {
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/.." && pwd)"
 }
 
-@test "Task 14: enterprise governance files and v1.4.0 spec exist and stale v1.2/v1.3 spec is removed" {
+@test "Task 14: enterprise governance files, shared certify-11x.sh orchestrator and design spec exist" {
   [ -f "${REPO_ROOT}/.github/CODEOWNERS" ]
   [ -x "${REPO_ROOT}/.agents/scripts/certify_task_completion.sh" ]
+  [ -x "${REPO_ROOT}/scripts/certify-11x.sh" ]
   [ -x "${REPO_ROOT}/scripts/generar-sbom-cyclonedx.sh" ]
+  grep -q 'scripts/certify-11x\.sh' "${REPO_ROOT}/.agents/scripts/certify_task_completion.sh"
   [ -f "${REPO_ROOT}/GEMINI_EXTENSION.es.md" ]
   [ -f "${REPO_ROOT}/docs/superpowers/specs/2026-12-08-mcp-mikrotik-rest-v140-design.md" ]
   [ ! -e "${REPO_ROOT}/docs/superpowers/specs/2026-12-06-mcp-mikrotik-rest-design.md" ]
@@ -32,6 +34,8 @@ setup() {
       /zero GitHub Actions/i,
       /sin GitHub Actions/i,
       /output_path\?/,
+      /syslog_remote\?/,
+      /tests\/unit\/realTimeoutsAndSockets\.test\.ts/,
       /22 MCP/,
       /44 runtime/,
     ];
@@ -39,6 +43,13 @@ setup() {
       path.join(root, "server.json"),
       path.join(root, ".env.example"),
       path.join(root, "assets/SKILL.md"),
+      path.join(root, "AGENTS.md"),
+      path.join(root, "TESTING.md"),
+      path.join(root, "TESTING.es.md"),
+      path.join(root, "SECURITY.md"),
+      path.join(root, "SECURITY.es.md"),
+      path.join(root, "ROADMAP.md"),
+      path.join(root, "ROADMAP.es.md"),
     ];
     for (const f of fs.readdirSync(root)) {
       if (/^README.*\.md$/.test(f)) targets.push(path.join(root, f));
@@ -53,6 +64,7 @@ setup() {
             if (ent.name === "superpowers") continue;
             stack.push(full);
           } else if (ent.isFile()) {
+            if (dir === "scripts" && ent.name === "verify-governance.mjs") continue;
             targets.push(full);
           }
         }
@@ -120,13 +132,15 @@ setup() {
   [ -f "${out_sbom}" ]
   run node -e '
     const fs = require("node:fs");
+    const path = require("node:path");
     const sbom = JSON.parse(fs.readFileSync(process.argv[1], "utf8"));
+    const pkg = JSON.parse(fs.readFileSync(path.join(process.argv[2], "package.json"), "utf8"));
     if (sbom.bomFormat !== "CycloneDX" || sbom.specVersion !== "1.5") {
       console.error("Invalid CycloneDX header:", sbom.bomFormat, sbom.specVersion);
       process.exit(1);
     }
-    if (sbom.metadata?.component?.version !== "1.4.0") {
-      console.error("Unexpected component version:", sbom.metadata?.component?.version);
+    if (sbom.metadata?.component?.version !== pkg.version) {
+      console.error("Unexpected component version:", sbom.metadata?.component?.version, "expected:", pkg.version);
       process.exit(1);
     }
     const byName = new Map((sbom.components || []).map((c) => [c.name, c]));
@@ -152,6 +166,6 @@ setup() {
       console.error("Expected devDependency vitest to have scope=optional, got:", devDep.scope);
       process.exit(1);
     }
-  ' "${out_sbom}"
+  ' "${out_sbom}" "${REPO_ROOT}"
   [ "$status" -eq 0 ]
 }

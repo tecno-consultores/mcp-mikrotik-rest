@@ -6,11 +6,51 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+- _No unreleased changes yet._
+
+## [2.0.0] - 2026-12-11
+
+> **Release note:** Major Zero-Trust security hardening, fail-closed HTTP/JWT/baseline/air-gap contracts, real-world QA pyramid remediation, and shared POSIX/Docker Enterprise certification closing all 42 consensus audit findings.
+
+### BREAKING CHANGES
+
+- **HTTP Reverse Proxy Trust Boundary (`MCP_HTTP_TRUST_PROXY=true`):** Now **requires** explicit `MCP_HTTP_TRUSTED_PROXY_CIDRS` at startup; `X-Forwarded-For` and `X-Forwarded-Proto` headers arriving from peers outside `MCP_HTTP_TRUSTED_PROXY_CIDRS` are ignored fail-closed.
+- **HTTP Host Header / Non-Loopback Guard:** Binding to a non-loopback address (e.g., `0.0.0.0`) or enabling `MCP_HTTP_TRUST_PROXY=true` now **requires** `MCP_HTTP_PUBLIC_URL` or `MCP_HTTP_ALLOWED_HOSTS` to prevent DNS-rebinding and RFC 9728 Host Header Poisoning.
+- **Strict Local JWT Claims (`MCP_HTTP_JWT_PUBKEY_PATH`):** Now **requires** both `MCP_HTTP_JWT_ISSUER` and `MCP_HTTP_JWT_AUDIENCE` at startup; rejects JWTs lacking explicit `mikrotik:*` scopes (removing the implicit `viewer` fallback); and resolves operator roles exclusively from namespaced claims (`mcp_role` or `mikrotik_role`, ignoring generic `role`).
+- **Removed Phantom `MIKROTIK_ALLOW_WRITES`:** Removed `MIKROTIK_ALLOW_WRITES` from `server.json` (single-router mode uses `MIKROTIK_ENABLE_MUTATIONS`; per-router `allow_writes` applies exclusively to multi-router fleet inventories).
+- **Fail-Closed `save_golden_snapshot` (`mikrotik_diff_config`):** Now rejects golden capture unless the target router has `allow_writes: true`, refuses partial snapshots containing `# unavailable` sections unless opt-in `allow_partial_snapshot: true` is passed, and refuses overwriting signed baselines with an existing `.sig` sidecar unless opt-in `force_overwrite_signed: true` is passed.
+- **Strict Air-Gap Enforcement (`MIKROTIK_OFFLINE`):** `MIKROTIK_OFFLINE=true` (or `1`) now enforces an unconditional fail-closed cutoff across all outbound HTTPS clients (`NVD`, `manual.mikrotik.com`, `registry.npmjs.org`).
+- **Fail-Closed CLI Compliance Exit (`export-compliance --fail-on-critical`):** Now exits with code `2` whenever any fleet router is `offline`, `error`, or returns `FAIL_CLOSED`.
+- **Conditional-Write Tool Annotations:** `mikrotik_diff_config`, `mikrotik_export_compliance_sarif`, and `mikrotik_plan_poe_aware_upgrade` now declare `readOnlyHint: false` and `idempotentHint: false` (and `openWorldHint: true` on `mikrotik_plan_poe_aware_upgrade`) because they support opt-in local-write, flash-export, or network-update parameters.
+- **Dead Internal Exports Removed:** Removed unused internal exports `validateBearerToken`, `getRequiredScopeForTool`, and `STATIC_ROUTEROS_SCHEMA_MENUS`.
+
+#### Migration Guide (`1.4.0` -> `2.0.0`)
+
+1. If running HTTP behind a reverse proxy (`MCP_HTTP_TRUST_PROXY=true`), set `MCP_HTTP_TRUSTED_PROXY_CIDRS="<proxy-ip>/32"` and either `MCP_HTTP_PUBLIC_URL="https://mcp.example.net"` or `MCP_HTTP_ALLOWED_HOSTS="mcp.example.net"`.
+2. If binding HTTP on a non-loopback address (`MCP_HTTP_HOST=0.0.0.0`), configure `MCP_HTTP_PUBLIC_URL` or `MCP_HTTP_ALLOWED_HOSTS`.
+3. If using `MCP_HTTP_JWT_PUBKEY_PATH`, set both `MCP_HTTP_JWT_ISSUER` and `MCP_HTTP_JWT_AUDIENCE`, emit explicit `mikrotik:*` scopes (`mikrotik:read`, `mikrotik:audit`, `mikrotik:mutate`), and emit operator roles under `mcp_role` or `mikrotik_role`.
+4. Replace any `MIKROTIK_ALLOW_WRITES` single-router env var with `MIKROTIK_ENABLE_MUTATIONS=true` (and use per-router `allow_writes: true` in `routers.yaml` for fleets).
+5. When rotating signed golden baselines via `mikrotik_diff_config(save_golden_snapshot=true)`, ensure the router has `allow_writes: true` and pass `force_overwrite_signed: true` (and re-sign `<baseline>.sig`).
+
+### Security
+
+- **Prototype Pollution & Output Validator Hardening (`src/mcp/resources.ts`, `src/mcp/outputValidator.ts`, `src/mcp/outputSchemas.ts`, `src/server.ts`):** Migrated dynamic handler/lookup maps to `Map` / `Object.create(null)` across resources, readonly guard, console schema dictionary, logs, and CLI flag tables; validated strict resource response shape + `redactSecrets()` before returning; closed `TYPE_CHECKERS` fail-closed and enforced `additionalProperties: false` across fixed-structure tool output schemas.
+- **Secret Redaction & Log Oracle Closure (`src/security/redactor.ts`, `src/services/diagnostics/logs.ts`, `src/cli/argHelpers.ts`):** Normalized `camelCase` secret keys (`apiKey`, `privateKey`, `nvdApiKey`, `presharedKey`), masked `Buffer`/`Uint8Array`, PEM private keys, `Cookie`/`Set-Cookie`, and generic `<scheme>://` URL credentials; redacted log rows **before** applying `search_text` / `total_matched`; expanded `FORBIDDEN_SECRET_FLAGS` to all **13** CLI secret flags (adding `--passwd`, `--pwd`, `--bearer`, `--auth`).
+- **Shared IP/CIDR Module, DNS SSRF & Anti-TOCTOU Hardening (`src/security/ipCidr.ts`, `src/security/ssrfGuard.ts`, `src/utils/otlpExporter.ts`, `src/mikrotik/readonlyGuard.ts`):** Extracted shared `src/security/ipCidr.ts` covering IPv4, IPv6, `::ffff:0:0/96`, NAT64 `64:ff9b::/96`, RFC1918/CGNAT/ULA/link-local/loopback, and `*.localhost`; added DNS IP resolution checks in `ssrfGuard.ts` and `otlpExporter.ts`; expanded `DENYLISTED_READONLY_PATHS` to **35** paths (adding `user-manager`); hardened `O_NOFOLLOW` + `fstat` file reads, `mode & 0o022` checks on PEM/CA keys, atomic `0600` `.bak`/IDE writes, and restricted `output_file` to `.sarif`/`.json`.
+- **Safe Mode Expansion & Supply-Chain Hardening (`src/mikrotik/safeMode.ts`, `.github/workflows/publish.yml`, `scripts/publicar-mcp.sh`, `scripts/verificar-secretos.sh`, `scripts/auditar-infra.sh`):** Expanded `DESTRUCTIVE_MUTATION_DENYLIST` to **24** menus (adding `container`, `system/console`, `system/clock`, `system/routerboard/settings`, `tool/fetch`, `tool/e-mail`, `tool/sms`), blocked **14** explicit script-payload attributes plus `/^(?:on-[a-z0-9-]{1,64}|[a-z0-9-]{1,64}-script)$/`, suppressed sensitive values in rollback scripts, removed verbose OIDC log dumps from `publish.yml`, hardened `publicar-mcp.sh` (reject symlinked `.env`, require `https://`, `--read-only` registry container), and scanned `.agents/scripts` + all tracked `.env*` files.
+
+### Added
+
+- **Unauthenticated Local `/healthz` Probe (`src/server.ts`, `Dockerfile`):** Exposed lightweight `GET /healthz` (`200 {"status":"ok"}`, `405 Allow: GET`, `403` outside local CIDRs, bypassing `HttpAuditLogger` and `preAuthRateLimiter`) wired into `Dockerfile` `HEALTHCHECK` (HTTP & stdio aware) and `docker-compose.qa.yml`.
+- **OTLP Distributed Trace Propagation & Drop Telemetry (`src/utils/otlpExporter.ts`, `src/server.ts`):** Added `AsyncLocalStorage` `{ traceId, spanId }` propagation and inbound W3C `traceparent` support linking `mcp.http.request -> mcp.tools.call -> mikrotik.safe_mode.execute -> mikrotik.rest.request`, plus `droppedSpans` counters and rate-limited `stderr` alerts.
+- **Shared POSIX/Docker Enterprise Orchestrator (`scripts/certify-11x.sh`, `Makefile`, `.agents/scripts/certify_task_completion.sh`):** Extracted `scripts/certify-11x.sh` (with `trap` cleanup and zero GNU `make` dependency) invoked by both `make certify` and `.agents/scripts/certify_task_completion.sh`, and added `make qa-graph`.
+- **Blocking OWASP ZAP CI Gate & Real-World Integration Suites (`zap.yaml`, `.github/workflows/qa-11x-pr.yml`, `tests/integration/wave5RealWorldContracts.test.ts`, `tests/unit/outputValidator.test.ts`, `tests/unit/wave4Hardening.test.ts`, `tests/unit/docsParity.test.ts`):** Enabled blocking ZAP 2.15 `type: alert` / `onFail: error` + JSON `riskcode >= 2` gates in PR CI, real subprocess HTTP `SIGTERM` drain tests, real TCP disconnect `HALF_OPEN` circuit-breaker tests, real TLS SNI tests, real `readMikrotikResource` + XSS + sandboxed `iframe` Playwright E2E, and automated doc-to-code parity unit tests.
+
 ### Fixed
 
-- **npm 12 `bin` Normalization & OIDC Publish Diagnostics (`package.json`, `scripts/verify-governance.mjs`, `.github/workflows/publish.yml`):**
-  - Normalized `package.json` `bin["mcp-mikrotik-rest"]` from `"./dist/cli.js"` to `"dist/cli.js"` (eliminating npm 12 `normalizePackageBin` `npm pkg fix` auto-correction warnings on publish) and guarded the invariant in `scripts/verify-governance.mjs` and unit contracts.
-  - Added sanitized OIDC authentication mode logging and failure diagnostics (`(verbose|silly) oidc` excerpt from `/tmp/.npm/_logs/*-debug-*.log`) in `.github/workflows/publish.yml` so npmjs Trusted Publisher exchange errors surface clearly in CI without exposing secrets or OIDC URLs.
+- **Safe Mode Concurrency, Abort-Shielded Cleanup & Circuit Breaker (`src/services/mutationPlanner.ts`, `src/mikrotik/client.ts`, `src/mikrotik/circuitBreaker.ts`, `src/services/configDiff.ts`):** Serialized mutations and PPPoE reconnects per `router_id` via async mutex, reserved `proposal_id` atomically before approval, shielded Safe Mode disarm/LIFO compensation and `export_file` cleanup via `runWithoutRequestAbortSignal`, made retry `sleepMs` abortable, prevented `CLIENT_DISCONNECTED` from calling `recordSuccess()` in `HALF_OPEN`, and bounded `ip/route` snapshot queries (`?static=true`).
+- **CIS Fail-Closed Telemetry, PoE DAG, Schema Version Cache & Clean Shutdown (`src/services/cis/`, `src/services/topology.ts`, `src/mikrotik/consoleInspect.ts`, `src/cli.ts`, `src/server.ts`):** Emitted `FAIL_CLOSED` on `/certificate/print` and `/routing/bgp/template` errors and `FAIL` when TLS services reference missing certificates; fixed `isPureLeafProbe` using `depsByRouter` and `poe_dependent_refs`; cached RouterOS version per `router_id` (1 h TTL, never caching `'unknown'`); memoized `httpSrv.close()` with bounded drain + `closeAllConnections()` + audit/OTLP flush on `SIGINT`/`SIGTERM`; and closed `mcpSrv` on `stdin.once('end')`.
+- **IDE Paths, Schema Parity, Strict Mock & npm 12 `bin` Normalization (`src/cli/installSkill.ts`, `src/cli/mcpConfig.ts`, `src/mcp/tools/diagnostics.ts`, `src/mcp/uiWidgets.ts`, `tests/mocks/mockRouterOsServer.ts`, `package.json`):** Normalized `package.json` `bin["mcp-mikrotik-rest"]` to `"dist/cli.js"`, resolved `.gemini/antigravity/skills` and `.hermes/config.yaml`, added `minItems: 1`/`maxItems: 16` to `mikrotik_get_router_logs` `topics`, fixed reactive pagination banner & `"Refresh"` label, hardened `MockRouterOsServer` to strict RouterOS v7 semantics, and removed all 8 Stryker anti-pattern `'Stryker was here!'` assertions.
 
 ## [1.4.0] - 2026-12-08
 

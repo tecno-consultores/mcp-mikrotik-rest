@@ -3,7 +3,7 @@ name: mikrotik-noc-operator
 description: Zero-trust NOC operator runbook for MikroTik RouterOS v7.13+ fleets via @sinfallas/mcp-mikrotik-rest HTTPS REST MCP server (29 tools: 25 RO + 4 Mut, 9/10 SOPs, 5/6 resources, 9 blueprints, 9 CLI commands, multi-step Safe Mode 60s).
 ---
 
-# MikroTik RouterOS v7 NOC Operator Skill (`@sinfallas/mcp-mikrotik-rest` v1.4.0)
+# MikroTik RouterOS v7 NOC Operator Skill (`@sinfallas/mcp-mikrotik-rest` v2.0.0)
 
 ## 1. Zero-Trust Operating Principles
 
@@ -28,7 +28,7 @@ description: Zero-trust NOC operator runbook for MikroTik RouterOS v7.13+ fleets
    - DDoS/CGNAT: `mikrotik_detect_traffic_anomalies` (`conntrack.utilization_pct` IPv4+IPv6 + `threshold_packets` / `threshold_pps`).
    - ISP services: `mikrotik_inspect_isp_services` (`ppp_bras`, `ipam_pools`, `qos_queues`, `switching_rogue_dhcp`, `sdwan_tunnels`, `wifi_rf`).
 8. **Universal Guarded Query & Schema Discovery:**
-   - Use `mikrotik_query_readonly` with `proplist`, `offset`, and `compact: true` (strips volatile live counters while enforcing all 5 security barriers: 34 denylisted paths, 35 verbs + 12 prefixes, 100-row cap across 11 high-cardinality tables, 28-substring `[REDACTED]`).
+   - Use `mikrotik_query_readonly` with `proplist`, `offset`, and `compact: true` (strips volatile live counters while enforcing all 5 security barriers: 35 denylisted paths, 35 verbs + 12 prefixes, 100-row cap across 11 high-cardinality tables, 28-substring `[REDACTED]`).
    - Use `mikrotik_inspect_menu_schema` (`/rest/console/inspect` with per-router 1h TTL LRU cache + offline `7.13..7.25+` compatibility fallback on HTTP `403`) to verify exact RouterOS attribute names (`address` vs `available-from`, etc.) without exposing `/console` in generic queries.
 
 ## 3. Compliance, CVE, Signed Drift & Export Workflows
@@ -36,7 +36,7 @@ description: Zero-trust NOC operator runbook for MikroTik RouterOS v7.13+ fleets
 - **36-Directive CIS Audit & Scorecard:** Run `mikrotik_run_cis_audit` (`profile: all | base | isp | corp`, deduplicating `CIS-2.10`/`3.02`/`3.03` in `all`) or render `mikrotik://ui/cis-scorecard`. Strictly fail-closed on HTTP `403` (`FAIL_CLOSED`); `CIS-1.13` auto-exempts CHR/x86.
 - **NIST NVD CVE Intelligence:** Run `mikrotik_check_fleet_cves` (`offline_only: true` or `MIKROTIK_OFFLINE=true` in air-gapped networks). Merges NVD-verified RouterOS v7 offline CVEs with paginated NIST NVD v2.0 queries (CVSS `v4.0 -> v3.1 -> v3.0 -> v2.0`, `Primary` preference, 5-min negative cache).
 - **Local SARIF 2.1.0 & RoSGrid Compliance Export:** Run `mikrotik_export_compliance_sarif` (`format: "sarif" | "rosgrid-bundle"`, optional `output_file` guarded by Zero-Trust symlink/path boundary) or CLI `mcp-mikrotik-rest export-compliance --format sarif --output <file>` (`--online-cve` for live NVD) to consolidate CIS + CVE + TLS `/certificate` findings locally with `0600` permissions and SHA-256 digest (zero outbound push).
-- **Signed Dual-Mode Config Diff:** Run `mikrotik_diff_config` (`source="rest_snapshot"` default preserving firewall rule order and stripping 54 global + 2 route-scoped volatile runtime attributes). Supports `expected_baseline_sha256` / `.sha256` digest verification, detached **Ed25519** `<baseline>.sig` verification via `MIKROTIK_BASELINE_PUBKEY_PATH` (fails closed with `BASELINE_SIGNATURE_INVALID`), and Zero-Trust path-guarded `0600` `save_golden_snapshot`.
+- **Signed Dual-Mode Config Diff:** Run `mikrotik_diff_config` (`source="rest_snapshot"` default preserving firewall rule order and stripping 54 global + 2 route-scoped volatile runtime attributes). Supports `expected_baseline_sha256` / `.sha256` digest verification, detached **Ed25519** `<baseline>.sig` verification via `MIKROTIK_BASELINE_PUBKEY_PATH` (fails closed with `BASELINE_SIGNATURE_INVALID`), and fail-closed `0600` `save_golden_snapshot` (requires `allow_writes: true`, opt-in `allow_partial_snapshot` / `force_overwrite_signed`).
 - **Official Docs Grounding:** Verify RouterOS v7 syntax using `mikrotik_search_docs` and `mikrotik_get_doc_topic`.
 
 ## 4. Multi-Step Safe Mode 60s, 9 Blueprints & CIS Remediation (Opt-In Only)
@@ -60,7 +60,7 @@ When mutations are authorized:
 - **SOP Prompts (9 RO / 10 RW):** `sop_router_health_and_triage`, `sop_wan_routing_bgp_ospf_instability`, `sop_security_cis_audit_and_drift`, `sop_topology_l2_and_poe_upgrade_plan`, `sop_cve_and_log_incident_response`, `sop_mikrotik_docs_grounding`, `sop_cpu_saturation_triage`, `sop_cgnat_conntrack_exhaustion`, `sop_radius_pppoe_and_mpls_diagnostics`, plus opt-in `sop_safe_change_plan_and_safemode` (RW only).
 - **Resources (5 RO / 6 RW):** `mikrotik://skill/noc-operator`, `mikrotik://fleet/inventory`, `mikrotik://fleet/topology/l2`, `mikrotik://ui/topology-l2`, `mikrotik://ui/cis-scorecard`, plus opt-in `mikrotik://mutation/blueprints` (RW only).
 - **CLI Subcommands (9):** `serve`, `doctor` (`--strict`), `init-inventory`, `install-skill`, `mcp-config` (`print-config`), `upgrade`, `uninstall`, `completion`, `export-compliance`.
-- **RouterOS v7 Policy Profiles** (keep `/ip/service/disable api` so binary port `8728` stays closed; `api` policy is required internally by RouterOS REST):
-  - Baseline Read-Only: `rest-api,api,read,test`
-  - Extended CIS Audit: `rest-api,api,read,test,policy` (avoid `sensitive`)
-  - Safe Mode Mutations: `rest-api,api,read,write,test,policy` (add `ftp` only for `source="export_file"`)
+- **RouterOS v7 Policy Profiles** (keep `/ip/service/disable api` so binary port `8728` stays closed; `api` policy is required internally by RouterOS REST; strictly segregate `mcp-cis` from `mcp-rw` because `write+policy` enables scheduler/policy privileges):
+  - Baseline Read-Only (`mcp-ro`): `rest-api,api,read,test`
+  - Extended CIS Audit (`mcp-cis`): `rest-api,api,read,test,policy` (avoid `write` and `sensitive`)
+  - Safe Mode Mutations (`mcp-rw`, writable routers only; 24 destructive menus + script attrs blocked): `rest-api,api,read,write,test,policy` (add `ftp` only for `source="export_file"`)

@@ -68,14 +68,16 @@ Choose the minimum profile matching your operational scope (never grant `sensiti
 /user/group/add name=mcp-ro policy=rest-api,api,read,test,!write,!policy,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff,!local,!web,!password
 /user/add name=mcp_ro group=mcp-ro address=10.255.0.10/32 password="CHANGE_ME_STRONG_RO"
 
-# Profile B — Extended Read-Only + Full 36-Directive CIS Audit (recommended default; adds 'policy' for /user read)
+# Profile B — Extended Read-Only + Full 36-Directive CIS Audit (recommended default; adds 'policy' WITHOUT 'write' for /user read)
 /user/group/add name=mcp-cis policy=rest-api,api,read,test,policy,!write,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff,!local,!web,!password
 /user/add name=mcp_cis group=mcp-cis address=10.255.0.10/32 password="CHANGE_ME_STRONG_CIS"
 
-# Profile C — Opt-In Safe Mode 60s Writes (only for routers with allow_writes: true)
+# Profile C — Opt-In Safe Mode 60s Writes (STRICTLY segregate: use ONLY on routers with allow_writes: true)
 /user/group/add name=mcp-rw policy=rest-api,api,read,write,policy,test,!sensitive,!reboot,!ftp,!ssh,!telnet,!winbox,!romon,!sniff,!local,!web,!password
 /user/add name=mcp_rw group=mcp-rw address=10.255.0.10/32 password="CHANGE_ME_STRONG_RW"
 ```
+
+> **Security Segregation (`mcp-cis` vs `mcp-rw`):** Never reuse `mcp_rw` credentials on read-only routers. Because RouterOS grants policy/scheduler management privileges whenever `write` and `policy` are combined (required for `/system/scheduler` Safe Mode rollback), keep `mcp-cis` (`!write`) strictly on read-only fleet nodes and restrict `mcp-rw` to dedicated `allow_writes: true` devices with source-IP `address=` ACLs.
 
 > **Why `policy=rest-api,api,...` is mandatory:** RouterOS v7 REST internally bridges to the API permission layer. Omitting `api` causes RouterOS to reject **every** REST request with `HTTP 500 std failure: not allowed (9)`. Keeping `/ip/service/disable api` (Step 2) guarantees binary TCP port `8728` stays completely closed.
 
@@ -226,15 +228,16 @@ npx -y @sinfallas/mcp-mikrotik-rest install-skill --target auto
 
 ### Config File Paths by AI Client
 
-| AI Client          | Default MCP Config File Path                                                                            |
-| ------------------ | ------------------------------------------------------------------------------------------------------- |
-| **Antigravity**    | `~/.gemini/antigravity/mcp_config.json` (or `~/.gemini/config/mcp_config.json` fallback)                |
-| **Claude Code**    | `~/.claude.json` (or project `.mcp.json`)                                                               |
-| **Claude Desktop** | `~/.config/Claude/claude_desktop_config.json` (Linux) · `~/Library/Application Support/Claude/` (macOS) |
-| **Cursor**         | `~/.cursor/mcp.json` (or `.cursor/mcp.json`)                                                            |
-| **VS Code**        | `.vscode/mcp.json` (or user `mcp.json`)                                                                 |
-| **Gemini CLI**     | `~/.gemini/settings.json`                                                                               |
-| **OpenAI Codex**   | `~/.codex/config.toml`                                                                                  |
+| AI Client          | Default MCP Config File Path                                                                                     |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------- |
+| **Antigravity**    | `~/.gemini/antigravity/mcp_config.json` (skills in `~/.gemini/antigravity/skills`, fallback `~/.gemini/config/`) |
+| **Hermes Agent**   | `~/.hermes/mcp.json` (with automatic `.hermes/config.yaml` YAML fallback)                                        |
+| **Claude Code**    | `~/.claude.json` (or project `.mcp.json`)                                                                        |
+| **Claude Desktop** | `~/.config/Claude/claude_desktop_config.json` (Linux) · `~/Library/Application Support/Claude/` (macOS)          |
+| **Cursor**         | `~/.cursor/mcp.json` (or `.cursor/mcp.json`)                                                                     |
+| **VS Code**        | `.vscode/mcp.json` (or user `mcp.json`)                                                                          |
+| **Gemini CLI**     | `~/.gemini/settings.json`                                                                                        |
+| **OpenAI Codex**   | `~/.codex/config.toml`                                                                                           |
 
 ### Full Fleet `mcp_config.json` — Mode A: Read-Only (Default)
 
@@ -262,7 +265,7 @@ npx -y @sinfallas/mcp-mikrotik-rest install-skill --target auto
 
 ### Full Fleet `mcp_config.json` — Mode B: Privileged (`mcp-rw` + Safe Mode 60s Double-Lock)
 
-Remove `"--read-only"` from `args` and add `"MIKROTIK_ENABLE_MUTATIONS": "true"` in `env`. Writes are STILL blocked on every router in `routers.yaml` whose `allow_writes` is `false` (and the 14 destructive menus remain blocked everywhere):
+Remove `"--read-only"` from `args` and add `"MIKROTIK_ENABLE_MUTATIONS": "true"` in `env`. Writes are STILL blocked on every router in `routers.yaml` whose `allow_writes` is `false` (and the 24 destructive menus + script-payload attributes remain blocked everywhere):
 
 ```json
 {

@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 //
-// Extensive Live MikroTik RouterOS v7 CHR Verification Suite (v1.4.0)
+// Extensive Live MikroTik RouterOS v7 CHR Verification Suite (v2.0.0)
 // Exercises all 29 MCP tools (25 RO + 4 Mut), 10 SOP prompts (9 RO / 10 RW), 6 resources (5 RO / 6 RW),
 // CLI doctor, TOFU pinning (match & mismatch), 5-barrier adversarial security,
 // Safe Mode 60s (PUT/PATCH/POST-singleton/DELETE + live scheduler rollback execution),
@@ -1022,7 +1022,7 @@ async function main() {
             'mikrotik://mutation/blueprints must be blocked in RO mode'
           );
 
-          // mikrotik_plan_poe_aware_upgrade is read-only in v1.4.0!
+          // mikrotik_plan_poe_aware_upgrade is in the read-only catalog (check_for_updates=false by default)
           const poeRo = await callTool(roClient, 'mikrotik_plan_poe_aware_upgrade', {
             router_ids: routers.map((r) => r.router_id),
             channel: 'stable',

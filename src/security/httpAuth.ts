@@ -3,6 +3,7 @@
 
 import * as fs from 'node:fs';
 import * as path from 'node:path';
+import { promisify } from 'node:util';
 import {
   canonicalizeClientIp,
   canonicalizeRateLimitIp,
@@ -262,17 +263,22 @@ async function chmod0600IfPosix(targetPath: string): Promise<void> {
   }
 }
 
+const openFdAsync = promisify(fs.open);
+const writeFdAsync = promisify(fs.write);
+const fchmodFdAsync = promisify(fs.fchmod);
+const closeFdAsync = promisify(fs.close);
+
 async function appendLineSecureAsync(targetPath: string, line: string): Promise<void> {
   const { O_WRONLY, O_CREAT, O_APPEND, O_NOFOLLOW } = fs.constants;
   const flags = O_WRONLY | O_CREAT | O_APPEND | (O_NOFOLLOW ?? 0);
-  const handle = await fs.promises.open(targetPath, flags, 0o600);
+  const fd = await openFdAsync(targetPath, flags, 0o600);
   try {
-    await handle.write(line, null, 'utf8');
+    await writeFdAsync(fd, line, null, 'utf8');
     if (process.platform !== 'win32') {
-      await handle.chmod(0o600);
+      await fchmodFdAsync(fd, 0o600);
     }
   } finally {
-    await handle.close();
+    await closeFdAsync(fd);
   }
 }
 
