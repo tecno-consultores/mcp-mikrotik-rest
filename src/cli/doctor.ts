@@ -95,18 +95,27 @@ function applyDoctorFlag(
   arg: string,
   state: { offline: boolean; strict: boolean; json: boolean }
 ): void {
-  const map: Readonly<Record<string, () => void>> = {
-    '--offline': () => {
-      state.offline = true;
-    },
-    '--strict': () => {
-      state.strict = true;
-    },
-    '--json': () => {
-      state.json = true;
-    },
-  };
-  const fn = map[arg];
+  const map = new Map<string, () => void>([
+    [
+      '--offline',
+      () => {
+        state.offline = true;
+      },
+    ],
+    [
+      '--strict',
+      () => {
+        state.strict = true;
+      },
+    ],
+    [
+      '--json',
+      () => {
+        state.json = true;
+      },
+    ],
+  ]);
+  const fn = map.get(arg);
   if (!fn) {
     throw new Error(formatUnknownOptionError('doctor', arg, KNOWN_FLAGS));
   }

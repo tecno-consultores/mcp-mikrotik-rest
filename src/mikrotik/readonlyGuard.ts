@@ -348,6 +348,12 @@ function resolveEffectiveRowLimit(requestedLimit: number | undefined): number {
   return Math.min(Math.max(1, baseLimit), MAX_HIGH_CARDINALITY_LIMIT);
 }
 
+function lookupDefaultProplist(normalizedPath: string): readonly string[] | undefined {
+  return Object.hasOwn(DEFAULT_HIGH_CARDINALITY_PROPLISTS, normalizedPath)
+    ? DEFAULT_HIGH_CARDINALITY_PROPLISTS[normalizedPath]
+    : undefined;
+}
+
 export function evaluateHighCardinalityPolicy(
   normalizedPath: string,
   filters: Record<string, string> | undefined,
@@ -361,7 +367,7 @@ export function evaluateHighCardinalityPolicy(
       `High-cardinality table '${normalizedPath}' requires at least one entry in 'filters' to prevent router OOM.`
     );
   }
-  const defaultProplist = DEFAULT_HIGH_CARDINALITY_PROPLISTS[normalizedPath];
+  const defaultProplist = lookupDefaultProplist(normalizedPath);
   return {
     highCardinality,
     effectiveLimit: resolveEffectiveRowLimit(requestedLimit),

@@ -35,7 +35,7 @@ function buildOutputSchema(
       ...properties,
     },
     anyOf: [{ required: [...required] }, { required: ['error', 'code'] }],
-    additionalProperties: true,
+    additionalProperties: false,
   };
 }
 
@@ -78,6 +78,7 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
                 consecutiveFailures: INT,
                 openUntilMs: NUM_OR_NULL,
               },
+              additionalProperties: false,
             },
             identity: STR,
             routeros_version: STR,
@@ -85,6 +86,7 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
             error: STR,
             checked_at: STR,
           },
+          additionalProperties: false,
         },
       },
     },
@@ -364,7 +366,7 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
       },
       { required: ['error', 'code'] },
     ],
-    additionalProperties: true,
+    additionalProperties: false,
   },
   mikrotik_get_router_logs: buildOutputSchema(
     {
@@ -714,6 +716,13 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
       confirmation_code: STR,
       expires_at: STR,
       plan_mode: { type: 'string', enum: ['single_step', 'multi_step', 'blueprint'] },
+      blueprint: STR,
+      blueprint_summary: STR,
+      http_method: { type: 'string', enum: ['POST', 'PATCH', 'PUT', 'DELETE'] },
+      rest_path: STR,
+      justification: STR,
+      before_state: OBJ_OR_NULL,
+      planned_payload: OBJ,
       steps_count: INT,
       steps: OBJ_ARR,
       rollback_script_preview: STR,
@@ -738,7 +747,9 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
 });
 
 export function getToolOutputSchema(toolName: string): ToolOutputSchema {
-  const schema = TOOL_OUTPUT_SCHEMAS[toolName];
+  const schema = Object.hasOwn(TOOL_OUTPUT_SCHEMAS, toolName)
+    ? TOOL_OUTPUT_SCHEMAS[toolName]
+    : undefined;
   if (!schema) {
     throw new Error(`Missing outputSchema definition for MCP tool '${toolName}'.`);
   }

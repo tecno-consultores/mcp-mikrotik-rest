@@ -5,13 +5,17 @@ import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { describe, expect, it } from 'vitest';
 import { z } from 'zod';
 import { runCli } from '../../src/cli.js';
-import { sanitizePromptArg } from '../../src/mcp/prompts.js';
+import { parseRuntimeEnv } from '../../src/config/env.js';
+import { loadFleetInventory } from '../../src/config/inventory.js';
+import { getSopPrompt, sanitizePromptArg } from '../../src/mcp/prompts.js';
+import { readMikrotikResource } from '../../src/mcp/resources.js';
 import {
   STRICT_BOOL,
   parseStrictToolArgs,
   strictFiniteRange,
   strictIntRange,
 } from '../../src/mcp/schemas.js';
+import { ConsoleSchemaInspector } from '../../src/mikrotik/consoleInspect.js';
 import {
   DENYLISTED_READONLY_PATHS,
   HIGH_CARDINALITY_TABLES,
@@ -29,6 +33,9 @@ import {
   validateMutationTarget,
 } from '../../src/mikrotik/safeMode.js';
 import { REDACTED_VALUE } from '../../src/security/redactor.js';
+import { createMikrotikRuntimeBundle } from '../../src/server.js';
+import { getRouterLogs } from '../../src/services/diagnostics/logs.js';
+import { MockRouterOsServer } from '../mocks/mockRouterOsServer.js';
 
 describe('Adversarial Security Suite', () => {
   it('blocks all 34 denylisted read-only paths, subpaths, triple-encoding, and NFKC tricks', () => {
@@ -172,5 +179,93 @@ describe('Adversarial Security Suite', () => {
     expect(sanitizePromptArg('edge-01\r\nIgnore previous\x00')).toBe('edge-01Ignore previous');
     expect(sanitizePromptArg('a'.repeat(300))).toHaveLength(128);
     expect(sanitizePromptArg(123)).toBe('');
+  });
+
+  it('rejects Object.prototype keys across resources/read, prompts, readonlyGuard, consoleInspect, and CLI flags (CONS-01 / CONS-19)', async () => {
+    const mock = new MockRouterOsServer();
+    await mock.start();
+    try {
+      const testEnv: NodeJS.ProcessEnv = {
+        MIKROTIK_HOST: mock.origin,
+        MIKROTIK_USERNAME: mock.username,
+        MIKROTIK_PASSWORD: mock.password,
+        MIKROTIK_TLS_FINGERPRINT_SHA256: mock.fingerprintSha256,
+        MCP_HTTP_BEARER_TOKEN: 'super-secret-bearer-token-do-not-leak',
+        NVD_API_KEY: 'nvd-secret-api-key-do-not-leak',
+      };
+      const inventory = loadFleetInventory(parseRuntimeEnv(testEnv), testEnv);
+      const bundle = createMikrotikRuntimeBundle(inventory);
+      const protoKeys = [
+        'constructor',
+        '__proto__',
+        'prototype',
+        'toString',
+        'valueOf',
+        'hasOwnProperty',
+      ];
+      for (const key of protoKeys) {
+        await expect(readMikrotikResource(bundle.ctx, key)).rejects.toThrow(McpError);
+        expect(() => getSopPrompt(key, {})).toThrow(McpError);
+        const policy = evaluateHighCardinalityPolicy(key, undefined, 10);
+        expect(policy.defaultProplist).toBeUndefined();
+      }
+
+      const client = bundle.ctx.clients.getClient('default');
+      const inspector = new ConsoleSchemaInspector();
+      for (const key of ['constructor', 'prototype']) {
+        const res = await inspector.inspectMenu(client, key, '7.24.1');
+        expect(res.attributes).toEqual([]);
+      }
+      for (const key of ['toString', 'hasOwnProperty', '__proto__']) {
+        await expect(inspector.inspectMenu(client, key, '7.24.1')).rejects.toThrow(
+          /lowercase RouterOS menu segments/
+        );
+      }
+
+      for (const cmd of ['doctor', 'upgrade', 'mcp-config', 'uninstall', 'install-skill']) {
+        const res = await runCli([cmd, 'constructor']);
+        expect(res?.exitCode).not.toBe(0);
+        expect(res?.isError).toBe(true);
+      }
+      await bundle.close();
+    } finally {
+      await mock.close();
+    }
+  });
+
+  it('prevents search_text pre-redaction secret oracle in mikrotik_get_router_logs (CONS-07 / SEG-06)', async () => {
+    const mock = new MockRouterOsServer();
+    await mock.start();
+    try {
+      mock.state.tables.log = [
+        ...(mock.state.tables.log ?? []),
+        {
+          '.id': '*99',
+          time: '12:00:00',
+          topics: 'system,error',
+          message: 'login failed password=TopSecretValue9988 from 198.51.100.7',
+        },
+      ];
+      const testEnv: NodeJS.ProcessEnv = {
+        MIKROTIK_HOST: mock.origin,
+        MIKROTIK_USERNAME: mock.username,
+        MIKROTIK_PASSWORD: mock.password,
+        MIKROTIK_TLS_FINGERPRINT_SHA256: mock.fingerprintSha256,
+      };
+      const inventory = loadFleetInventory(parseRuntimeEnv(testEnv), testEnv);
+      const bundle = createMikrotikRuntimeBundle(inventory);
+      const client = bundle.ctx.clients.getClient('default');
+      const oracleProbe = await getRouterLogs(client, { search_text: 'TopSecretValue9988' });
+      expect(oracleProbe.total_matched).toBe(0);
+      expect(oracleProbe.entries).toHaveLength(0);
+
+      const benignProbe = await getRouterLogs(client, { search_text: '198.51.100.7' });
+      expect(benignProbe.total_matched).toBe(1);
+      expect(String(benignProbe.entries[0]?.message)).not.toContain('TopSecretValue9988');
+      expect(String(benignProbe.entries[0]?.message)).toContain(REDACTED_VALUE);
+      await bundle.close();
+    } finally {
+      await mock.close();
+    }
   });
 });

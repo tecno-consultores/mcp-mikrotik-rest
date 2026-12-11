@@ -38,17 +38,23 @@ export const RESOURCE_URI_BLUEPRINTS = 'mikrotik://mutation/blueprints';
 
 const SCORECARD_CONCURRENCY = 5;
 
-const RESOURCE_ACCESS_POLICIES: Readonly<Record<string, CapabilityAccessPolicy>> = Object.freeze({
-  [RESOURCE_URI_SKILL]: { requiredScope: 'mikrotik:read' },
-  [RESOURCE_URI_INVENTORY]: { primaryTool: 'mikrotik_list_routers' },
-  [RESOURCE_URI_TOPOLOGY]: { primaryTool: 'mikrotik_get_l2_topology' },
-  [RESOURCE_URI_UI_TOPOLOGY]: { primaryTool: 'mikrotik_get_l2_topology' },
-  [RESOURCE_URI_UI_CIS_SCORECARD]: { primaryTool: 'mikrotik_run_cis_audit' },
-  [RESOURCE_URI_BLUEPRINTS]: {
-    primaryTool: 'mikrotik_plan_network_change',
-    requiresMutations: true,
-  },
-});
+const RESOURCE_ACCESS_POLICIES: ReadonlyMap<string, CapabilityAccessPolicy> = new Map<
+  string,
+  CapabilityAccessPolicy
+>([
+  [RESOURCE_URI_SKILL, { requiredScope: 'mikrotik:read' }],
+  [RESOURCE_URI_INVENTORY, { primaryTool: 'mikrotik_list_routers' }],
+  [RESOURCE_URI_TOPOLOGY, { primaryTool: 'mikrotik_get_l2_topology' }],
+  [RESOURCE_URI_UI_TOPOLOGY, { primaryTool: 'mikrotik_get_l2_topology' }],
+  [RESOURCE_URI_UI_CIS_SCORECARD, { primaryTool: 'mikrotik_run_cis_audit' }],
+  [
+    RESOURCE_URI_BLUEPRINTS,
+    {
+      primaryTool: 'mikrotik_plan_network_change',
+      requiresMutations: true,
+    },
+  ],
+]);
 
 export const MIKROTIK_RESOURCES: readonly Resource[] = Object.freeze([
   {
@@ -104,7 +110,7 @@ export function listMikrotikResources(ctx?: ToolRuntimeContext): Resource[] {
     return [...MIKROTIK_RESOURCES];
   }
   return MIKROTIK_RESOURCES.filter((res) => {
-    const policy = RESOURCE_ACCESS_POLICIES[res.uri];
+    const policy = RESOURCE_ACCESS_POLICIES.get(res.uri);
     return policy ? isCapabilityAuthorizedForContext(policy, ctx) : false;
   });
 }
@@ -221,30 +227,34 @@ function readBlueprintsResource(): ReadResourceResult {
   };
 }
 
-const RESOURCE_HANDLERS: Readonly<
-  Record<string, (ctx: ToolRuntimeContext) => ReadResourceResult | Promise<ReadResourceResult>>
-> = Object.freeze({
-  [RESOURCE_URI_SKILL]: () => ({
-    contents: [
-      { uri: RESOURCE_URI_SKILL, mimeType: 'text/markdown', text: readEmbeddedSkillMarkdown() },
-    ],
-  }),
-  [RESOURCE_URI_INVENTORY]: readInventoryResource,
-  [RESOURCE_URI_TOPOLOGY]: readTopologyJsonResource,
-  [RESOURCE_URI_UI_TOPOLOGY]: readTopologyUiResource,
-  [RESOURCE_URI_UI_CIS_SCORECARD]: readCisScorecardUiResource,
-  [RESOURCE_URI_BLUEPRINTS]: readBlueprintsResource,
-});
+const RESOURCE_HANDLERS: ReadonlyMap<
+  string,
+  (ctx: ToolRuntimeContext) => ReadResourceResult | Promise<ReadResourceResult>
+> = new Map<string, (ctx: ToolRuntimeContext) => ReadResourceResult | Promise<ReadResourceResult>>([
+  [
+    RESOURCE_URI_SKILL,
+    () => ({
+      contents: [
+        { uri: RESOURCE_URI_SKILL, mimeType: 'text/markdown', text: readEmbeddedSkillMarkdown() },
+      ],
+    }),
+  ],
+  [RESOURCE_URI_INVENTORY, readInventoryResource],
+  [RESOURCE_URI_TOPOLOGY, readTopologyJsonResource],
+  [RESOURCE_URI_UI_TOPOLOGY, readTopologyUiResource],
+  [RESOURCE_URI_UI_CIS_SCORECARD, readCisScorecardUiResource],
+  [RESOURCE_URI_BLUEPRINTS, readBlueprintsResource],
+]);
 
 export async function readMikrotikResource(
   ctx: ToolRuntimeContext,
   uri: string
 ): Promise<ReadResourceResult> {
-  const handler = RESOURCE_HANDLERS[uri];
+  const handler = RESOURCE_HANDLERS.get(uri);
   if (!handler) {
     throw new McpError(ErrorCode.InvalidParams, `Unknown resource URI '${uri}'.`);
   }
-  const policy = RESOURCE_ACCESS_POLICIES[uri];
+  const policy = RESOURCE_ACCESS_POLICIES.get(uri);
   if (policy) {
     assertCapabilityAuthorizedForContext(`Resource '${uri}'`, policy, ctx);
   }

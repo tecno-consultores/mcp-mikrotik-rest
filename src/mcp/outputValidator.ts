@@ -9,6 +9,7 @@ export interface JsonSchemaNode {
   readonly enum?: readonly unknown[];
   readonly required?: readonly string[];
   readonly properties?: Readonly<Record<string, JsonSchemaNode>>;
+  readonly additionalProperties?: boolean;
   readonly items?: JsonSchemaNode;
   readonly anyOf?: readonly JsonSchemaNode[];
 }
@@ -17,22 +18,28 @@ function isPlainObject(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-const TYPE_CHECKERS: Readonly<Record<string, (v: unknown) => boolean>> = Object.freeze({
-  string: (v) => typeof v === 'string',
-  number: (v) => typeof v === 'number' && Number.isFinite(v),
-  integer: (v) => typeof v === 'number' && Number.isInteger(v),
-  boolean: (v) => typeof v === 'boolean',
-  null: (v) => v === null,
-  array: (v) => Array.isArray(v),
-  object: isPlainObject,
-});
+const TYPE_CHECKERS: ReadonlyMap<string, (v: unknown) => boolean> = new Map<
+  string,
+  (v: unknown) => boolean
+>([
+  ['string', (v) => typeof v === 'string'],
+  ['number', (v) => typeof v === 'number' && Number.isFinite(v)],
+  ['integer', (v) => typeof v === 'number' && Number.isInteger(v)],
+  ['boolean', (v) => typeof v === 'boolean'],
+  ['null', (v) => v === null],
+  ['array', (v) => Array.isArray(v)],
+  ['object', isPlainObject],
+]);
 
 function toTypeList(expected: string | readonly string[]): readonly string[] {
   return typeof expected === 'string' ? [expected] : expected;
 }
 
 function matchesSchemaType(value: unknown, expected: string | readonly string[]): boolean {
-  return toTypeList(expected).some((typeName) => TYPE_CHECKERS[typeName]?.(value) ?? true);
+  return toTypeList(expected).some((typeName) => {
+    const checker = TYPE_CHECKERS.get(typeName);
+    return checker !== undefined && checker(value);
+  });
 }
 
 function checkTypeConstraint(
@@ -88,6 +95,18 @@ function checkObjectRequired(
     .map((key) => `${pathLabel}.${key}: missing required property`);
 }
 
+function collectDefinedPropertyErrors(
+  obj: Record<string, unknown>,
+  key: string,
+  propSchema: JsonSchemaNode,
+  pathLabel: string
+): string[] {
+  if (!isPropertyDefined(obj, key)) {
+    return [];
+  }
+  return collectNodeErrors(obj[key], propSchema, `${pathLabel}.${key}`);
+}
+
 function checkObjectProperties(
   obj: Record<string, unknown>,
   properties: Readonly<Record<string, JsonSchemaNode>> | undefined,
@@ -96,14 +115,23 @@ function checkObjectProperties(
   if (!properties) {
     return [];
   }
-  const errors: string[] = [];
-  for (const [key, propSchema] of Object.entries(properties)) {
-    const propVal = obj[key];
-    if (propVal !== undefined) {
-      errors.push(...collectNodeErrors(propVal, propSchema, `${pathLabel}.${key}`));
-    }
+  return Object.entries(properties).flatMap(([key, propSchema]) =>
+    collectDefinedPropertyErrors(obj, key, propSchema, pathLabel)
+  );
+}
+
+function checkAdditionalProperties(
+  obj: Record<string, unknown>,
+  node: JsonSchemaNode,
+  pathLabel: string
+): string[] {
+  if (node.additionalProperties !== false) {
+    return [];
   }
-  return errors;
+  const allowed = node.properties;
+  return Object.keys(obj)
+    .filter((key) => !allowed || !Object.hasOwn(allowed, key))
+    .map((key) => `${pathLabel}.${key}: unexpected additional property`);
 }
 
 function checkArrayItems(
@@ -144,10 +172,51 @@ function collectNodeErrors(value: unknown, node: JsonSchemaNode, pathLabel: stri
   if (isPlainObject(value)) {
     errors.push(...checkObjectRequired(value, node.required, pathLabel));
     errors.push(...checkObjectProperties(value, node.properties, pathLabel));
+    errors.push(...checkAdditionalProperties(value, node, pathLabel));
   }
   errors.push(...checkArrayItems(value, node.items, pathLabel));
   errors.push(...checkAnyOfBranches(value, node.anyOf, pathLabel));
   return errors;
+}
+
+const READ_RESOURCE_RESULT_SCHEMA: JsonSchemaNode = {
+  type: 'object',
+  required: ['contents'],
+  additionalProperties: false,
+  properties: {
+    contents: {
+      type: 'array',
+      items: {
+        type: 'object',
+        required: ['uri'],
+        additionalProperties: false,
+        properties: {
+          uri: { type: 'string' },
+          mimeType: { type: 'string' },
+          text: { type: 'string' },
+          blob: { type: 'string' },
+        },
+        anyOf: [{ required: ['text'] }, { required: ['blob'] }],
+      },
+    },
+  },
+};
+
+export function validateReadResourceResult(uri: string, result: unknown): void {
+  if (!isPlainObject(result)) {
+    throw new McpError(
+      ErrorCode.InternalError,
+      `Resource '${uri}' returned a non-object ReadResourceResult.`
+    );
+  }
+  const errors = collectNodeErrors(result, READ_RESOURCE_RESULT_SCHEMA, '$');
+  if (errors.length > 0) {
+    const summary = errors.slice(0, 5).join('; ');
+    throw new McpError(
+      ErrorCode.InternalError,
+      `Resource '${uri}' violated ReadResourceResult schema: ${summary}`
+    );
+  }
 }
 
 export function validateStructuredPayloadAgainstSchema(

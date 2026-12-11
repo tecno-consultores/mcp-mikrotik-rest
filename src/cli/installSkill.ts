@@ -156,17 +156,24 @@ function throwUnknownSkillTarget(target: string): never {
   );
 }
 
+function lookupOwnRecord(
+  record: Readonly<Record<string, string>>,
+  key: string
+): string | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 function resolveInstallDestinations(
   target: string,
   homeDir: string,
   cwd: string
 ): { target: string; rootDir: string }[] {
-  const canonical = SKILL_TARGET_ALIASES[target] ?? target;
+  const canonical = lookupOwnRecord(SKILL_TARGET_ALIASES, target) ?? target;
   const special = resolveSpecialDestination(canonical, homeDir, cwd);
   if (special) {
     return special;
   }
-  const rel = GLOBAL_SKILL_TARGET_REL_DIRS[canonical];
+  const rel = lookupOwnRecord(GLOBAL_SKILL_TARGET_REL_DIRS, canonical);
   if (rel) {
     return [{ target: canonical, rootDir: path.join(homeDir, rel) }];
   }

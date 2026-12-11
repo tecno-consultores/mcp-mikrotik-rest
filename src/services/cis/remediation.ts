@@ -818,11 +818,15 @@ function translateFailedControl(
   finding: CisDirectiveFinding,
   ctx: RemediationContext
 ): ControlTranslationOutput {
-  const autoFn = AUTO_TRANSLATORS[finding.id];
+  const autoFn = Object.hasOwn(AUTO_TRANSLATORS, finding.id)
+    ? AUTO_TRANSLATORS[finding.id]
+    : undefined;
   if (autoFn !== undefined) {
     return autoFn(finding, ctx);
   }
-  const manualMeta = STATIC_MANUAL_RULES[finding.id];
+  const manualMeta = Object.hasOwn(STATIC_MANUAL_RULES, finding.id)
+    ? STATIC_MANUAL_RULES[finding.id]
+    : undefined;
   if (manualMeta !== undefined) {
     return { proposals: [], manualDirectives: [makeManualDirective(finding, manualMeta)] };
   }

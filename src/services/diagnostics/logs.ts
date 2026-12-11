@@ -12,13 +12,13 @@ import { redactSecrets } from '../../security/redactor.js';
 
 export type LogSeverity = 'debug' | 'info' | 'warning' | 'error' | 'critical';
 
-const SEVERITY_RANK: Readonly<Record<LogSeverity, number>> = {
-  debug: 0,
-  info: 1,
-  warning: 2,
-  error: 3,
-  critical: 4,
-};
+const SEVERITY_RANK: ReadonlyMap<LogSeverity, number> = new Map<LogSeverity, number>([
+  ['debug', 0],
+  ['info', 1],
+  ['warning', 2],
+  ['error', 3],
+  ['critical', 4],
+]);
 
 export interface RouterLogsFilter {
   readonly limit?: number;
@@ -38,18 +38,17 @@ function normalizeTopicsString(rawTopics: unknown): string {
   return '';
 }
 
+const SEVERITY_TOKENS: readonly (readonly [string, number])[] = Object.freeze([
+  ['critical', 4],
+  ['error', 3],
+  ['warning', 2],
+  ['debug', 0],
+]);
+
 function inferLogSeverityRank(topics: string): number {
   const lower = topics.toLowerCase();
-  if (lower.includes('critical')) {
-    return SEVERITY_RANK.critical;
-  }
-  if (lower.includes('error')) {
-    return SEVERITY_RANK.error;
-  }
-  if (lower.includes('warning')) {
-    return SEVERITY_RANK.warning;
-  }
-  return lower.includes('debug') ? SEVERITY_RANK.debug : SEVERITY_RANK.info;
+  const matched = SEVERITY_TOKENS.find(([token]) => lower.includes(token));
+  return matched ? matched[1] : 1;
 }
 
 function containsCaseInsensitive(haystack: unknown, needle: string | undefined): boolean {
@@ -94,10 +93,8 @@ function matchesLogText(
 
 function matchesLogRow(row: Record<string, unknown>, filter: RouterLogsFilter): boolean {
   const topicsText = normalizeTopicsString(row.topics);
-  if (
-    filter.severity_min &&
-    inferLogSeverityRank(topicsText) < SEVERITY_RANK[filter.severity_min]
-  ) {
+  const minRank = filter.severity_min ? SEVERITY_RANK.get(filter.severity_min) : undefined;
+  if (minRank !== undefined && inferLogSeverityRank(topicsText) < minRank) {
     return false;
   }
   return matchesLogText(row, topicsText, filter);
@@ -114,13 +111,14 @@ export async function getRouterLogs(
 }> {
   const limit = Math.min(Math.max(1, filter.limit ?? 50), 500);
   const raw = await client.print<Record<string, unknown>>('log');
-  const matched = raw.filter((row) => matchesLogRow(row, filter));
+  const redactedRows = redactSecrets(raw);
+  const matched = redactedRows.filter((row) => matchesLogRow(row, filter));
   const recent = matched.slice(-limit);
   return {
     router_id: client.router.router_id,
     total_matched: matched.length,
     returned: recent.length,
-    entries: redactSecrets(recent),
+    entries: recent,
   };
 }
 

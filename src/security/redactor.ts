@@ -45,8 +45,11 @@ export interface RedactOptions {
   readonly allowlistKeys?: ReadonlySet<string>;
 }
 
-const BOUNDED_SECRET_TOKEN_RE = /(?:^|_)(?:cak)(?:$|_)/;
-const URL_CREDS_RE = /(https?:\/\/[^/\s:@]*:)[^/\s]+@/gi;
+const BOUNDED_SECRET_TOKEN_RE = /(?:^|_)(?:cak|cookie|set_cookie)(?:$|_)/;
+const PEM_PRIVATE_KEY_RE =
+  /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]{0,16384}?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/g;
+const COOKIE_HEADER_RE = /\b((?:set-)?cookie\s*[:=]\s*)[^\r\n]{1,4096}/gi;
+const URL_CREDS_RE = /([a-z][a-z0-9+.-]{0,15}:\/\/[^/\s:@]{0,128}:)[^/\s]{1,512}@/gi;
 const BEARER_RE = /\b(Bearer)\s+[^\s"',;]+/gi;
 const BASIC_RE = /\b(Basic)\s+[a-z0-9+/]+=*/gi;
 const AUTH_SCHEME_KV_RE = /\b(authorization\s*[:=]\s*)(?:Bearer|Basic|Token|ApiKey|Digest)\s+\S+/gi;
@@ -68,7 +71,13 @@ export function hasControlCharacters(value: string): boolean {
 }
 
 export function normalizeSecretKey(key: string): string {
-  return key.normalize('NFKC').replaceAll('-', '_').replaceAll('.', '_').toLowerCase();
+  return key
+    .normalize('NFKC')
+    .replace(/([A-Z])([A-Z][a-z])/g, '$1_$2')
+    .replace(/([a-z0-9])([A-Z])/g, '$1_$2')
+    .replaceAll('-', '_')
+    .replaceAll('.', '_')
+    .toLowerCase();
 }
 
 export function isSecretKey(key: string, allowlist?: ReadonlySet<string>): boolean {
@@ -104,7 +113,9 @@ function replaceIfSecretJsonNumericKv(
 
 export function scrubSecretStrings(input: string): string {
   return input
+    .replace(PEM_PRIVATE_KEY_RE, REDACTED_VALUE)
     .replace(URL_CREDS_RE, `$1${REDACTED_VALUE}@`)
+    .replace(COOKIE_HEADER_RE, `$1${REDACTED_VALUE}`)
     .replace(BEARER_RE, `$1 ${REDACTED_VALUE}`)
     .replace(BASIC_RE, `$1 ${REDACTED_VALUE}`)
     .replace(AUTH_SCHEME_KV_RE, `$1${REDACTED_VALUE}`)
@@ -139,7 +150,11 @@ function redactPlainObject(
 }
 
 function isPreservedNonPlainObject(value: object): boolean {
-  return value instanceof Date || value instanceof RegExp || Buffer.isBuffer(value);
+  return value instanceof Date || value instanceof RegExp;
+}
+
+function isBinaryBufferView(value: object): boolean {
+  return Buffer.isBuffer(value) || ArrayBuffer.isView(value) || value instanceof ArrayBuffer;
 }
 
 function redactErrorObject(err: Error): Record<string, unknown> {
@@ -202,6 +217,20 @@ function redactUrlInstance(input: URL, options?: RedactOptions): URL {
   return clone;
 }
 
+function dispatchPreservedOrPlainObject(
+  value: object,
+  seen: WeakSet<object>,
+  options?: RedactOptions
+): unknown {
+  if (isBinaryBufferView(value)) {
+    return REDACTED_VALUE;
+  }
+  if (isPreservedNonPlainObject(value)) {
+    return value;
+  }
+  return redactPlainObject(value as Record<string, unknown>, seen, options);
+}
+
 function dispatchSpecialObject(
   value: object,
   seen: WeakSet<object>,
@@ -216,10 +245,7 @@ function dispatchSpecialObject(
   if (value instanceof URL) {
     return redactUrlInstance(value, options);
   }
-  if (isPreservedNonPlainObject(value)) {
-    return value;
-  }
-  return redactPlainObject(value as Record<string, unknown>, seen, options);
+  return dispatchPreservedOrPlainObject(value, seen, options);
 }
 
 function dispatchRedactObject(

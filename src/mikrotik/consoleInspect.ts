@@ -709,7 +709,9 @@ function buildStaticInspection(
   routerosVersion: string,
   warning: string
 ): MenuSchemaInspection {
-  const def = STATIC_SCHEMA_DICTIONARY[menuPath];
+  const def = Object.hasOwn(STATIC_SCHEMA_DICTIONARY, menuPath)
+    ? STATIC_SCHEMA_DICTIONARY[menuPath]
+    : undefined;
   if (!def) {
     return {
       menu_path: menuPath,

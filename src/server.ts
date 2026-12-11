@@ -22,8 +22,13 @@ import {
   type ElicitResult,
 } from '@modelcontextprotocol/sdk/types.js';
 import type { FleetInventory } from './config/inventory.js';
+import { validateReadResourceResult } from './mcp/outputValidator.js';
 import { getSopPrompt, listSopPrompts } from './mcp/prompts.js';
-import { listMikrotikResources, readMikrotikResource } from './mcp/resources.js';
+import {
+  RESOURCE_URI_SKILL,
+  listMikrotikResources,
+  readMikrotikResource,
+} from './mcp/resources.js';
 import {
   MUTATION_TOOL_NAMES,
   dispatchToolCall,
@@ -376,6 +381,22 @@ function resolveCallContext(
   return { ...baseCtx, requestHumanApproval: createElicitationApprovalCallback(rawServer) };
 }
 
+function redactResourceResult(
+  uri: string,
+  result: Awaited<ReturnType<typeof readMikrotikResource>>
+): Awaited<ReturnType<typeof readMikrotikResource>> {
+  if (uri === RESOURCE_URI_SKILL) {
+    return result;
+  }
+  return {
+    contents: result.contents.map((entry) =>
+      'text' in entry && typeof entry.text === 'string'
+        ? { ...entry, text: redactSecrets(entry.text) }
+        : entry
+    ),
+  };
+}
+
 async function handleResourceRead(
   ctx: ToolRuntimeContext,
   uri: string
@@ -390,7 +411,9 @@ async function handleResourceRead(
     'server'
   );
   try {
-    const result = await readMikrotikResource(ctx, uri);
+    const rawResult = await readMikrotikResource(ctx, uri);
+    validateReadResourceResult(uri, rawResult);
+    const result = redactResourceResult(uri, rawResult);
     span?.end({ status: 'ok', attributes: { 'mcp.outcome': 'ok' } });
     return result;
   } catch (err) {

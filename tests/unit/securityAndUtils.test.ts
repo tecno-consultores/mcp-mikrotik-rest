@@ -202,6 +202,58 @@ describe('security/redactor', () => {
     expect(redactSecrets(42)).toBe(42);
     expect(redactSecrets(true)).toBe(true);
   });
+
+  it('redacts camelCase secret keys, Buffer/Uint8Array, PEM private keys, cookies, and non-HTTP URL credentials while preserving tcp-syncookies (CONS-05)', () => {
+    const obj = redactSecrets(
+      {
+        apiKey: 'ak-123',
+        nvdApiKey: 'nvd-456',
+        privateKey: 'pk-789',
+        presharedKey: 'psk-000',
+        signingKey: 'sig-111',
+        tlsKey: 'tls-222',
+        sshKey: 'ssh-333',
+        authCookie: 'sess=secret',
+        'Set-Cookie': 'sid=xyz; HttpOnly',
+        'tcp-syncookies': 'true',
+        bgpCommunity: '65001:100',
+        rawBuf: Buffer.from('-----BEGIN PRIVATE KEY-----\nabc\n-----END PRIVATE KEY-----', 'utf8'),
+        rawBytes: new Uint8Array([1, 2, 3]),
+      },
+      { allowlistKeys: new Set(['bgp_community']) }
+    );
+    expect(obj.apiKey).toBe(REDACTED_VALUE);
+    expect(obj.nvdApiKey).toBe(REDACTED_VALUE);
+    expect(obj.privateKey).toBe(REDACTED_VALUE);
+    expect(obj.presharedKey).toBe(REDACTED_VALUE);
+    expect(obj.signingKey).toBe(REDACTED_VALUE);
+    expect(obj.tlsKey).toBe(REDACTED_VALUE);
+    expect(obj.sshKey).toBe(REDACTED_VALUE);
+    expect(obj.authCookie).toBe(REDACTED_VALUE);
+    expect(obj['Set-Cookie']).toBe(REDACTED_VALUE);
+    expect(obj['tcp-syncookies']).toBe('true');
+    expect(obj.bgpCommunity).toBe('65001:100');
+    expect(obj.rawBuf).toBe(REDACTED_VALUE);
+    expect(obj.rawBytes).toBe(REDACTED_VALUE);
+
+    expect(scrubSecretStrings('ftp://admin:s3cr3t@10.0.0.1/file')).toBe(
+      'ftp://admin:[REDACTED]@10.0.0.1/file'
+    );
+    expect(scrubSecretStrings('postgres://db:p4ss@db.internal:5432/app')).toBe(
+      'postgres://db:[REDACTED]@db.internal:5432/app'
+    );
+    expect(scrubSecretStrings('Cookie: session=abc; csrf=xyz\nHost: example.com')).toBe(
+      'Cookie: [REDACTED]\nHost: example.com'
+    );
+    expect(scrubSecretStrings('Set-Cookie: sid=999; Secure; HttpOnly')).toBe(
+      'Set-Cookie: [REDACTED]'
+    );
+    expect(
+      scrubSecretStrings(
+        'key=-----BEGIN EC PRIVATE KEY-----\nMHcCAQEEI...\n-----END EC PRIVATE KEY----- done'
+      )
+    ).toBe('key=[REDACTED] done');
+  });
 });
 
 describe('security/ssrfGuard', () => {

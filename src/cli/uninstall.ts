@@ -73,18 +73,27 @@ function parseScopeValue(raw: string): UninstallScope {
 }
 
 function applyUninstallBool(arg: string, state: ParsedUninstallArgs): boolean {
-  const boolMap: Readonly<Record<string, () => void>> = {
-    '--dry-run': () => {
-      state.dryRun = true;
-    },
-    '--no-backup': () => {
-      state.noBackup = true;
-    },
-    '--json': () => {
-      state.json = true;
-    },
-  };
-  const fn = boolMap[arg];
+  const boolMap = new Map<string, () => void>([
+    [
+      '--dry-run',
+      () => {
+        state.dryRun = true;
+      },
+    ],
+    [
+      '--no-backup',
+      () => {
+        state.noBackup = true;
+      },
+    ],
+    [
+      '--json',
+      () => {
+        state.json = true;
+      },
+    ],
+  ]);
+  const fn = boolMap.get(arg);
   if (!fn) {
     return false;
   }
@@ -162,12 +171,19 @@ function removeSkillDirIfPresent(
   return { category: 'skill', target: skillDir, status: 'removed' };
 }
 
+function lookupOwnString(
+  record: Readonly<Record<string, string>>,
+  key: string
+): string | undefined {
+  return Object.hasOwn(record, key) ? record[key] : undefined;
+}
+
 function resolveGlobalSkillRelDirs(client: string): string[] {
   if (client === 'all') {
     return Object.values(GLOBAL_SKILL_TARGET_REL_DIRS);
   }
-  const skillKey = CLIENT_TO_SKILL_TARGET[client];
-  const rel = skillKey ? GLOBAL_SKILL_TARGET_REL_DIRS[skillKey] : undefined;
+  const skillKey = lookupOwnString(CLIENT_TO_SKILL_TARGET, client);
+  const rel = skillKey ? lookupOwnString(GLOBAL_SKILL_TARGET_REL_DIRS, skillKey) : undefined;
   return rel ? [rel] : [];
 }
 

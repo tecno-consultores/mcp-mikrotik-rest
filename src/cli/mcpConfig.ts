@@ -103,30 +103,51 @@ interface ParsedMcpConfigArgs {
 }
 
 function applyBoolFlag(token: string, state: ParsedMcpConfigArgs): boolean {
-  const map: Readonly<Record<string, () => void>> = {
-    '--print': () => {
-      state.install = false;
-    },
-    '--install': () => {
-      state.install = true;
-    },
-    '--pin-version': () => {
-      state.pinVersion = true;
-    },
-    '--latest': () => {
-      state.pinVersion = false;
-    },
-    '--read-only': () => {
-      state.readOnly = true;
-    },
-    '--dry-run': () => {
-      state.dryRun = true;
-    },
-    '--json': () => {
-      state.json = true;
-    },
-  };
-  const fn = map[token];
+  const map = new Map<string, () => void>([
+    [
+      '--print',
+      () => {
+        state.install = false;
+      },
+    ],
+    [
+      '--install',
+      () => {
+        state.install = true;
+      },
+    ],
+    [
+      '--pin-version',
+      () => {
+        state.pinVersion = true;
+      },
+    ],
+    [
+      '--latest',
+      () => {
+        state.pinVersion = false;
+      },
+    ],
+    [
+      '--read-only',
+      () => {
+        state.readOnly = true;
+      },
+    ],
+    [
+      '--dry-run',
+      () => {
+        state.dryRun = true;
+      },
+    ],
+    [
+      '--json',
+      () => {
+        state.json = true;
+      },
+    ],
+  ]);
+  const fn = map.get(token);
   if (!fn) {
     return false;
   }

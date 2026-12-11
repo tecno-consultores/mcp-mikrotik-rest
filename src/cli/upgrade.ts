@@ -42,21 +42,33 @@ interface ParsedUpgradeArgs {
 }
 
 function applyUpgradeBoolFlag(token: string, state: ParsedUpgradeArgs): boolean {
-  const map: Readonly<Record<string, () => void>> = {
-    '--cache-only': () => {
-      state.cacheOnly = true;
-    },
-    '--offline': () => {
-      state.offline = true;
-    },
-    '--dry-run': () => {
-      state.dryRun = true;
-    },
-    '--json': () => {
-      state.json = true;
-    },
-  };
-  const fn = map[token];
+  const map = new Map<string, () => void>([
+    [
+      '--cache-only',
+      () => {
+        state.cacheOnly = true;
+      },
+    ],
+    [
+      '--offline',
+      () => {
+        state.offline = true;
+      },
+    ],
+    [
+      '--dry-run',
+      () => {
+        state.dryRun = true;
+      },
+    ],
+    [
+      '--json',
+      () => {
+        state.json = true;
+      },
+    ],
+  ]);
+  const fn = map.get(token);
   if (!fn) {
     return false;
   }
