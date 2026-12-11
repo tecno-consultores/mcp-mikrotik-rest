@@ -108,9 +108,18 @@ describe('Real socket timeout enforcement (MikrotikRestClient, safeExternalFetch
     });
 
     const addr = server.address() as net.AddressInfo;
-    const t0 = Date.now();
+    // Production default blocks loopback SSRF immediately before opening the socket
     await expect(
       safeExternalFetch(new URL(`http://127.0.0.1:${addr.port}/slow`), { timeoutMs: 150 })
+    ).rejects.toThrow(/blocked private\/reserved IP/);
+
+    // With explicit test dnsLookupFn stub, real local socket is opened and aborted at timeoutMs
+    const t0 = Date.now();
+    await expect(
+      safeExternalFetch(new URL(`http://127.0.0.1:${addr.port}/slow`), {
+        timeoutMs: 150,
+        dnsLookupFn: async () => [{ address: '93.184.216.34' }],
+      })
     ).rejects.toThrow();
     const elapsed = Date.now() - t0;
     expect(elapsed).toBeGreaterThanOrEqual(120);

@@ -13,6 +13,7 @@ import {
   assertNoNullByte,
   assertNoSymlinkSegments,
   isPathInsideRoot,
+  readFileSecureBufferSync,
   resolveContainedRealPath,
 } from '../utils/pathGuard.js';
 import { WriteGateDeniedError } from './topology.js';
@@ -605,18 +606,12 @@ function parseEd25519PublicKeyPem(pemText: string, pubkeyPath: string): crypto.K
 }
 
 function loadEd25519PublicKey(pubkeyPath: string): crypto.KeyObject {
-  const stat = tryLstatRegularFile(
-    pubkeyPath,
-    'BASELINE_SIGNATURE_INVALID',
-    'baseline Ed25519 public key'
-  );
-  if (stat === null) {
-    throw new BaselineIntegrityError(
-      'BASELINE_SIGNATURE_INVALID',
-      `Baseline Ed25519 public key file not found at '${pubkeyPath}'.`
-    );
-  }
-  return parseEd25519PublicKeyPem(fs.readFileSync(pubkeyPath, 'utf8'), pubkeyPath);
+  const pem = readFileSecureBufferSync(pubkeyPath, {
+    label: 'baseline Ed25519 public key',
+    forbiddenModeMask: 0o022,
+    makeError: (message) => new BaselineIntegrityError('BASELINE_SIGNATURE_INVALID', message),
+  }).toString('utf8');
+  return parseEd25519PublicKeyPem(pem, pubkeyPath);
 }
 
 function padBase64Ed25519(cleaned: string): string {

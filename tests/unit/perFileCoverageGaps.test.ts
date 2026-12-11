@@ -629,7 +629,9 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
     const proxyEnv = {
       ...strictLoopEnv,
       MCP_HTTP_TRUST_PROXY: 'true',
+      MCP_HTTP_TRUSTED_PROXY_CIDRS: '127.0.0.1/32',
       MCP_HTTP_TRUSTED_PROXY_HOPS: '1',
+      MCP_HTTP_ALLOWED_HOSTS: '127.0.0.1,localhost',
       MCP_HTTP_ALLOWED_CIDRS: '127.0.0.1/32,10.0.0.0/8',
     };
     const proxyBundle = createMikrotikRuntimeBundle(

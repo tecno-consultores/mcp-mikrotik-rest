@@ -7,10 +7,21 @@ import {
   PathGuardError,
   assertNoNullByte,
   assertNoSymlinkSegments,
+  copyFileAtomic0600Sync,
   isPathInsideRoot,
+  readFileSecureBufferSync,
+  writeFileAtomic0600Sync,
 } from '../security/symlinkGuard.js';
 
-export { PathGuardError, assertNoNullByte, assertNoSymlinkSegments, isPathInsideRoot };
+export {
+  PathGuardError,
+  assertNoNullByte,
+  assertNoSymlinkSegments,
+  copyFileAtomic0600Sync,
+  isPathInsideRoot,
+  readFileSecureBufferSync,
+  writeFileAtomic0600Sync,
+};
 
 export function assertParentSegmentsNoSymlink(rootDir: string, targetPath: string): void {
   assertNoNullByte(rootDir);

@@ -4,6 +4,7 @@
 import * as net from 'node:net';
 import { z } from 'zod';
 import type { SafeModeStepInput } from '../mikrotik/safeMode.js';
+import { isLoopbackOrUnspecifiedIp } from '../security/ipCidr.js';
 import { hasControlCharacters } from '../security/redactor.js';
 
 export const BLUEPRINT_NAMES = [
@@ -260,20 +261,8 @@ function isValidIpOrHostname(value: string): boolean {
   return isValidStrictIp(value) || isValidHostname(value);
 }
 
-const UNSPECIFIED_OR_LOOPBACK_HOSTS: ReadonlySet<string> = new Set([
-  '0.0.0.0',
-  '::',
-  '::1',
-  '0:0:0:0:0:0:0:0',
-  '0:0:0:0:0:0:0:1',
-  'localhost',
-]);
-
 function isLoopbackOrUnspecifiedTarget(lower: string): boolean {
-  if (UNSPECIFIED_OR_LOOPBACK_HOSTS.has(lower)) {
-    return true;
-  }
-  return lower.startsWith('127.') || lower.startsWith('::ffff:127.');
+  return isLoopbackOrUnspecifiedIp(lower);
 }
 
 export function isValidNonLoopbackSyslogTarget(value: string): boolean {

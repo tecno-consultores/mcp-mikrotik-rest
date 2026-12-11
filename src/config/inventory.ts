@@ -1,11 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { isRouterVisibleToPrincipal, type ScopedPrincipal } from '../security/rbac.js';
+import { readFileSecureBufferSync } from '../security/symlinkGuard.js';
 import type { Logger } from '../utils/logger.js';
 import {
   ConfigValidationError,
@@ -77,34 +77,14 @@ const INVENTORY_FILE_SCHEMA = z
 
 type ParsedInventoryEntry = z.infer<typeof INVENTORY_ENTRY_SCHEMA>;
 
-function isAllowedInventoryStat(stat: fs.Stats, allowSymlinks: boolean): boolean {
-  return stat.isFile() && (allowSymlinks || !stat.isSymbolicLink());
-}
-
-function assertRegularFileStat(filePath: string, allowSymlinks: boolean): fs.Stats {
-  const stat = allowSymlinks ? fs.statSync(filePath) : fs.lstatSync(filePath);
-  if (!isAllowedInventoryStat(stat, allowSymlinks)) {
-    const suffix = allowSymlinks ? 'regular file' : 'regular non-symlink file';
-    throw new ConfigValidationError(`Inventory path '${filePath}' must be a ${suffix}.`);
-  }
-  return stat;
-}
-
-function assertSecureFilePermissions(
-  filePath: string,
-  skipPermsCheck: boolean,
-  platform: NodeJS.Platform = process.platform
-): void {
-  const stat = assertRegularFileStat(filePath, skipPermsCheck);
-  if (skipPermsCheck || platform === 'win32') {
-    return;
-  }
-  if ((stat.mode & 0o077) !== 0) {
-    const octal = (stat.mode & 0o777).toString(8).padStart(4, '0');
-    throw new ConfigValidationError(
-      `Insecure inventory permissions (${octal}) on '${filePath}'. Run: chmod 0600 "${filePath}".`
-    );
-  }
+function readSecureInventoryText(filePath: string, skipPermsCheck: boolean): string {
+  return readFileSecureBufferSync(filePath, {
+    label: 'inventory',
+    allowSymlinks: skipPermsCheck,
+    forbiddenModeMask: 0o077,
+    skipPermsCheck,
+    makeError: (message) => new ConfigValidationError(message),
+  }).toString('utf8');
 }
 
 function parseInventoryContent(filePath: string, rawText: string): unknown {
@@ -244,8 +224,7 @@ function loadFleetEntries(
   skipPermsCheck: boolean,
   env: NodeJS.ProcessEnv
 ): { readonly routers: RouterMetadata[]; readonly credentials: Map<string, RouterCredentials> } {
-  assertSecureFilePermissions(filePath, skipPermsCheck);
-  const rawText = fs.readFileSync(filePath, 'utf8');
+  const rawText = readSecureInventoryText(filePath, skipPermsCheck);
   const rawData = parseInventoryContent(filePath, rawText);
   checkForPlaintextPasswordField(rawData);
   const parsed = INVENTORY_FILE_SCHEMA.safeParse(rawData);

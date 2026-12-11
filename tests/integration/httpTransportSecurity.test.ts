@@ -149,12 +149,35 @@ describe('Task 5: HTTP Transport Security, RFC 9728, OIDC, Batch Limits, Chunked
       `Bearer resource_metadata="http://[::1]:${srv.port}/.well-known/oauth-protected-resource"`
     );
 
-    // 3. OIDC JWT with scope: "openid profile" + mikrotik_role: "admin" -> 200 OK
+    // 3a. OIDC JWT WITHOUT mikrotik:* scope is rejected fail-closed (401) even with mikrotik_role
+    const oidcNoScopeJwt = signRs256Jwt(privateKey, {
+      sub: 'alice-no-scope',
+      iss: 'https://sso.isp.example',
+      aud: 'mcp-mikrotik',
+      scope: 'openid profile email',
+      mikrotik_role: 'admin',
+      exp: Math.floor(Date.now() / 1000) + 300,
+    });
+    const noScopeRes = await sendRawHttp({
+      port: srv.port,
+      method: 'POST',
+      path: '/mcp',
+      headers: {
+        host: `127.0.0.1:${srv.port}`,
+        authorization: `Bearer ${oidcNoScopeJwt}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
+    });
+    expect(noScopeRes.status).toBe(401);
+
+    // 3b. OIDC JWT with explicit mikrotik:* scopes + mikrotik_role: "admin" -> 200 OK
     const oidcJwt = signRs256Jwt(privateKey, {
       sub: 'alice-oidc',
       iss: 'https://sso.isp.example',
       aud: 'mcp-mikrotik',
-      scope: 'openid profile email',
+      scope: 'openid profile email mikrotik:read mikrotik:audit mikrotik:mutate',
       mikrotik_role: 'admin',
       exp: Math.floor(Date.now() / 1000) + 300,
     });
@@ -231,10 +254,12 @@ describe('Task 5: HTTP Transport Security, RFC 9728, OIDC, Batch Limits, Chunked
     expect(chunked413.status).toBe(413);
     expect(JSON.parse(chunked413.body)).toMatchObject({ error: 'Payload Too Large' });
 
-    // 6. trustProxy: true + X-Forwarded-Proto: https -> https:// metadata
+    // 6. trustProxy: true + trusted proxy CIDR + explicit allowed hosts -> https:// metadata
     const proxyEnv: NodeJS.ProcessEnv = {
       ...baseEnv,
       MCP_HTTP_TRUST_PROXY: 'true',
+      MCP_HTTP_TRUSTED_PROXY_CIDRS: '127.0.0.1/32,::1/128',
+      MCP_HTTP_ALLOWED_HOSTS: 'mcp.isp.example',
       MCP_HTTP_ALLOWED_CIDRS: '0.0.0.0/0,::/0',
     };
     const proxyBundle = createMikrotikRuntimeBundle(
@@ -257,6 +282,19 @@ describe('Task 5: HTTP Transport Security, RFC 9728, OIDC, Batch Limits, Chunked
     expect((JSON.parse(httpsMeta.body) as { resource: string }).resource).toBe(
       'https://mcp.isp.example/mcp'
     );
+
+    // 6b. Untrusted Host header rejected with 400 when MCP_HTTP_ALLOWED_HOSTS is configured
+    const evilHostRes = await sendRawHttp({
+      port: proxySrv.port,
+      method: 'GET',
+      path: '/.well-known/oauth-protected-resource',
+      headers: {
+        host: 'evil.example',
+        'x-forwarded-proto': 'https',
+        'x-forwarded-for': '203.0.113.10',
+      },
+    });
+    expect(evilHostRes.status).toBe(400);
   });
 
   it('aborts hung HTTP MCP request at MCP_HTTP_REQUEST_TIMEOUT_MS=250, supports K8s symlinks & async HttpAuditLogger flush', async () => {

@@ -28,6 +28,7 @@ export const DENYLISTED_READONLY_PATHS: readonly string[] = Object.freeze([
   'tool/sniffer',
   'tool/e-mail',
   'tool/user-manager',
+  'user-manager',
   'tool/sms',
   'tool/bandwidth-test',
   'tool/flood-ping',

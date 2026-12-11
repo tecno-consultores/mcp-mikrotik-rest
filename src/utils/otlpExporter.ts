@@ -1,8 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import { AsyncLocalStorage } from 'node:async_hooks';
 import * as crypto from 'node:crypto';
+import * as dns from 'node:dns';
 import * as net from 'node:net';
+import { isBlockedNonPublicIp, stripIpv6Brackets } from '../security/ipCidr.js';
 import {
   hasControlCharacters,
   isSecretKey,
@@ -48,7 +51,37 @@ const DEFAULT_MAX_BATCH_SIZE = 64;
 const DEFAULT_AUTO_FLUSH_THRESHOLD = 32;
 const DEFAULT_TIMEOUT_MS = 3_000;
 const DEFAULT_FLUSH_INTERVAL_MS = 5_000;
+const OTLP_ERROR_WARN_INTERVAL_MS = 10_000;
 const MAX_ATTR_STRING_LEN = 256;
+const W3C_TRACEPARENT_RE = /^00-([0-9a-f]{32})-([0-9a-f]{16})-[0-9a-f]{2}$/i;
+
+export interface OtlpTraceContext {
+  readonly traceId: string;
+  readonly spanId: string;
+}
+
+const otlpTraceStorage = new AsyncLocalStorage<OtlpTraceContext>();
+
+export function parseW3cTraceparent(raw: string | undefined): OtlpTraceContext | null {
+  if (typeof raw !== 'string') {
+    return null;
+  }
+  const match = W3C_TRACEPARENT_RE.exec(raw.trim());
+  if (!match) {
+    return null;
+  }
+  const traceId = match[1]!.toLowerCase();
+  const spanId = match[2]!.toLowerCase();
+  return !ALL_ZERO_RE.test(traceId) && !ALL_ZERO_RE.test(spanId) ? { traceId, spanId } : null;
+}
+
+export function getActiveOtlpTraceContext(): OtlpTraceContext | undefined {
+  return otlpTraceStorage.getStore();
+}
+
+export function runWithOtlpTraceContext<T>(ctx: OtlpTraceContext, fn: () => T): T {
+  return otlpTraceStorage.run(ctx, fn);
+}
 
 export type OtlpSpanStatus = 'unset' | 'ok' | 'error';
 export type OtlpSpanKind = 'internal' | 'server' | 'client';
@@ -110,8 +143,15 @@ export interface ActiveOtlpSpanEndOptions {
 }
 
 export interface ActiveOtlpSpan {
+  readonly traceId?: string;
+  readonly spanId?: string;
+  runInContext<T>(fn: () => T): T;
   end(options?: ActiveOtlpSpanEndOptions): RecordedOtlpSpan | null;
 }
+
+export type OtlpDnsLookupFn = (
+  hostname: string
+) => Promise<readonly { readonly address: string }[]>;
 
 export interface OtlpRecorderOptions {
   readonly endpoint?: string;
@@ -124,6 +164,7 @@ export interface OtlpRecorderOptions {
   readonly timeoutMs?: number;
   readonly flushIntervalMs?: number;
   readonly fetchFn?: typeof fetch;
+  readonly dnsLookupFn?: OtlpDnsLookupFn;
 }
 
 export interface OtlpRecorderStats {
@@ -160,57 +201,16 @@ function assertNoUrlUserinfo(parsed: URL): void {
   }
 }
 
-function stripIpv6Brackets(hostname: string): string {
-  return hostname.startsWith('[') && hostname.endsWith(']') ? hostname.slice(1, -1) : hostname;
-}
-
-function isInByteRange(val: number, min: number, max: number): boolean {
-  return val >= min && val <= max;
-}
-
-function isRfc1918Ipv4(a: number, b: number): boolean {
-  return a === 10 || (a === 172 && isInByteRange(b, 16, 31)) || (a === 192 && b === 168);
-}
-
-function isLinkOrCgnatIpv4(a: number, b: number): boolean {
-  return a === 0 || (a === 169 && b === 254) || (a === 100 && isInByteRange(b, 64, 127));
-}
-
-function isPrivateIpv4Octets(a: number, b: number): boolean {
-  return isRfc1918Ipv4(a, b) || isLinkOrCgnatIpv4(a, b);
-}
-
-function isBlockedPrivateIpv4(ip: string): boolean {
-  const parts = ip.split('.').map((p) => Number.parseInt(p, 10));
-  return parts.length === 4 && isPrivateIpv4Octets(parts[0]!, parts[1]!);
-}
-
-function isBlockedPrivateIpv6(ip: string): boolean {
-  const lower = ip.toLowerCase();
-  if (lower === '::' || lower === '0:0:0:0:0:0:0:0') {
-    return true;
-  }
-  const firstWord = Number.parseInt(lower.split(':', 1)[0] || '0', 16);
-  const isUniqueLocal = (firstWord & 0xfe00) === 0xfc00;
-  const isLinkLocal = (firstWord & 0xffc0) === 0xfe80;
-  return isUniqueLocal || isLinkLocal;
-}
-
-function isBlockedPrivateOrLinkLocalIp(hostname: string): boolean {
+function isBlockedOtlpHost(hostname: string): boolean {
   const lower = hostname.toLowerCase();
   if (OTLP_LOOPBACK_HOSTS.has(lower)) {
     return false;
   }
-  const bare = stripIpv6Brackets(lower);
-  const fam = net.isIP(bare);
-  if (fam === 4) {
-    return isBlockedPrivateIpv4(bare);
-  }
-  return fam === 6 ? isBlockedPrivateIpv6(bare) : false;
+  return isBlockedNonPublicIp(lower);
 }
 
 function isAllowedOtlpOrigin(parsed: URL): boolean {
-  if (isBlockedPrivateOrLinkLocalIp(parsed.hostname)) {
+  if (isBlockedOtlpHost(parsed.hostname)) {
     return false;
   }
   if (parsed.protocol === 'https:') {
@@ -330,14 +330,35 @@ function buildStatusObject(
   return cleanMessage ? { code, message: cleanMessage } : { code };
 }
 
-function buildRecordedSpan(input: OtlpSpanInput): RecordedOtlpSpan {
-  const parentSpanId = resolveOptionalParentSpanId(input.parentSpanId);
-  const cleanName = sanitizeString(input.name);
+function resolveSpanId(explicitSpanId?: string): string {
+  return isNonZeroHexId(explicitSpanId, 16)
+    ? explicitSpanId.toLowerCase()
+    : crypto.randomBytes(8).toString('hex');
+}
+
+function resolveSpanName(rawName: string): string {
+  const cleanName = sanitizeString(rawName);
+  return cleanName.length > 0 ? cleanName : 'mcp.span';
+}
+
+function resolveSpanTraceLinks(input: OtlpSpanInput): {
+  readonly traceId: string;
+  readonly parentSpanId?: string;
+} {
+  const activeCtx = getActiveOtlpTraceContext();
+  const parentSpanId = resolveOptionalParentSpanId(input.parentSpanId ?? activeCtx?.spanId);
   return {
-    traceId: resolveTraceId(input.traceId),
-    spanId: crypto.randomBytes(8).toString('hex'),
+    traceId: resolveTraceId(input.traceId ?? activeCtx?.traceId),
     ...optionalProp('parentSpanId', parentSpanId),
-    name: cleanName.length > 0 ? cleanName : 'mcp.span',
+  };
+}
+
+function buildRecordedSpan(input: OtlpSpanInput, explicitSpanId?: string): RecordedOtlpSpan {
+  const links = resolveSpanTraceLinks(input);
+  return {
+    ...links,
+    spanId: resolveSpanId(explicitSpanId),
+    name: resolveSpanName(input.name),
     kind: KIND_CODE_MAP[input.kind ?? 'internal'],
     startTimeUnixNano: msToUnixNanoString(input.startTimeMs),
     endTimeUnixNano: msToUnixNanoString(input.endTimeMs),
@@ -403,13 +424,53 @@ function sanitizeCustomHeaders(
   return out;
 }
 
+async function defaultOtlpDnsLookup(
+  hostname: string
+): Promise<readonly { readonly address: string }[]> {
+  return dns.promises.lookup(hostname, { all: true });
+}
+
+function shouldSkipOtlpDnsCheck(
+  host: string,
+  bare: string,
+  hasCustomFetch: boolean,
+  dnsLookupFn?: OtlpDnsLookupFn
+): boolean {
+  if (OTLP_LOOPBACK_HOSTS.has(host) || net.isIP(bare) !== 0) {
+    return true;
+  }
+  return hasCustomFetch && !dnsLookupFn;
+}
+
+async function assertOtlpDnsNotPrivate(
+  endpoint: string,
+  hasCustomFetch: boolean,
+  dnsLookupFn?: OtlpDnsLookupFn
+): Promise<boolean> {
+  const host = new URL(endpoint).hostname.toLowerCase();
+  const bare = stripIpv6Brackets(host);
+  if (shouldSkipOtlpDnsCheck(host, bare, hasCustomFetch, dnsLookupFn)) {
+    return true;
+  }
+  const lookup = dnsLookupFn ?? defaultOtlpDnsLookup;
+  const records = await lookup(bare).catch(() => []);
+  return records.length > 0 && !records.some((r) => isBlockedNonPublicIp(r.address));
+}
+
 async function postOtlpBatch(params: {
   readonly endpoint: string;
   readonly body: string;
   readonly timeoutMs: number;
   readonly headers: Readonly<Record<string, string>>;
   readonly fetchFn: typeof fetch;
+  readonly hasCustomFetch: boolean;
+  readonly dnsLookupFn?: OtlpDnsLookupFn;
 }): Promise<boolean> {
+  if (
+    !(await assertOtlpDnsNotPrivate(params.endpoint, params.hasCustomFetch, params.dnsLookupFn))
+  ) {
+    return false;
+  }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), params.timeoutMs);
   try {
@@ -471,12 +532,15 @@ export class OtlpSpanRecorder {
   private readonly limits: RecorderLimits;
   private readonly headers: Readonly<Record<string, string>>;
   private readonly fetchFn: typeof fetch;
+  private readonly hasCustomFetch: boolean;
+  private readonly dnsLookupFn: OtlpDnsLookupFn | undefined;
   private readonly queue: RecordedOtlpSpan[] = [];
   private inFlightFlush: Promise<boolean> | null = null;
   private flushTimer: NodeJS.Timeout | null = null;
   private exportedSpans = 0;
   private droppedSpans = 0;
   private exportFailures = 0;
+  private lastWarnMs = 0;
 
   constructor(options: OtlpRecorderOptions = {}) {
     this.endpoint = resolveOptionalEndpoint(options.endpoint);
@@ -485,7 +549,9 @@ export class OtlpSpanRecorder {
     this.serviceVersion = options.serviceVersion ?? PACKAGE_VERSION;
     this.limits = resolveRecorderLimits(options);
     this.headers = sanitizeCustomHeaders(options.headers);
+    this.hasCustomFetch = options.fetchFn !== undefined;
     this.fetchFn = options.fetchFn ?? fetch;
+    this.dnsLookupFn = options.dnsLookupFn;
     this.startPeriodicFlushTimer();
   }
 
@@ -507,11 +573,11 @@ export class OtlpSpanRecorder {
     this.queue.push(span);
   }
 
-  recordSpan(input: OtlpSpanInput): RecordedOtlpSpan | null {
+  recordSpan(input: OtlpSpanInput, explicitSpanId?: string): RecordedOtlpSpan | null {
     if (!this.enabled) {
       return null;
     }
-    const span = buildRecordedSpan(input);
+    const span = buildRecordedSpan(input, explicitSpanId);
     this.enqueueSpan(span);
     if (this.queue.length >= this.limits.autoFlushThreshold) {
       this.flush().catch(() => undefined);
@@ -519,33 +585,91 @@ export class OtlpSpanRecorder {
     return span;
   }
 
-  startSpan(
-    name: string,
-    initialAttributes?: Readonly<Record<string, unknown>>,
-    kind: OtlpSpanKind = 'internal'
-  ): ActiveOtlpSpan {
-    if (!this.enabled) {
-      return { end: () => null };
-    }
+  private createActiveSpan(meta: {
+    readonly name: string;
+    readonly kind: OtlpSpanKind;
+    readonly traceId: string;
+    readonly spanId: string;
+    readonly parentSpanId?: string;
+    readonly initialAttributes?: Readonly<Record<string, unknown>>;
+  }): ActiveOtlpSpan {
     const startTimeMs = Date.now();
     let ended = false;
     return {
+      traceId: meta.traceId,
+      spanId: meta.spanId,
+      runInContext: <T>(fn: () => T): T =>
+        runWithOtlpTraceContext({ traceId: meta.traceId, spanId: meta.spanId }, fn),
       end: (endOptions: ActiveOtlpSpanEndOptions = {}) => {
         if (ended) {
           return null;
         }
         ended = true;
-        return this.recordSpan({
-          name,
-          kind,
-          startTimeMs,
-          endTimeMs: Date.now(),
-          ...optionalProp('status', endOptions.status),
-          ...optionalProp('statusMessage', endOptions.statusMessage),
-          attributes: mergeSpanAttributes(initialAttributes, endOptions.attributes),
-        });
+        return this.recordSpan(
+          {
+            name: meta.name,
+            kind: meta.kind,
+            traceId: meta.traceId,
+            ...optionalProp('parentSpanId', meta.parentSpanId),
+            startTimeMs,
+            endTimeMs: Date.now(),
+            ...optionalProp('status', endOptions.status),
+            ...optionalProp('statusMessage', endOptions.statusMessage),
+            attributes: mergeSpanAttributes(meta.initialAttributes, endOptions.attributes),
+          },
+          meta.spanId
+        );
       },
     };
+  }
+
+  private resolveStartLinks(parentOverride?: OtlpTraceContext | null): {
+    readonly traceId: string;
+    readonly parentSpanId?: string;
+  } {
+    const inherited = parentOverride ?? getActiveOtlpTraceContext();
+    const parentSpanId = resolveOptionalParentSpanId(inherited?.spanId);
+    return {
+      traceId: resolveTraceId(inherited?.traceId),
+      ...optionalProp('parentSpanId', parentSpanId),
+    };
+  }
+
+  startSpan(
+    name: string,
+    initialAttributes?: Readonly<Record<string, unknown>>,
+    kind: OtlpSpanKind = 'internal',
+    parentOverride?: OtlpTraceContext | null
+  ): ActiveOtlpSpan {
+    if (!this.enabled) {
+      return { runInContext: (fn) => fn(), end: () => null };
+    }
+    const links = this.resolveStartLinks(parentOverride);
+    return this.createActiveSpan({
+      name,
+      kind,
+      ...links,
+      spanId: crypto.randomBytes(8).toString('hex'),
+      ...optionalProp('initialAttributes', initialAttributes),
+    });
+  }
+
+  private warnExportDropped(batchSize: number, reason: string): void {
+    const now = Date.now();
+    if (now - this.lastWarnMs < OTLP_ERROR_WARN_INTERVAL_MS) {
+      return;
+    }
+    this.lastWarnMs = now;
+    process.stderr.write(
+      `${JSON.stringify({ ts: new Date(now).toISOString(), level: 'warn', msg: 'OTLP span batch dropped', dropped: batchSize, reason: sanitizeString(reason) })}\n`
+    );
+  }
+
+  private recordBatchFailure(batchSize: number, reason: string): false {
+    this.exportFailures += 1;
+    this.droppedSpans += batchSize;
+    this.warnExportDropped(batchSize, reason);
+    return false;
   }
 
   private async sendBatch(endpoint: string, batch: readonly RecordedOtlpSpan[]): Promise<boolean> {
@@ -557,16 +681,19 @@ export class OtlpSpanRecorder {
         timeoutMs: this.limits.timeoutMs,
         headers: this.headers,
         fetchFn: this.fetchFn,
+        hasCustomFetch: this.hasCustomFetch,
+        ...(this.dnsLookupFn !== undefined ? { dnsLookupFn: this.dnsLookupFn } : {}),
       });
       if (ok) {
         this.exportedSpans += batch.length;
         return true;
       }
-      this.exportFailures += 1;
-      return false;
-    } catch {
-      this.exportFailures += 1;
-      return false;
+      return this.recordBatchFailure(batch.length, 'collector returned non-2xx or blocked DNS');
+    } catch (err) {
+      return this.recordBatchFailure(
+        batch.length,
+        err instanceof Error ? err.message : String(err)
+      );
     }
   }
 

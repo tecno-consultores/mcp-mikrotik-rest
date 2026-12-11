@@ -633,7 +633,8 @@ describe('HTTP Multi-Operator RBAC, RFC 9728, OTLP Spans & Adaptable Elicitation
         iss: 'https://idp.isp.local',
         aud: 'mcp-mikrotik-rest',
         exp: nowSec + 300,
-        role: 'secops',
+        mikrotik_role: 'secops',
+        scope: 'mikrotik:read mikrotik:audit',
         allowed_tags: ['us'],
       });
       const jwtList = await postJsonRpc(baseUrl, validJwt, {

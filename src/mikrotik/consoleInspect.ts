@@ -1113,6 +1113,23 @@ export class ConsoleSchemaInspector {
     this.cache.set(cacheKey, { value, expiresAtMs: this.now() + this.ttlMs });
   }
 
+  private lookupCachedForVersion(
+    cacheKey: string,
+    resolvedVersion: string
+  ): MenuSchemaInspection | undefined {
+    return resolvedVersion === 'unknown' ? undefined : this.getCached(cacheKey);
+  }
+
+  private storeCachedForVersion(
+    cacheKey: string,
+    resolvedVersion: string,
+    inspection: MenuSchemaInspection
+  ): void {
+    if (resolvedVersion !== 'unknown') {
+      this.setCached(cacheKey, inspection);
+    }
+  }
+
   async inspectMenu(
     client: MikrotikRestClient,
     menuPath: string,
@@ -1121,7 +1138,7 @@ export class ConsoleSchemaInspector {
     const normalizedPath = normalizeInspectMenuPath(menuPath);
     const resolvedVersion = await resolveRouterOsVersion(client, routerosVersion);
     const cacheKey = `${client.router.router_id}::${resolvedVersion}::${normalizedPath}`;
-    const cached = this.getCached(cacheKey);
+    const cached = this.lookupCachedForVersion(cacheKey, resolvedVersion);
     if (cached !== undefined) {
       return cached;
     }
@@ -1130,7 +1147,7 @@ export class ConsoleSchemaInspector {
       normalizedPath,
       resolvedVersion
     );
-    this.setCached(cacheKey, inspection);
+    this.storeCachedForVersion(cacheKey, resolvedVersion, inspection);
     return inspection;
   }
 

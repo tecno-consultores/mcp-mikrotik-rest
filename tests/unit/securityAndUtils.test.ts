@@ -343,10 +343,28 @@ describe('security/httpAuth', () => {
   });
 
   it('validates client IP proxy trust and constant-time Bearer token', () => {
+    const trustedLoopback = parseCidrList('127.0.0.1/32');
     expect(resolveClientIp('127.0.0.1', '203.0.113.5, 10.0.0.1', false)).toBe('127.0.0.1');
-    expect(resolveClientIp('127.0.0.1', '203.0.113.5, 10.0.0.1', true)).toBe('10.0.0.1');
-    expect(resolveClientIp('127.0.0.1', '203.0.113.5, 10.0.0.1', true, 2)).toBe('203.0.113.5');
-    expect(resolveClientIp('127.0.0.1', '   ', true)).toBe('127.0.0.1');
+    expect(resolveClientIp('127.0.0.1', '203.0.113.5, 10.0.0.1', true)).toBe('127.0.0.1');
+    expect(
+      resolveClientIp('127.0.0.1', '203.0.113.5, 10.0.0.1', true, {
+        trustedProxyCidrs: trustedLoopback,
+      })
+    ).toBe('10.0.0.1');
+    expect(
+      resolveClientIp('127.0.0.1', '203.0.113.5, 10.0.0.1', true, {
+        trustedProxyHops: 2,
+        trustedProxyCidrs: trustedLoopback,
+      })
+    ).toBe('203.0.113.5');
+    expect(
+      resolveClientIp('198.51.100.9', '203.0.113.5, 10.0.0.1', true, {
+        trustedProxyCidrs: trustedLoopback,
+      })
+    ).toBe('198.51.100.9');
+    expect(resolveClientIp('127.0.0.1', '   ', true, { trustedProxyCidrs: trustedLoopback })).toBe(
+      '127.0.0.1'
+    );
     expect(resolveClientIp(undefined, undefined, false)).toBe('');
 
     const token = 'a'.repeat(40);

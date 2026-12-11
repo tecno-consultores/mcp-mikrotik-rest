@@ -2,11 +2,11 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import * as crypto from 'node:crypto';
-import * as fs from 'node:fs';
 import * as path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
 import { hasControlCharacters } from './redactor.js';
+import { readFileSecureBufferSync } from './symlinkGuard.js';
 
 export const TOOLSET_PROFILE_NAMES = [
   'full',
@@ -85,8 +85,8 @@ interface LoadedScopedEntry {
 interface LoadedJwtVerifier {
   readonly publicKey: crypto.KeyObject;
   readonly expectedAlg: JwtSupportedAlg;
-  readonly issuer?: string;
-  readonly audience?: string;
+  readonly issuer: string;
+  readonly audience: string;
 }
 
 export class RbacConfigError extends Error {
@@ -141,46 +141,23 @@ function assertCleanValue(raw: string, label: string): string {
   return trimmed;
 }
 
-function readRbacFileStat(filePath: string, label: string, allowSymlinks: boolean): fs.Stats {
-  try {
-    return allowSymlinks ? fs.statSync(filePath) : fs.lstatSync(filePath);
-  } catch {
-    throw new RbacConfigError(`Cannot read ${label} file at '${filePath}'.`);
-  }
-}
-
-function isAllowedRbacStat(stat: fs.Stats, allowSymlinks: boolean): boolean {
-  return stat.isFile() && (allowSymlinks || !stat.isSymbolicLink());
-}
-
-function assertRegularFileForRbac(
+function readRbacFileText(
   filePath: string,
-  label: string,
-  allowSymlinks: boolean
-): fs.Stats {
-  const stat = readRbacFileStat(filePath, label, allowSymlinks);
-  if (!isAllowedRbacStat(stat, allowSymlinks)) {
-    const suffix = allowSymlinks ? 'regular file' : 'regular non-symlink file';
-    throw new RbacConfigError(`${label} path '${filePath}' must be a ${suffix}.`);
+  options: {
+    readonly label: string;
+    readonly forbiddenModeMask: number;
+    readonly skipPermsCheck: boolean;
+    readonly platform?: NodeJS.Platform;
   }
-  return stat;
-}
-
-function assertSecureMode0600(
-  filePath: string,
-  stat: fs.Stats,
-  skipPermsCheck: boolean,
-  platform: NodeJS.Platform
-): void {
-  if (skipPermsCheck || platform === 'win32') {
-    return;
-  }
-  if ((stat.mode & 0o077) !== 0) {
-    const octal = (stat.mode & 0o777).toString(8).padStart(4, '0');
-    throw new RbacConfigError(
-      `Insecure scoped tokens permissions (${octal}) on '${filePath}'. Run: chmod 0600 "${filePath}".`
-    );
-  }
+): string {
+  return readFileSecureBufferSync(filePath, {
+    label: options.label,
+    allowSymlinks: options.skipPermsCheck,
+    forbiddenModeMask: options.forbiddenModeMask,
+    skipPermsCheck: options.skipPermsCheck,
+    ...(options.platform !== undefined ? { platform: options.platform } : {}),
+    makeError: (msg) => new RbacConfigError(msg),
+  }).toString('utf8');
 }
 
 function parseTokensFileContent(filePath: string, rawText: string): unknown {
@@ -279,9 +256,12 @@ function loadScopedEntries(
     readonly defaultToolsetProfile: ToolsetProfileName;
   }
 ): readonly LoadedScopedEntry[] {
-  const stat = assertRegularFileForRbac(filePath, 'Scoped tokens', options.skipPermsCheck);
-  assertSecureMode0600(filePath, stat, options.skipPermsCheck, options.platform);
-  const rawText = fs.readFileSync(filePath, 'utf8');
+  const rawText = readRbacFileText(filePath, {
+    label: 'Scoped tokens',
+    forbiddenModeMask: 0o077,
+    skipPermsCheck: options.skipPermsCheck,
+    platform: options.platform,
+  });
   const rawData = parseTokensFileContent(filePath, rawText);
   assertNoPlaintextTokens(rawData);
   const parsed = SCOPED_TOKENS_FILE_SCHEMA.safeParse(rawData);
@@ -353,24 +333,39 @@ function resolveSupportedJwtAlg(key: crypto.KeyObject, filePath: string): JwtSup
   );
 }
 
+function isInvalidRequiredClaim(raw: string | undefined): boolean {
+  return typeof raw !== 'string' || raw.trim().length === 0 || hasControlCharacters(raw);
+}
+
+function assertRequiredJwtClaimConfig(raw: string | undefined, envName: string): string {
+  if (isInvalidRequiredClaim(raw)) {
+    throw new RbacConfigError(
+      `JWT authentication requires non-empty ${envName} when MCP_HTTP_JWT_PUBKEY_PATH is configured.`
+    );
+  }
+  return raw!.trim();
+}
+
 function loadJwtVerifier(
   pubkeyPath: string,
   options: {
     readonly issuer?: string;
     readonly audience?: string;
     readonly skipPermsCheck: boolean;
+    readonly platform?: NodeJS.Platform;
   }
 ): LoadedJwtVerifier {
-  assertRegularFileForRbac(pubkeyPath, 'JWT public key', options.skipPermsCheck);
-  const pemText = fs.readFileSync(pubkeyPath, 'utf8');
+  const issuer = assertRequiredJwtClaimConfig(options.issuer, 'MCP_HTTP_JWT_ISSUER');
+  const audience = assertRequiredJwtClaimConfig(options.audience, 'MCP_HTTP_JWT_AUDIENCE');
+  const pemText = readRbacFileText(pubkeyPath, {
+    label: 'JWT public key',
+    forbiddenModeMask: 0o022,
+    skipPermsCheck: options.skipPermsCheck,
+    ...(options.platform !== undefined ? { platform: options.platform } : {}),
+  });
   const publicKey = parsePublicKeyPem(pemText, pubkeyPath);
   const expectedAlg = resolveSupportedJwtAlg(publicKey, pubkeyPath);
-  return {
-    publicKey,
-    expectedAlg,
-    ...optionalProp('issuer', options.issuer),
-    ...optionalProp('audience', options.audience),
-  };
+  return { publicKey, expectedAlg, issuer, audience };
 }
 
 function loadOptionalJwtVerifier(options: HttpAuthenticatorOptions): LoadedJwtVerifier | null {
@@ -381,6 +376,7 @@ function loadOptionalJwtVerifier(options: HttpAuthenticatorOptions): LoadedJwtVe
     ...optionalProp('issuer', options.jwtIssuer),
     ...optionalProp('audience', options.jwtAudience),
     skipPermsCheck: options.skipPermsCheck ?? false,
+    ...(options.platform !== undefined ? { platform: options.platform } : {}),
   });
 }
 
@@ -481,17 +477,11 @@ function validateJwtTimeClaims(payload: Record<string, unknown>, nowMs: number):
   );
 }
 
-function matchesIssuer(issClaim: unknown, expectedIssuer: string | undefined): boolean {
-  if (expectedIssuer === undefined) {
-    return true;
-  }
+function matchesIssuer(issClaim: unknown, expectedIssuer: string): boolean {
   return typeof issClaim === 'string' && issClaim === expectedIssuer;
 }
 
-function matchesAudience(audClaim: unknown, expectedAudience: string | undefined): boolean {
-  if (expectedAudience === undefined) {
-    return true;
-  }
+function matchesAudience(audClaim: unknown, expectedAudience: string): boolean {
   if (typeof audClaim === 'string') {
     return audClaim === expectedAudience;
   }
@@ -543,29 +533,21 @@ function normalizeScopeList(raw: unknown): readonly string[] | null {
   return null;
 }
 
-interface ExtractedJwtScopeClaim {
-  readonly present: boolean;
-  readonly hasOidcOnlyScope: boolean;
-  readonly scopes: readonly McpScope[];
-}
-
-function extractJwtScopeClaim(payload: Record<string, unknown>): ExtractedJwtScopeClaim | null {
+function extractJwtScopes(payload: Record<string, unknown>): readonly McpScope[] | null {
   const raw = findRawScopeClaim(payload);
   if (raw === undefined) {
-    return { present: false, hasOidcOnlyScope: false, scopes: [] };
+    return null;
   }
   const list = normalizeScopeList(raw);
   if (!list || list.length === 0) {
     return null;
   }
   const matched = list.filter((item): item is McpScope => MCP_SCOPE_SET.has(item));
-  return matched.length > 0
-    ? { present: true, hasOidcOnlyScope: false, scopes: matched }
-    : { present: false, hasOidcOnlyScope: true, scopes: [] };
+  return matched.length > 0 ? matched : null;
 }
 
 function extractExplicitRole(payload: Record<string, unknown>): OperatorRole | null | undefined {
-  const raw = pickClaim(payload, 'role', 'mikrotik_role');
+  const raw = pickClaim(payload, 'mcp_role', 'mikrotik_role');
   if (raw === undefined) {
     return undefined;
   }
@@ -579,37 +561,16 @@ function inferRoleFromScopes(scopes: ReadonlySet<McpScope>): OperatorRole {
   return scopes.has('mikrotik:audit') ? 'secops' : 'viewer';
 }
 
-function resolveDefaultRolePair(
-  explicitRole: OperatorRole | undefined,
-  hasOidcOnlyScope: boolean
-): { readonly role: OperatorRole; readonly scopes: ReadonlySet<McpScope> } | null {
-  if (hasOidcOnlyScope && explicitRole === undefined) {
-    return null;
-  }
-  const role: OperatorRole = explicitRole ?? 'viewer';
-  return { role, scopes: new Set<McpScope>(ROLE_DEFAULT_SCOPES[role]) };
-}
-
-function buildRoleScopePair(
-  explicitRole: OperatorRole | undefined,
-  scopeInfo: ExtractedJwtScopeClaim
-): { readonly role: OperatorRole; readonly scopes: ReadonlySet<McpScope> } | null {
-  if (!scopeInfo.present) {
-    return resolveDefaultRolePair(explicitRole, scopeInfo.hasOidcOnlyScope);
-  }
-  const scopes = new Set<McpScope>(scopeInfo.scopes);
-  return { role: explicitRole ?? inferRoleFromScopes(scopes), scopes };
-}
-
 function resolveJwtRoleAndScopes(
   payload: Record<string, unknown>
 ): { readonly role: OperatorRole; readonly scopes: ReadonlySet<McpScope> } | null {
   const explicitRole = extractExplicitRole(payload);
-  const scopeInfo = extractJwtScopeClaim(payload);
-  if (explicitRole === null || scopeInfo === null) {
+  const rawScopes = extractJwtScopes(payload);
+  if (explicitRole === null || rawScopes === null) {
     return null;
   }
-  return buildRoleScopePair(explicitRole, scopeInfo);
+  const scopes = new Set<McpScope>(rawScopes);
+  return { role: explicitRole ?? inferRoleFromScopes(scopes), scopes };
 }
 
 function resolveJwtToolsetProfile(
@@ -779,7 +740,7 @@ function buildOAuthJwtMetadataFields(verifier: LoadedJwtVerifier | null): Record
     return {};
   }
   return {
-    ...optionalProp('authorization_servers', verifier.issuer ? [verifier.issuer] : undefined),
+    authorization_servers: [verifier.issuer],
     resource_signing_alg_values_supported: [verifier.expectedAlg],
   };
 }

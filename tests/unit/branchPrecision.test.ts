@@ -176,6 +176,8 @@ describe('Precision Branch Coverage Suite', () => {
       MCP_HTTP_BEARER_TOKEN: token,
       MCP_HTTP_ALLOWED_CIDRS: '127.0.0.1/32,10.50.0.0/16',
       MCP_HTTP_TRUST_PROXY: 'true',
+      MCP_HTTP_TRUSTED_PROXY_CIDRS: '127.0.0.1/32',
+      MCP_HTTP_ALLOWED_HOSTS: '127.0.0.1,localhost',
     });
     const inv = loadFleetInventory(parseRuntimeEnv(env), env);
     const bundle = createMikrotikRuntimeBundle(inv);

@@ -347,22 +347,31 @@ describe('security/rbac local ES256/RS256 JWT verification & RFC 9728', () => {
     expect(grace?.principalId).toBe('grace@isp.example');
     expect(grace?.role).toBe('admin');
 
-    const viewerDefaultJwt = signEs256Jwt(ecKeys.privateKey, {
+    // Fail-closed: JWT without explicit mikrotik:* scope is rejected (no silent viewer fallback)
+    const missingScopeJwt = signEs256Jwt(ecKeys.privateKey, {
       sub: 'henry.sub',
       iss: 'https://idp.isp.example',
       aud: 'mcp-mikrotik',
       exp: nowSec + 100,
     });
-    const henry = ecAuth.authenticate(`Bearer ${viewerDefaultJwt}`, nowMs);
-    expect(henry?.principalId).toBe('henry.sub');
-    expect(henry?.role).toBe('viewer');
-    expect(Array.from(henry!.scopes)).toEqual(['mikrotik:read']);
+    expect(ecAuth.authenticate(`Bearer ${missingScopeJwt}`, nowMs)).toBeNull();
+
+    // Fail-closed: explicit mikrotik_role without mikrotik:* scope is also rejected
+    const roleWithoutScopeJwt = signEs256Jwt(ecKeys.privateKey, {
+      sub: 'ivan.noscope',
+      iss: 'https://idp.isp.example',
+      aud: 'mcp-mikrotik',
+      exp: nowSec + 100,
+      mikrotik_role: 'operator',
+    });
+    expect(ecAuth.authenticate(`Bearer ${roleWithoutScopeJwt}`, nowMs)).toBeNull();
 
     const explicitRoleJwt = signEs256Jwt(ecKeys.privateKey, {
       sub: 'ivan.role',
       iss: 'https://idp.isp.example',
       aud: 'mcp-mikrotik',
       exp: nowSec + 100,
+      scope: 'mikrotik:read mikrotik:mutate',
       mikrotik_role: 'operator',
       mikrotik_toolset_profile: 'isp-bras',
       mikrotik_allowed_roles: ['BRAS'],
@@ -374,21 +383,30 @@ describe('security/rbac local ES256/RS256 JWT verification & RFC 9728', () => {
     expect(Array.from(ivan!.allowedRoles!)).toEqual(['BRAS']);
     expect(Array.from(ivan!.allowedTags!)).toEqual(['bras-north']);
 
-    const readOnlyScopeJwt = signEs256Jwt(ecKeys.privateKey, {
+    // Generic `role` claim is ignored (only mcp_role / mikrotik_role are honored)
+    const genericRoleJwt = signEs256Jwt(ecKeys.privateKey, {
       sub: 'julia.ro',
       iss: 'https://idp.isp.example',
       aud: 'mcp-mikrotik',
       exp: nowSec + 100,
+      role: 'admin',
       scope: 'mikrotik:read',
     });
-    expect(ecAuth.authenticate(`Bearer ${readOnlyScopeJwt}`, nowMs)?.role).toBe('viewer');
+    expect(ecAuth.authenticate(`Bearer ${genericRoleJwt}`, nowMs)?.role).toBe('viewer');
 
-    // RS256 verification (including default Date.now())
-    const rsaAuth = new HttpRequestAuthenticator({ jwtPubkeyPath: rsaPubPath });
+    // RS256 verification (including default Date.now() and namespaced mcp_role)
+    const rsaAuth = new HttpRequestAuthenticator({
+      jwtPubkeyPath: rsaPubPath,
+      jwtIssuer: 'https://rsa-idp.example',
+      jwtAudience: 'mcp-mikrotik',
+    });
     const rsJwt = signRs256Jwt(rsaKeys.privateKey, {
       sub: 'karl.rsa',
+      iss: 'https://rsa-idp.example',
+      aud: 'mcp-mikrotik',
       exp: Math.floor(Date.now() / 1000) + 300,
-      role: 'admin',
+      mcp_role: 'admin',
+      scope: 'mikrotik:read mikrotik:audit mikrotik:mutate',
     });
     const karl = rsaAuth.authenticate(`Bearer ${rsJwt}`);
     expect(karl?.principalId).toBe('karl.rsa');
@@ -407,6 +425,7 @@ describe('security/rbac local ES256/RS256 JWT verification & RFC 9728', () => {
       resource: 'http://127.0.0.1:3000/mcp',
       bearer_methods_supported: ['header'],
       scopes_supported: [...MCP_SCOPES],
+      authorization_servers: ['https://rsa-idp.example'],
       resource_signing_alg_values_supported: ['RS256'],
     });
     expect(ecAuth.getOAuthProtectedResourceMetadata('')).toBeNull();
@@ -448,7 +467,11 @@ describe('security/rbac local ES256/RS256 JWT verification & RFC 9728', () => {
       jwtIssuer: 'https://idp.isp.example',
       jwtAudience: 'mcp-mikrotik',
     });
-    const rsaAuth = new HttpRequestAuthenticator({ jwtPubkeyPath: rsaPubPath });
+    const rsaAuth = new HttpRequestAuthenticator({
+      jwtPubkeyPath: rsaPubPath,
+      jwtIssuer: 'https://idp.isp.example',
+      jwtAudience: 'mcp-mikrotik',
+    });
 
     // alg: none attack
     const algNoneHdr = b64urlJson({ alg: 'none', typ: 'JWT' });
@@ -502,6 +525,7 @@ describe('security/rbac local ES256/RS256 JWT verification & RFC 9728', () => {
       sub: 'skew-ok',
       iss: 'https://idp.isp.example',
       aud: 'mcp-mikrotik',
+      scope: 'mikrotik:read',
       exp: nowSec - 30,
       nbf: nowSec + 30,
     });
@@ -576,14 +600,14 @@ describe('security/rbac local ES256/RS256 JWT verification & RFC 9728', () => {
 
     // Malformed identity, role, scopes, toolset_profile, and filter claims
     const invalidClaimPayloads: Record<string, unknown>[] = [
-      { ...baseClaims },
-      { sub: '   ', ...baseClaims },
-      { sub: 'u', role: 'superroot', ...baseClaims },
+      { ...baseClaims, scope: 'mikrotik:read' },
+      { sub: '   ', ...baseClaims, scope: 'mikrotik:read' },
+      { sub: 'u', mikrotik_role: 'superroot', scope: 'mikrotik:read', ...baseClaims },
       { sub: 'u', scope: 'openid profile', ...baseClaims },
       { sub: 'u', scope: 123, ...baseClaims },
-      { sub: 'u', toolset_profile: 'invalid-profile', ...baseClaims },
-      { sub: 'u', allowed_roles: 'CORE', ...baseClaims },
-      { sub: 'u', allowed_tags: ['ok', ''], ...baseClaims },
+      { sub: 'u', scope: 'mikrotik:read', toolset_profile: 'invalid-profile', ...baseClaims },
+      { sub: 'u', scope: 'mikrotik:read', allowed_roles: 'CORE', ...baseClaims },
+      { sub: 'u', scope: 'mikrotik:read', allowed_tags: ['ok', ''], ...baseClaims },
     ];
     for (const badPayload of invalidClaimPayloads) {
       const jwt = signEs256Jwt(ecKeys.privateKey, badPayload);
@@ -594,27 +618,60 @@ describe('security/rbac local ES256/RS256 JWT verification & RFC 9728', () => {
   it('rejects invalid, private, weak, and unsupported JWT key files at load time', () => {
     const dir = makeTempDir('mcp-rbac-keys-');
 
+    const jwtMeta = {
+      jwtIssuer: 'https://idp.isp.example',
+      jwtAudience: 'mcp-mikrotik',
+    };
+
     const badPem = path.join(dir, 'bad.pem');
     writeFileWithMode(badPem, 'not a pem key', 0o600);
-    expect(() => new HttpRequestAuthenticator({ jwtPubkeyPath: badPem })).toThrow(RbacConfigError);
+    expect(() => new HttpRequestAuthenticator({ jwtPubkeyPath: badPem, ...jwtMeta })).toThrow(
+      RbacConfigError
+    );
+
+    // Fail-closed: missing issuer or audience when jwtPubkeyPath is configured
+    expect(() => new HttpRequestAuthenticator({ jwtPubkeyPath: badPem })).toThrow(
+      /MCP_HTTP_JWT_ISSUER/
+    );
+    expect(
+      () =>
+        new HttpRequestAuthenticator({
+          jwtPubkeyPath: badPem,
+          jwtIssuer: 'https://idp.isp.example',
+        })
+    ).toThrow(/MCP_HTTP_JWT_AUDIENCE/);
 
     const ecKeys = crypto.generateKeyPairSync('ec', { namedCurve: 'prime256v1' });
+    const writablePub = path.join(dir, 'writable-pub.pem');
+    writeFileWithMode(
+      writablePub,
+      ecKeys.publicKey.export({ type: 'spki', format: 'pem' }).toString(),
+      0o664
+    );
+    expect(() => new HttpRequestAuthenticator({ jwtPubkeyPath: writablePub, ...jwtMeta })).toThrow(
+      /Insecure JWT public key permissions/
+    );
+
     const privPath = path.join(dir, 'priv.pem');
     const privPem = ecKeys.privateKey.export({ type: 'pkcs8', format: 'pem' }).toString();
     writeFileWithMode(privPath, privPem, 0o600);
-    expect(() => new HttpRequestAuthenticator({ jwtPubkeyPath: privPath })).toThrow(/private key/);
+    expect(() => new HttpRequestAuthenticator({ jwtPubkeyPath: privPath, ...jwtMeta })).toThrow(
+      /private key/
+    );
 
     const p384 = crypto.generateKeyPairSync('ec', { namedCurve: 'secp384r1' });
     const p384Path = path.join(dir, 'p384.pem');
     const p384Pem = p384.publicKey.export({ type: 'spki', format: 'pem' }).toString();
     writeFileWithMode(p384Path, p384Pem, 0o600);
-    expect(() => new HttpRequestAuthenticator({ jwtPubkeyPath: p384Path })).toThrow(/only P-256/);
+    expect(() => new HttpRequestAuthenticator({ jwtPubkeyPath: p384Path, ...jwtMeta })).toThrow(
+      /only P-256/
+    );
 
     const ed25519 = crypto.generateKeyPairSync('ed25519');
     const edPath = path.join(dir, 'ed.pem');
     const edPem = ed25519.publicKey.export({ type: 'spki', format: 'pem' }).toString();
     writeFileWithMode(edPath, edPem, 0o600);
-    const edOpts = { jwtPubkeyPath: edPath };
+    const edOpts = { jwtPubkeyPath: edPath, ...jwtMeta };
     expect(() => new HttpRequestAuthenticator(edOpts)).toThrow(/Unsupported JWT key type/);
 
     // eslint-disable-next-line sonarjs/no-weak-keys
@@ -622,7 +679,7 @@ describe('security/rbac local ES256/RS256 JWT verification & RFC 9728', () => {
     const weakRsaPath = path.join(dir, 'rsa1024.pem');
     const weakRsaPem = weakRsa.publicKey.export({ type: 'spki', format: 'pem' }).toString();
     writeFileWithMode(weakRsaPath, weakRsaPem, 0o600);
-    const weakRsaOpts = { jwtPubkeyPath: weakRsaPath };
+    const weakRsaOpts = { jwtPubkeyPath: weakRsaPath, ...jwtMeta };
     expect(() => new HttpRequestAuthenticator(weakRsaOpts)).toThrow(/at least 2048 bits/);
   });
 });

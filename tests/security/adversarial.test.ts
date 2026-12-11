@@ -38,8 +38,8 @@ import { getRouterLogs } from '../../src/services/diagnostics/logs.js';
 import { MockRouterOsServer } from '../mocks/mockRouterOsServer.js';
 
 describe('Adversarial Security Suite', () => {
-  it('blocks all 34 denylisted read-only paths, subpaths, triple-encoding, and NFKC tricks', () => {
-    expect(DENYLISTED_READONLY_PATHS).toHaveLength(34);
+  it('blocks all 35 denylisted read-only paths, subpaths, triple-encoding, and NFKC tricks', () => {
+    expect(DENYLISTED_READONLY_PATHS).toHaveLength(35);
     for (const blocked of DENYLISTED_READONLY_PATHS) {
       expect(() => assertReadonlyPathAllowed(blocked)).toThrow(ReadonlyGuardError);
       expect(() => assertReadonlyPathAllowed(`${blocked}/print`)).toThrow(ReadonlyGuardError);

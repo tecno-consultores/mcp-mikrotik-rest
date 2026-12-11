@@ -7,7 +7,11 @@ import * as path from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
 import { CONTINUE_REL, getDoctorIdeMcpTargets } from '../utils/ideConfigPaths.js';
 import { parseJsoncObject } from '../utils/jsonc.js';
-import { assertNoSymlinkSegments } from '../utils/pathGuard.js';
+import {
+  assertNoSymlinkSegments,
+  copyFileAtomic0600Sync,
+  writeFileAtomic0600Sync,
+} from '../utils/pathGuard.js';
 import {
   formatCliErrorOutput,
   formatUnknownOptionError,
@@ -294,8 +298,7 @@ function createBackupIfEnabled(
   }
   const backupPath = `${filePath}.bak`;
   assertNoSymlinkSegments(homeDir, backupPath);
-  fs.copyFileSync(filePath, backupPath);
-  fs.chmodSync(backupPath, 0o600);
+  copyFileAtomic0600Sync(filePath, backupPath);
   return backupPath;
 }
 
@@ -394,10 +397,7 @@ function writeCleanedConfig(
     return { category: 'mcp-config', target: filePath, status: 'dry-run' };
   }
   const backupPath = createBackupIfEnabled(filePath, homeDir, opts.noBackup);
-  fs.writeFileSync(filePath, updatedContent, { encoding: 'utf8', mode: 0o600 });
-  if (process.platform !== 'win32') {
-    fs.chmodSync(filePath, 0o600);
-  }
+  writeFileAtomic0600Sync(filePath, updatedContent);
   return {
     category: 'mcp-config',
     target: filePath,

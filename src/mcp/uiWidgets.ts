@@ -8,7 +8,8 @@ import type { CisAuditReport } from '../services/cis/evaluator.js';
 import type { CisDirectiveFinding } from '../services/cis/types.js';
 import type { L2TopologyEdge, RouterL2Topology } from '../services/topology.js';
 
-export const WIDGET_CSP_POLICY = "default-src 'none'; style-src 'unsafe-inline'; img-src data:";
+export const WIDGET_CSP_POLICY =
+  "default-src 'none'; style-src 'unsafe-inline'; img-src data:; base-uri 'none'; form-action 'none'";
 
 const INITIAL_FINDINGS_PAGE_SIZE = 50;
 const SVG_BOX_WIDTH = 232;
@@ -176,8 +177,10 @@ const WIDGET_CLIENT_SCRIPT = [
   'd.querySelectorAll("button[data-refresh-uri]").forEach(function(btn){',
   'btn.addEventListener("click",function(){',
   'var uri=btn.dataset.refreshUri||"";',
+  'var tgt="*";',
+  'try{if(d.referrer){var u=new URL(d.referrer);if(u.protocol==="https:"||u.protocol==="http:"){tgt=u.origin;}}}catch(e){}',
   'if(window.parent&&typeof window.parent.postMessage==="function"){',
-  'window.parent.postMessage({type:"mcp-ui-refresh",uri:uri},"*");',
+  'window.parent.postMessage({type:"mcp-ui-refresh",uri:uri},tgt);',
   '}',
   'var s=d.querySelector("[data-refresh-status]");',
   'if(s){s.textContent="Refresh requested at "+new Date().toISOString();}',

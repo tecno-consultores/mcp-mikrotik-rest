@@ -3,11 +3,31 @@
 
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
-import * as net from 'node:net';
 import * as path from 'node:path';
+import {
+  canonicalizeClientIp,
+  canonicalizeRateLimitIp,
+  isIpAllowed,
+  parseClientIpForCidr,
+  parseCidrList,
+  parseIpv6ToBigIntSafe,
+  type CidrRule,
+  type NormalizedIp,
+} from './ipCidr.js';
 import type { AuthMethod, OperatorRole } from './rbac.js';
-import { redactSecrets } from './redactor.js';
+import { redactErrorMessage, redactSecrets } from './redactor.js';
 import { assertNoSymlinkSegments } from './symlinkGuard.js';
+
+export {
+  canonicalizeClientIp,
+  canonicalizeRateLimitIp,
+  isIpAllowed,
+  parseClientIpForCidr,
+  parseCidrList,
+  parseIpv6ToBigIntSafe,
+  type CidrRule,
+  type NormalizedIp,
+};
 
 export {
   APPROVAL_MODES,
@@ -29,247 +49,13 @@ export {
 } from './rbac.js';
 
 const DEFAULT_AUDIT_MAX_BYTES = 10 * 1024 * 1024;
+const MAX_PENDING_AUDIT_WRITES = 1024;
+const AUDIT_ERROR_LOG_INTERVAL_MS = 10_000;
 const MAX_TRACKED_RATE_CLIENTS = 10_000;
-const DIGITS_ONLY_RE = /^\d+$/;
-const HEX_GROUP_RE = /^[0-9a-f]{1,4}$/i;
-const SAFE_ZONE_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
-const IPV4_MAPPED_PREFIX_MASK = 0xffffn << 32n;
-const IPV4_MAPPED_HIGH_MASK = ~0xffffffffn;
-const FE80_LINK_LOCAL_MASK = 0xffc0n << 112n;
-const FE80_LINK_LOCAL_NET = 0xfe80n << 112n;
-
-export interface NormalizedIp {
-  readonly family: 4 | 6;
-  readonly value: bigint;
-  readonly wasMappedV6: boolean;
-}
-
-export interface CidrRule {
-  readonly family: 4 | 6;
-  readonly network: bigint;
-  readonly mask: bigint;
-  readonly raw: string;
-}
-
-function parseIpv4ToBigInt(ip: string): bigint {
-  const octets = ip.split('.');
-  let result = 0n;
-  for (const octet of octets) {
-    result = (result << 8n) | BigInt(Number.parseInt(octet, 10));
-  }
-  return result;
-}
-
-function ipv4BigIntToString(val: bigint): string {
-  const a = (val >> 24n) & 0xffn;
-  const b = (val >> 16n) & 0xffn;
-  const c = (val >> 8n) & 0xffn;
-  const d = val & 0xffn;
-  return `${a}.${b}.${c}.${d}`;
-}
-
-function replaceEmbeddedIpv4Tail(ip: string): string {
-  const lastColon = ip.lastIndexOf(':');
-  if (lastColon === -1 || !ip.includes('.')) {
-    return ip;
-  }
-  const tail = ip.slice(lastColon + 1);
-  if (!net.isIPv4(tail)) {
-    return ip;
-  }
-  const v4 = parseIpv4ToBigInt(tail);
-  const hi = ((v4 >> 16n) & 0xffffn).toString(16);
-  const lo = (v4 & 0xffffn).toString(16);
-  return `${ip.slice(0, lastColon + 1)}${hi}:${lo}`;
-}
-
-function splitColonGroups(part: string | undefined): string[] {
-  return part ? part.split(':') : [];
-}
-
-function expandIpv6Groups(ip: string): string[] | null {
-  const pureHex = replaceEmbeddedIpv4Tail(ip.toLowerCase());
-  const halves = pureHex.split('::');
-  if (halves.length > 2) {
-    return null;
-  }
-  const left = splitColonGroups(halves[0]);
-  if (halves.length === 1) {
-    return left.length === 8 ? left : null;
-  }
-  const right = splitColonGroups(halves[1]);
-  const missing = 8 - (left.length + right.length);
-  return missing >= 0 ? [...left, ...Array<string>(missing).fill('0'), ...right] : null;
-}
-
-export function parseIpv6ToBigIntSafe(ip: string): bigint | null {
-  const groups = expandIpv6Groups(ip);
-  if (!groups) {
-    return null;
-  }
-  let result = 0n;
-  for (const group of groups) {
-    const token = group || '0';
-    if (!HEX_GROUP_RE.test(token)) {
-      return null;
-    }
-    result = (result << 16n) | BigInt(Number.parseInt(token, 16));
-  }
-  return result;
-}
-
-function isIpv4MappedBigInt(v6: bigint): boolean {
-  return (v6 & IPV4_MAPPED_HIGH_MASK) === IPV4_MAPPED_PREFIX_MASK;
-}
-
-function isLinkLocalIpv6BigInt(v6: bigint): boolean {
-  return (v6 & FE80_LINK_LOCAL_MASK) === FE80_LINK_LOCAL_NET;
-}
-
-function normalizeParsedIpv6(trimmed: string): NormalizedIp | null {
-  const v6 = parseIpv6ToBigIntSafe(trimmed);
-  if (v6 === null) {
-    return null;
-  }
-  return isIpv4MappedBigInt(v6)
-    ? { family: 4, value: v6 & 0xffffffffn, wasMappedV6: true }
-    : { family: 6, value: v6, wasMappedV6: false };
-}
-
-function parseStrictCidrAddress(rawIp: string): NormalizedIp | null {
-  const trimmed = rawIp.trim();
-  if (trimmed.includes('%')) {
-    return null;
-  }
-  const fam = net.isIP(trimmed);
-  if (fam === 4) {
-    return { family: 4, value: parseIpv4ToBigInt(trimmed), wasMappedV6: false };
-  }
-  return fam === 6 ? normalizeParsedIpv6(trimmed) : null;
-}
-
-function isValidZoneSplit(addrPart: string, zonePart: string): boolean {
-  return SAFE_ZONE_ID_RE.test(zonePart) && !addrPart.includes('.') && net.isIP(addrPart) === 6;
-}
-
-function parseLinkLocalWithZone(trimmed: string): NormalizedIp | null {
-  const pctIdx = trimmed.indexOf('%');
-  const addrPart = trimmed.slice(0, pctIdx);
-  const zonePart = trimmed.slice(pctIdx + 1);
-  if (!isValidZoneSplit(addrPart, zonePart)) {
-    return null;
-  }
-  const v6 = parseIpv6ToBigIntSafe(addrPart);
-  if (v6 === null || !isLinkLocalIpv6BigInt(v6)) {
-    return null;
-  }
-  return { family: 6, value: v6, wasMappedV6: false };
-}
-
-export function parseClientIpForCidr(rawIp: string): NormalizedIp | null {
-  const trimmed = rawIp.trim();
-  return trimmed.includes('%') ? parseLinkLocalWithZone(trimmed) : parseStrictCidrAddress(trimmed);
-}
-
-export function canonicalizeClientIp(rawIp: string): string {
-  const parsed = parseClientIpForCidr(rawIp);
-  if (!parsed) {
-    return rawIp.trim().toLowerCase();
-  }
-  if (parsed.family === 4) {
-    return ipv4BigIntToString(parsed.value);
-  }
-  return parsed.value.toString(16).padStart(32, '0');
-}
-
-function buildMask(bits: number, prefix: number): bigint {
-  if (prefix === 0) {
-    return 0n;
-  }
-  const shift = BigInt(bits - prefix);
-  const allOnes = (1n << BigInt(bits)) - 1n;
-  return (allOnes >> shift) << shift;
-}
-
-function parseCidrPrefix(rawPrefix: string | undefined, bits: number, raw: string): number {
-  if (rawPrefix === undefined) {
-    return bits;
-  }
-  if (!DIGITS_ONLY_RE.test(rawPrefix)) {
-    throw new Error(`Invalid CIDR prefix length in '${raw}'`);
-  }
-  const prefix = Number.parseInt(rawPrefix, 10);
-  if (prefix > bits) {
-    throw new Error(`Invalid CIDR prefix length in '${raw}'`);
-  }
-  return prefix;
-}
-
-function splitCidrToken(trimmed: string): { readonly rawIp: string; readonly rawPrefix?: string } {
-  const parts = trimmed.split('/');
-  if (parts.length > 2) {
-    throw new Error(`Invalid CIDR syntax: '${trimmed}'`);
-  }
-  return parts[1] !== undefined
-    ? { rawIp: parts[0] ?? '', rawPrefix: parts[1] }
-    : { rawIp: parts[0] ?? '' };
-}
-
-function resolveMappedPrefix(
-  rawPrefix: string | undefined,
-  wasMappedV6: boolean,
-  trimmed: string
-): number {
-  if (!wasMappedV6 || rawPrefix === undefined) {
-    return parseCidrPrefix(rawPrefix, 32, trimmed);
-  }
-  const v6Prefix = parseCidrPrefix(rawPrefix, 128, trimmed);
-  if (v6Prefix < 96) {
-    throw new Error(`Invalid CIDR prefix length in '${trimmed}'`);
-  }
-  return v6Prefix - 96;
-}
-
-function parseSingleCidr(token: string): CidrRule {
-  const trimmed = token.trim();
-  const { rawIp, rawPrefix } = splitCidrToken(trimmed);
-  const parsed = parseStrictCidrAddress(rawIp);
-  if (!parsed) {
-    throw new Error(`Invalid CIDR IP address: '${trimmed}'`);
-  }
-  const bits = parsed.family === 4 ? 32 : 128;
-  const prefix =
-    parsed.family === 4
-      ? resolveMappedPrefix(rawPrefix, parsed.wasMappedV6, trimmed)
-      : parseCidrPrefix(rawPrefix, 128, trimmed);
-  const mask = buildMask(bits, prefix);
-  return { family: parsed.family, network: parsed.value & mask, mask, raw: trimmed };
-}
-
-export function parseCidrList(raw: string): CidrRule[] {
-  const tokens = raw
-    .split(',')
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-  if (tokens.length === 0) {
-    throw new Error('MCP_HTTP_ALLOWED_CIDRS must contain at least one valid CIDR entry.');
-  }
-  return tokens.map(parseSingleCidr);
-}
-
-export function isIpAllowed(clientIp: string, rules: readonly CidrRule[]): boolean {
-  const parsed = parseClientIpForCidr(clientIp);
-  if (!parsed) {
-    return false;
-  }
-  return rules.some(
-    (rule) => rule.family === parsed.family && (parsed.value & rule.mask) === rule.network
-  );
-}
 
 function extractTrustedForwardedHop(
   xForwardedFor: string | undefined,
-  trustedProxyHops: number
+  trustedProxyHops: number | undefined
 ): string | undefined {
   if (typeof xForwardedFor !== 'string') {
     return undefined;
@@ -281,7 +67,7 @@ function extractTrustedForwardedHop(
   if (hops.length === 0) {
     return undefined;
   }
-  const clampedHops = Math.max(1, Math.trunc(trustedProxyHops));
+  const clampedHops = Math.max(1, Math.trunc(trustedProxyHops ?? 1));
   const idx = Math.max(0, hops.length - clampedHops);
   return hops[idx];
 }
@@ -290,18 +76,41 @@ function cleanRemoteAddress(remoteAddress: string | undefined): string {
   return remoteAddress ? remoteAddress.trim() : '';
 }
 
+export function isTrustedProxyPeer(
+  remoteAddress: string | undefined,
+  trustedProxyCidrs: readonly CidrRule[] | undefined
+): boolean {
+  if (!trustedProxyCidrs || trustedProxyCidrs.length === 0) {
+    return false;
+  }
+  const remote = cleanRemoteAddress(remoteAddress);
+  return remote.length > 0 && isIpAllowed(remote, trustedProxyCidrs);
+}
+
+export interface ResolveClientIpOptions {
+  readonly trustedProxyHops?: number;
+  readonly trustedProxyCidrs?: readonly CidrRule[];
+}
+
+function canTrustForwardedHeader(
+  trustProxy: boolean,
+  remote: string,
+  options: ResolveClientIpOptions | undefined
+): boolean {
+  return trustProxy && isTrustedProxyPeer(remote, options?.trustedProxyCidrs);
+}
+
 export function resolveClientIp(
   remoteAddress: string | undefined,
   xForwardedFor: string | undefined,
   trustProxy: boolean,
-  trustedProxyHops = 1
+  options?: ResolveClientIpOptions
 ): string {
-  if (!trustProxy) {
-    return cleanRemoteAddress(remoteAddress);
+  const remote = cleanRemoteAddress(remoteAddress);
+  if (!canTrustForwardedHeader(trustProxy, remote, options)) {
+    return remote;
   }
-  return (
-    extractTrustedForwardedHop(xForwardedFor, trustedProxyHops) ?? cleanRemoteAddress(remoteAddress)
-  );
+  return extractTrustedForwardedHop(xForwardedFor, options?.trustedProxyHops) ?? remote;
 }
 
 const BEARER_SCHEME_RE = /^bearer\s+/i;
@@ -373,7 +182,7 @@ export class SlidingWindowRateLimiter {
   }
 
   private keyFor(clientId: string, isMutation: boolean): string {
-    return `${canonicalizeClientIp(clientId)}:${isMutation ? 'mut' : 'read'}`;
+    return `${canonicalizeRateLimitIp(clientId)}:${isMutation ? 'mut' : 'read'}`;
   }
 
   check(clientId: string, isMutation: boolean, nowMs: number = Date.now()): RateLimitDecision {
@@ -490,13 +299,33 @@ async function appendLineSecureAsync(targetPath: string, line: string): Promise<
 export class HttpAuditLogger {
   private readonly filePath?: string;
   private readonly maxBytes: number;
+  private readonly maxPendingWrites: number;
   private writeChain: Promise<void> = Promise.resolve();
+  private pendingWrites = 0;
+  private droppedWrites = 0;
+  private lastErrorReportMs = 0;
 
-  constructor(options: { filePath?: string; maxBytes?: number } = {}) {
+  constructor(options: { filePath?: string; maxBytes?: number; maxPendingWrites?: number } = {}) {
     if (options.filePath !== undefined) {
       this.filePath = options.filePath;
     }
     this.maxBytes = options.maxBytes ?? DEFAULT_AUDIT_MAX_BYTES;
+    this.maxPendingWrites = options.maxPendingWrites ?? MAX_PENDING_AUDIT_WRITES;
+  }
+
+  getDroppedWriteCount(): number {
+    return this.droppedWrites;
+  }
+
+  private reportAsyncFailure(reason: string): void {
+    const now = Date.now();
+    if (now - this.lastErrorReportMs < AUDIT_ERROR_LOG_INTERVAL_MS) {
+      return;
+    }
+    this.lastErrorReportMs = now;
+    process.stderr.write(
+      `${JSON.stringify({ ts: new Date(now).toISOString(), level: 'error', msg: 'HttpAuditLogger write failed', error: reason })}\n`
+    );
   }
 
   private async rotateIfNeededAsync(targetPath: string, incomingBytes: number): Promise<void> {
@@ -518,6 +347,24 @@ export class HttpAuditLogger {
     await appendLineSecureAsync(targetPath, line);
   }
 
+  private enqueueFileWrite(targetPath: string, line: string): void {
+    if (this.pendingWrites >= this.maxPendingWrites) {
+      this.droppedWrites += 1;
+      this.reportAsyncFailure(`Audit write queue limit (${this.maxPendingWrites}) reached.`);
+      return;
+    }
+    this.pendingWrites += 1;
+    this.writeChain = this.writeChain
+      .then(() => this.writeLineToFile(targetPath, line))
+      .catch((err) => {
+        this.droppedWrites += 1;
+        this.reportAsyncFailure(redactErrorMessage(err));
+      })
+      .finally(() => {
+        this.pendingWrites = Math.max(0, this.pendingWrites - 1);
+      });
+  }
+
   log(event: HttpAuditEvent): void {
     const line = `${JSON.stringify(redactSecrets(event))}\n`;
     if (!this.filePath) {
@@ -528,9 +375,7 @@ export class HttpAuditLogger {
     const parentDir = path.dirname(targetPath);
     assertNoSymlinkSegments(parentDir, targetPath);
     assertNoSymlinkSegments(parentDir, `${targetPath}.1`);
-    this.writeChain = this.writeChain
-      .then(() => this.writeLineToFile(targetPath, line))
-      .catch(() => undefined);
+    this.enqueueFileWrite(targetPath, line);
   }
 
   async flush(): Promise<void> {

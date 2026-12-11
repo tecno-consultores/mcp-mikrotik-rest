@@ -3,13 +3,13 @@
 
 import { AsyncLocalStorage } from 'node:async_hooks';
 import * as crypto from 'node:crypto';
-import * as fs from 'node:fs';
 import * as net from 'node:net';
 import * as tls from 'node:tls';
 import { Pool, type buildConnector, type Dispatcher } from 'undici';
 import type { FleetInventory, RouterMetadata } from '../config/inventory.js';
 import { hasControlCharacters, redactErrorMessage } from '../security/redactor.js';
 import { ResponseTooLargeError } from '../security/ssrfGuard.js';
+import { readFileSecureBufferSync } from '../security/symlinkGuard.js';
 import type { Logger } from '../utils/logger.js';
 import type { ActiveOtlpSpan, OtlpSpanRecorder } from '../utils/otlpExporter.js';
 import {
@@ -116,8 +116,26 @@ export function verifyPinnedFingerprint(
   return crypto.timingSafeEqual(Buffer.from(actual, 'utf8'), Buffer.from(expectedSha256, 'utf8'));
 }
 
-function loadCaPem(caCertPath: string | undefined): Buffer | undefined {
-  return caCertPath ? fs.readFileSync(caCertPath) : undefined;
+function loadCaPem(
+  caCertPath: string | undefined,
+  routerId: string,
+  skipPermsCheck: boolean
+): Buffer | undefined {
+  if (!caCertPath) {
+    return undefined;
+  }
+  return readFileSecureBufferSync(caCertPath, {
+    label: 'CA certificate',
+    allowSymlinks: skipPermsCheck,
+    forbiddenModeMask: 0o022,
+    skipPermsCheck,
+    makeError: (message) =>
+      new MikrotikRestError({
+        code: 'CA_CERT_INVALID',
+        message,
+        routerId,
+      }),
+  });
 }
 
 function makePinMismatchError(routerId: string): MikrotikRestError {
@@ -236,9 +254,10 @@ function resolvePoolConnectOption(
 function createRouterPool(
   router: RouterMetadata,
   logger?: Logger,
-  connectTimeoutMs: number = TIMEOUT_CONNECT_MS
+  connectTimeoutMs: number = TIMEOUT_CONNECT_MS,
+  skipPermsCheck: boolean = false
 ): Pool {
-  const caBuffer = loadCaPem(router.ca_cert_path);
+  const caBuffer = loadCaPem(router.ca_cert_path, router.router_id, skipPermsCheck);
   return new Pool(router.origin, {
     connections: POOL_MAX_CONNECTIONS,
     connectTimeout: connectTimeoutMs,
@@ -374,6 +393,7 @@ export interface ClientTimeoutOverrides {
   readonly diagnosticMs?: number;
   readonly circuitBreaker?: RouterCircuitBreakerOptions | RouterCircuitBreaker;
   readonly otlpRecorder?: OtlpSpanRecorder;
+  readonly skipPermsCheck?: boolean;
 }
 
 interface PooledRestResponse {
@@ -450,7 +470,12 @@ export class MikrotikRestClient {
     const resolved = resolveClientTimeoutValues(timeouts);
     this.standardTimeoutMs = resolved.standardMs;
     this.diagnosticTimeoutMs = resolved.diagnosticMs;
-    this.pool = createRouterPool(router, logger, resolved.connectMs);
+    this.pool = createRouterPool(
+      router,
+      logger,
+      resolved.connectMs,
+      timeouts.skipPermsCheck === true
+    );
     this.circuitBreaker = resolveCircuitBreaker(router.router_id, timeouts.circuitBreaker);
     const token = Buffer.from(`${credentials.username}:${credentials.password}`, 'utf8').toString(
       'base64'
@@ -790,7 +815,10 @@ export class MikrotikClientRegistry {
     }
     const meta = this.inventory.getRouter(routerId);
     const creds = this.inventory.getCredentials(routerId);
-    const opts = this.otlpRecorder !== undefined ? { otlpRecorder: this.otlpRecorder } : {};
+    const opts: ClientTimeoutOverrides = {
+      skipPermsCheck: this.inventory.runtimeConfig.skipPermsCheck,
+      ...(this.otlpRecorder !== undefined ? { otlpRecorder: this.otlpRecorder } : {}),
+    };
     const client = new MikrotikRestClient(meta, creds, this.logger, opts);
     this.clients.set(routerId, client);
     return client;

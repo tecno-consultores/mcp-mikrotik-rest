@@ -1,8 +1,10 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import * as dns from 'node:dns';
 import { createRequire } from 'node:module';
 import * as net from 'node:net';
+import { isBlockedNonPublicIp } from './ipCidr.js';
 import { hasControlCharacters } from './redactor.js';
 
 const requirePkg = createRequire(import.meta.url);
@@ -155,13 +157,68 @@ export function assertAllowedNvdUrl(rawUrl: string): URL {
   return parsed;
 }
 
+export type DnsLookupAllFn = (hostname: string) => Promise<readonly { readonly address: string }[]>;
+
 export interface SafeExternalFetchOptions {
   readonly timeoutMs?: number;
   readonly maxBytes?: number;
   readonly headers?: Readonly<Record<string, string>>;
   readonly fetchFn?: typeof fetch;
+  readonly dnsLookupFn?: DnsLookupAllFn;
   readonly allowedRedirectValidator?: (nextUrl: string) => URL;
   readonly maxRedirects?: number;
+}
+
+const SENSITIVE_REDIRECT_HEADERS = new Set([
+  'authorization',
+  'cookie',
+  'x-api-key',
+  'apikey',
+  'proxy-authorization',
+]);
+
+async function defaultDnsLookupAll(
+  hostname: string
+): Promise<readonly { readonly address: string }[]> {
+  return dns.promises.lookup(hostname, { all: true });
+}
+
+function shouldSkipDnsLookup(options: SafeExternalFetchOptions): boolean {
+  return options.fetchFn !== undefined && options.dnsLookupFn === undefined;
+}
+
+function hasBlockedResolvedRecord(records: readonly { readonly address: string }[]): boolean {
+  return records.length === 0 || records.some((r) => isBlockedNonPublicIp(r.address));
+}
+
+async function assertResolvedDnsPublic(url: URL, options: SafeExternalFetchOptions): Promise<void> {
+  if (shouldSkipDnsLookup(options)) {
+    return;
+  }
+  const lookup = options.dnsLookupFn ?? defaultDnsLookupAll;
+  const records = await lookup(url.hostname).catch(() => {
+    throw new SsrfGuardError(`DNS resolution failed for external host '${url.hostname}'.`);
+  });
+  if (hasBlockedResolvedRecord(records)) {
+    throw new SsrfGuardError(
+      `DNS resolved '${url.hostname}' to a blocked private/reserved IP address.`
+    );
+  }
+}
+
+function stripSensitiveRedirectHeaders(
+  headers: Readonly<Record<string, string>> | undefined
+): Readonly<Record<string, string>> | undefined {
+  if (!headers) {
+    return undefined;
+  }
+  const out: Record<string, string> = {};
+  for (const [k, v] of Object.entries(headers)) {
+    if (!SENSITIVE_REDIRECT_HEADERS.has(k.toLowerCase())) {
+      out[k] = v;
+    }
+  }
+  return out;
 }
 
 async function readBoundedText(
@@ -209,7 +266,30 @@ function resolveNextRedirectUrl(
   if (redirectsLeft <= 0) {
     throw new SsrfGuardError('Maximum redirect depth exceeded for external URL.');
   }
-  return options.allowedRedirectValidator(new URL(location, currentUrl).toString());
+  let candidate: string;
+  try {
+    candidate = new URL(location, currentUrl).toString();
+  } catch {
+    throw new SsrfGuardError('Invalid redirect Location header.');
+  }
+  return options.allowedRedirectValidator(candidate);
+}
+
+function buildRedirectOptions(options: SafeExternalFetchOptions): SafeExternalFetchOptions {
+  const cleanedHeaders = stripSensitiveRedirectHeaders(options.headers);
+  return {
+    ...options,
+    ...(cleanedHeaders ? { headers: cleanedHeaders } : {}),
+  };
+}
+
+function buildFetchInit(options: SafeExternalFetchOptions, signal: AbortSignal): RequestInit {
+  return {
+    method: 'GET',
+    redirect: options.allowedRedirectValidator ? 'manual' : 'error',
+    signal,
+    headers: { 'user-agent': DEFAULT_USER_AGENT, ...options.headers },
+  };
 }
 
 async function executeExternalRequest(
@@ -218,20 +298,24 @@ async function executeExternalRequest(
   controller: AbortController,
   redirectsLeft: number
 ): Promise<{ readonly status: number; readonly body: string }> {
+  await assertResolvedDnsPublic(url, options);
   const fetchImpl = options.fetchFn ?? fetch;
-  const maxBytes = options.maxBytes ?? DEFAULT_EXTERNAL_MAX_BYTES;
-  const redirectMode: 'manual' | 'error' = options.allowedRedirectValidator ? 'manual' : 'error';
-  const response = await fetchImpl(url.toString(), {
-    method: 'GET',
-    redirect: redirectMode,
-    signal: controller.signal,
-    headers: { 'user-agent': DEFAULT_USER_AGENT, ...options.headers },
-  });
+  const response = await fetchImpl(url.toString(), buildFetchInit(options, controller.signal));
   const nextUrl = resolveNextRedirectUrl(response, url, options, redirectsLeft);
   if (nextUrl) {
-    return executeExternalRequest(nextUrl, options, controller, redirectsLeft - 1);
+    await response.body?.cancel().catch(() => undefined);
+    return executeExternalRequest(
+      nextUrl,
+      buildRedirectOptions(options),
+      controller,
+      redirectsLeft - 1
+    );
   }
-  const body = await readBoundedText(response, maxBytes, controller);
+  const body = await readBoundedText(
+    response,
+    options.maxBytes ?? DEFAULT_EXTERNAL_MAX_BYTES,
+    controller
+  );
   return { status: response.status, body };
 }
 

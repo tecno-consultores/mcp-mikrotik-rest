@@ -479,6 +479,7 @@ describe('Real RouterOS v7.21.5/7.25.2 Fidelity & QA-11X >=95% Per-File Branch/F
       MCP_HTTP_PORT: '0',
       MCP_HTTP_BEARER_TOKEN: token,
       MCP_HTTP_ALLOWED_CIDRS: '127.0.0.1/32,::1/128',
+      MCP_HTTP_ALLOWED_HOSTS: 'noc-gw.internal,127.0.0.1',
       MCP_HTTP_REQUEST_TIMEOUT_MS: '5000',
       MCP_OTLP_HEADERS: 'x-qa-trace=enabled',
     });

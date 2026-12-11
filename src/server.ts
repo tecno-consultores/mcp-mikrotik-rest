@@ -41,8 +41,9 @@ import {
   HttpAuditLogger,
   HttpRequestAuthenticator,
   SlidingWindowRateLimiter,
-  canonicalizeClientIp,
+  canonicalizeRateLimitIp,
   isIpAllowed,
+  isTrustedProxyPeer,
   parseCidrList,
   resolveClientIp,
   type CidrRule,
@@ -60,7 +61,11 @@ import {
   type HumanApprovalDecision,
 } from './services/mutationPlanner.js';
 import { createStderrLogger, type Logger } from './utils/logger.js';
-import { OtlpSpanRecorder, type ActiveOtlpSpan } from './utils/otlpExporter.js';
+import {
+  OtlpSpanRecorder,
+  parseW3cTraceparent,
+  type ActiveOtlpSpan,
+} from './utils/otlpExporter.js';
 import { PACKAGE_NAME, PACKAGE_VERSION } from './utils/version.js';
 
 const MAX_HTTP_JSON_BYTES = 1024 * 1024;
@@ -263,7 +268,7 @@ async function handleToolExecution(
     buildToolSpanAttributes(ctx, name, args),
     'server'
   );
-  try {
+  const runBody = async (): Promise<Record<string, unknown>> => {
     const result = (await dispatchToolCall(ctx, name, args)) as unknown as Record<string, unknown>;
     const operatorNote = extractOperatorNoteFromResult(result);
     span?.end({
@@ -274,6 +279,9 @@ async function handleToolExecution(
       },
     });
     return result;
+  };
+  try {
+    return await runWithOptionalSpan(span, runBody);
   } catch (err) {
     return handleToolExecutionError(err, span);
   }
@@ -397,6 +405,13 @@ function redactResourceResult(
   };
 }
 
+function runWithOptionalSpan<T>(
+  span: ActiveOtlpSpan | undefined,
+  fn: () => Promise<T>
+): Promise<T> {
+  return span ? span.runInContext(fn) : fn();
+}
+
 async function handleResourceRead(
   ctx: ToolRuntimeContext,
   uri: string
@@ -411,7 +426,7 @@ async function handleResourceRead(
     'server'
   );
   try {
-    const rawResult = await readMikrotikResource(ctx, uri);
+    const rawResult = await runWithOptionalSpan(span, () => readMikrotikResource(ctx, uri));
     validateReadResourceResult(uri, rawResult);
     const result = redactResourceResult(uri, rawResult);
     span?.end({ status: 'ok', attributes: { 'mcp.outcome': 'ok' } });
@@ -490,16 +505,67 @@ export async function startStdioMcpServer(bundle: MikrotikServerBundle): Promise
 
 interface HttpSecurityState {
   readonly authenticator: HttpRequestAuthenticator;
+  readonly logger: Logger;
   readonly cidrRules: readonly CidrRule[];
   readonly host: string;
   port: number;
   readonly publicUrl?: string;
+  readonly allowedHosts: ReadonlySet<string>;
   readonly requestTimeoutMs: number;
   readonly trustProxy: boolean;
+  readonly trustedProxyCidrs: readonly CidrRule[];
   readonly trustedProxyHops: number;
   readonly preAuthRateLimiter: SlidingWindowRateLimiter;
   readonly rateLimiter: SlidingWindowRateLimiter;
   readonly auditLogger: HttpAuditLogger;
+}
+
+function parseAllowedHostsSet(raw: string | undefined): ReadonlySet<string> {
+  if (!raw) {
+    return new Set<string>();
+  }
+  const hosts = raw
+    .split(',')
+    .map((h) => h.trim().toLowerCase())
+    .filter((h) => h.length > 0);
+  if (hosts.length === 0) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      'MCP_HTTP_ALLOWED_HOSTS must contain at least one valid hostname.'
+    );
+  }
+  return new Set(hosts);
+}
+
+function resolveTrustedProxyCidrs(
+  trustProxy: boolean,
+  rawCidrs: string | undefined
+): readonly CidrRule[] {
+  if (!trustProxy) {
+    return [];
+  }
+  if (!rawCidrs) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      'MCP_HTTP_TRUST_PROXY=true requires non-empty MCP_HTTP_TRUSTED_PROXY_CIDRS.'
+    );
+  }
+  return parseCidrList(rawCidrs, 'MCP_HTTP_TRUSTED_PROXY_CIDRS');
+}
+
+function assertExplicitOriginPolicy(
+  host: string,
+  trustProxy: boolean,
+  publicUrl: string | undefined,
+  allowedHosts: ReadonlySet<string>
+): void {
+  const isLoopbackBind = LOOPBACK_BIND_HOSTS.has(host.toLowerCase());
+  if ((trustProxy || !isLoopbackBind) && publicUrl === undefined && allowedHosts.size === 0) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      'Non-loopback MCP_HTTP_HOST or MCP_HTTP_TRUST_PROXY=true requires MCP_HTTP_PUBLIC_URL or MCP_HTTP_ALLOWED_HOSTS.'
+    );
+  }
 }
 
 function pickDefinedStrings<T extends Record<string, string | undefined>>(
@@ -555,14 +621,20 @@ function buildHttpSecurityState(
       'HTTP mode requires non-empty MCP_HTTP_ALLOWED_CIDRS.'
     );
   }
+  const trustedProxyCidrs = resolveTrustedProxyCidrs(httpCfg.trustProxy, httpCfg.trustedProxyCidrs);
+  const allowedHosts = parseAllowedHostsSet(httpCfg.allowedHosts);
+  assertExplicitOriginPolicy(httpCfg.host, httpCfg.trustProxy, httpCfg.publicUrl, allowedHosts);
   return {
     authenticator,
+    logger: bundle.logger,
     cidrRules: parseCidrList(httpCfg.allowedCidrs),
     host: httpCfg.host,
     port: targetPort,
     ...(httpCfg.publicUrl !== undefined ? { publicUrl: httpCfg.publicUrl } : {}),
+    allowedHosts,
     requestTimeoutMs: httpCfg.requestTimeoutMs,
     trustProxy: httpCfg.trustProxy,
+    trustedProxyCidrs,
     trustedProxyHops: httpCfg.trustedProxyHops,
     preAuthRateLimiter: new SlidingWindowRateLimiter({
       readLimit: PRE_AUTH_RATE_LIMIT_PER_MIN,
@@ -850,22 +922,27 @@ function parseStrictHostHeader(rawHost: string | undefined): ParsedHostAuthority
 }
 
 function isHostPermittedForBind(hostname: string, sec: HttpSecurityState): boolean {
-  if (sec.trustProxy || sec.publicUrl !== undefined) {
+  const lower = hostname.toLowerCase();
+  if (sec.allowedHosts.size > 0) {
+    return sec.allowedHosts.has(lower);
+  }
+  if (sec.publicUrl !== undefined) {
     return true;
   }
-  if (!LOOPBACK_BIND_HOSTS.has(sec.host.toLowerCase())) {
-    return true;
-  }
-  return LOOPBACK_BIND_HOSTS.has(hostname.toLowerCase());
+  return LOOPBACK_BIND_HOSTS.has(sec.host.toLowerCase()) && LOOPBACK_BIND_HOSTS.has(lower);
+}
+
+function extractFirstForwardedProto(raw: string | string[] | undefined): string {
+  return typeof raw === 'string' ? (raw.split(',', 1)[0]?.trim().toLowerCase() ?? '') : '';
 }
 
 function resolveForwardedScheme(req: IncomingMessage, sec: HttpSecurityState): 'http' | 'https' {
-  if (!sec.trustProxy) {
+  if (!sec.trustProxy || !isTrustedProxyPeer(req.socket.remoteAddress, sec.trustedProxyCidrs)) {
     return 'http';
   }
-  const raw = req.headers['x-forwarded-proto'];
-  const first = typeof raw === 'string' ? raw.split(',', 1)[0]?.trim().toLowerCase() : '';
-  return first === 'https' ? 'https' : 'http';
+  return extractFirstForwardedProto(req.headers['x-forwarded-proto']) === 'https'
+    ? 'https'
+    : 'http';
 }
 
 function resolveValidatedOrigin(req: IncomingMessage, sec: HttpSecurityState): string | null {
@@ -886,7 +963,7 @@ function writeOAuthMethodNotAllowed(
   meta: { readonly clientIp: string; readonly startedAt: number }
 ): void {
   writeJsonHttpResponse(res, 405, { error: 'Method Not Allowed' }, { Allow: 'GET' });
-  sec.auditLogger.log({
+  safeAuditLog(sec, {
     timestamp: new Date().toISOString(),
     clientIp: meta.clientIp,
     method: req.method ?? 'UNKNOWN',
@@ -904,7 +981,7 @@ function writeOAuthMetadataResult(
 ): void {
   const status = doc ? 200 : 404;
   writeJsonHttpResponse(res, status, doc ?? { error: 'Not Found' });
-  sec.auditLogger.log({
+  safeAuditLog(sec, {
     timestamp: new Date().toISOString(),
     clientIp: meta.clientIp,
     method: 'GET',
@@ -1090,10 +1167,23 @@ async function parseAndRateLimitHttpBody(
   }
 }
 
+function safeAuditLog(sec: HttpSecurityState, event: HttpAuditEvent): void {
+  try {
+    sec.auditLogger.log(event);
+  } catch (err) {
+    sec.logger.error('Failed to write HTTP audit log event', {
+      error: redactErrorMessage(err),
+    });
+  }
+}
+
 function resolveRequestClientIp(req: IncomingMessage, sec: HttpSecurityState): string {
   const xff =
     typeof req.headers['x-forwarded-for'] === 'string' ? req.headers['x-forwarded-for'] : undefined;
-  return resolveClientIp(req.socket.remoteAddress, xff, sec.trustProxy, sec.trustedProxyHops);
+  return resolveClientIp(req.socket.remoteAddress, xff, sec.trustProxy, {
+    trustedProxyHops: sec.trustedProxyHops,
+    trustedProxyCidrs: sec.trustedProxyCidrs,
+  });
 }
 
 function writeDeniedHttpResponse(
@@ -1103,7 +1193,7 @@ function writeDeniedHttpResponse(
   denial: AccessDenial
 ): void {
   writeJsonHttpResponse(res, denial.status, { error: denial.error }, denial.headers);
-  sec.auditLogger.log({
+  safeAuditLog(sec, {
     timestamp: new Date().toISOString(),
     clientIp: meta.clientIp,
     method: meta.req.method ?? 'UNKNOWN',
@@ -1182,6 +1272,12 @@ async function handleStatelessHttpRequest(
   });
 }
 
+function parseRequestTraceparent(req: IncomingMessage) {
+  return typeof req.headers.traceparent === 'string'
+    ? parseW3cTraceparent(req.headers.traceparent)
+    : null;
+}
+
 async function runHttpRequestWithSpan(
   bundle: MikrotikServerBundle,
   sec: HttpSecurityState,
@@ -1191,10 +1287,11 @@ async function runHttpRequestWithSpan(
   const span = bundle.otlpRecorder.startSpan(
     'mcp.http.request',
     { 'http.method': req.method ?? 'UNKNOWN', 'mcp.transport': 'http' },
-    'server'
+    'server',
+    parseRequestTraceparent(req)
   );
   try {
-    await handleStatelessHttpRequest(bundle, sec, req, res);
+    await span.runInContext(() => handleStatelessHttpRequest(bundle, sec, req, res));
   } catch (err) {
     handleUnexpectedHttpError({ bundle, sec, req, res }, err);
   } finally {
@@ -1233,7 +1330,7 @@ function writeRejectedHttpOutcome(
     ctx.req.resume();
   }
   writeJsonHttpResponse(ctx.res, parsed.status, buildRejectionPayload(parsed), parsed.headers);
-  sec.auditLogger.log({
+  safeAuditLog(sec, {
     timestamp: new Date().toISOString(),
     clientIp: ctx.clientIp,
     method: 'POST',
@@ -1250,14 +1347,14 @@ async function processAuthorizedHttpRequest(
   sec: HttpSecurityState,
   ctx: AuthorizedHttpContext
 ): Promise<void> {
-  const rateKey = `${ctx.principal.principalId}@${canonicalizeClientIp(ctx.clientIp)}`;
+  const rateKey = `${ctx.principal.principalId}@${canonicalizeRateLimitIp(ctx.clientIp)}`;
   const parsed = await parseAndRateLimitHttpBody(ctx.req, sec, rateKey);
   if (!parsed.ok) {
     writeRejectedHttpOutcome(sec, ctx, parsed);
     return;
   }
   await dispatchStatelessMcpPost(bundle, sec, ctx, parsed.body);
-  sec.auditLogger.log({
+  safeAuditLog(sec, {
     timestamp: new Date().toISOString(),
     clientIp: ctx.clientIp,
     method: 'POST',
@@ -1290,7 +1387,7 @@ function handleUnexpectedHttpError(
   if (!ctx.res.headersSent) {
     writeJsonHttpResponse(ctx.res, 500, { error: 'Internal Server Error' });
   }
-  ctx.sec.auditLogger.log({
+  safeAuditLog(ctx.sec, {
     timestamp: new Date().toISOString(),
     clientIp: resolveRequestClientIp(ctx.req, ctx.sec),
     method: ctx.req.method ?? 'UNKNOWN',
@@ -1328,7 +1425,11 @@ export async function startStatelessHttpMcpServer(
     },
     (req, res) => {
       applyOshpSecurityHeaders(res);
-      void runHttpRequestWithSpan(bundle, sec, req, res);
+      void runHttpRequestWithSpan(bundle, sec, req, res).catch((err) => {
+        bundle.logger.error('Fatal HTTP request wrapper error', {
+          error: redactErrorMessage(err),
+        });
+      });
     }
   );
   await listenHttpServer(httpServer, targetPort, host);

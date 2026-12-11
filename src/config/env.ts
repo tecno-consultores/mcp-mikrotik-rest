@@ -172,7 +172,9 @@ export interface HttpRuntimeConfig {
   readonly jwtIssuer?: string;
   readonly jwtAudience?: string;
   readonly allowedCidrs?: string;
+  readonly allowedHosts?: string;
   readonly trustProxy: boolean;
+  readonly trustedProxyCidrs?: string;
   readonly trustedProxyHops: number;
   readonly auditLogPath?: string;
   readonly auditMaxBytes: number;
@@ -409,6 +411,11 @@ function parseHttpConfig(
   );
   const bearerToken = parseOptionalClean(env.MCP_HTTP_BEARER_TOKEN, 'MCP_HTTP_BEARER_TOKEN');
   const allowedCidrs = parseOptionalClean(env.MCP_HTTP_ALLOWED_CIDRS, 'MCP_HTTP_ALLOWED_CIDRS');
+  const allowedHosts = parseOptionalClean(env.MCP_HTTP_ALLOWED_HOSTS, 'MCP_HTTP_ALLOWED_HOSTS');
+  const trustedProxyCidrs = parseOptionalClean(
+    env.MCP_HTTP_TRUSTED_PROXY_CIDRS,
+    'MCP_HTTP_TRUSTED_PROXY_CIDRS'
+  );
   const auditLogPath = parseOptionalPath(env.MCP_HTTP_AUDIT_LOG_PATH, 'MCP_HTTP_AUDIT_LOG_PATH');
   return {
     host,
@@ -421,7 +428,9 @@ function parseHttpConfig(
     ...optionalProp('jwtIssuer', authFields.jwtIssuer),
     ...optionalProp('jwtAudience', authFields.jwtAudience),
     ...optionalProp('allowedCidrs', allowedCidrs),
+    ...optionalProp('allowedHosts', allowedHosts),
     trustProxy: parseStrictEnvBoolean(env.MCP_HTTP_TRUST_PROXY, false, 'MCP_HTTP_TRUST_PROXY'),
+    ...optionalProp('trustedProxyCidrs', trustedProxyCidrs),
     trustedProxyHops: parseBoundedInt(
       env.MCP_HTTP_TRUSTED_PROXY_HOPS,
       { defaultValue: 1, min: 1, max: 10 },

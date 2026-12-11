@@ -147,7 +147,12 @@ describe('Wave 1 P0 Real-World Security, Timeout, CLI & CVE Hardening', () => {
     expect(isIpAllowed('0:0:0:0:0:ffff:10.0.0.5', parseCidrList('10.0.0.0/24'))).toBe(true);
     expect(isIpAllowed('::ffff:0a00:0005', parseCidrList('::ffff:10.0.0.0/104'))).toBe(true);
     expect(canonicalizeClientIp('::ffff:127.0.0.1')).toBe('127.0.0.1');
-    expect(resolveClientIp('127.0.0.1', '127.0.0.1, 203.0.113.55', true, 1)).toBe('203.0.113.55');
+    expect(
+      resolveClientIp('127.0.0.1', '127.0.0.1, 203.0.113.55', true, {
+        trustedProxyHops: 1,
+        trustedProxyCidrs: parseCidrList('127.0.0.1/32'),
+      })
+    ).toBe('203.0.113.55');
     expect(validateBearerToken(`bearer ${'k'.repeat(32)}`, 'k'.repeat(32))).toBe(true);
 
     const token = 's'.repeat(32);
@@ -157,7 +162,9 @@ describe('Wave 1 P0 Real-World Security, Timeout, CLI & CVE Hardening', () => {
       MCP_HTTP_BEARER_TOKEN: token,
       MCP_HTTP_ALLOWED_CIDRS: '127.0.0.1/32,10.50.0.0/16',
       MCP_HTTP_TRUST_PROXY: 'true',
+      MCP_HTTP_TRUSTED_PROXY_CIDRS: '127.0.0.1/32',
       MCP_HTTP_TRUSTED_PROXY_HOPS: '1',
+      MCP_HTTP_ALLOWED_HOSTS: '127.0.0.1,localhost',
       MCP_HTTP_AUDIT_LOG_PATH: auditFile,
       MCP_HTTP_HOST: '127.0.0.1',
     };
@@ -546,10 +553,18 @@ describe('Wave 1 P0 Real-World Security, Timeout, CLI & CVE Hardening', () => {
     expect(canonicalizeClientIp('not-an-ip')).toBe('not-an-ip');
     expect(() => parseCidrList('::ffff:10.0.0.0/64')).toThrow(/Invalid CIDR prefix/);
     expect(isIpAllowed('203.0.113.42', parseCidrList('0.0.0.0/0'))).toBe(true);
-    expect(resolveClientIp('10.0.0.1', ' , ', true, 1)).toBe('10.0.0.1');
-    expect(resolveClientIp('10.0.0.1', '198.51.100.1, 203.0.113.9, 10.0.0.2', true, 2)).toBe(
-      '203.0.113.9'
-    );
+    expect(
+      resolveClientIp('10.0.0.1', ' , ', true, {
+        trustedProxyHops: 1,
+        trustedProxyCidrs: parseCidrList('10.0.0.0/8'),
+      })
+    ).toBe('10.0.0.1');
+    expect(
+      resolveClientIp('10.0.0.1', '198.51.100.1, 203.0.113.9, 10.0.0.2', true, {
+        trustedProxyHops: 2,
+        trustedProxyCidrs: parseCidrList('10.0.0.0/8'),
+      })
+    ).toBe('203.0.113.9');
 
     // 4. REST client trailing slash strip & forbidden path traversal/query rejection
     const mock = new MockRouterOsServer();

@@ -20,7 +20,11 @@ import {
   type JsonMcpClient,
 } from '../utils/ideConfigPaths.js';
 import { parseJsoncObject } from '../utils/jsonc.js';
-import { assertNoSymlinkSegments } from '../utils/pathGuard.js';
+import {
+  assertNoSymlinkSegments,
+  copyFileAtomic0600Sync,
+  writeFileAtomic0600Sync,
+} from '../utils/pathGuard.js';
 import { PACKAGE_NAME, PACKAGE_VERSION } from '../utils/version.js';
 import {
   formatCliErrorOutput,
@@ -491,11 +495,9 @@ function writeSecureWithBackup(
   if (fs.existsSync(targetPath)) {
     backupPath = `${targetPath}.bak`;
     assertNoSymlinkSegments(homeDir, backupPath);
-    fs.copyFileSync(targetPath, backupPath);
-    fs.chmodSync(backupPath, 0o600);
+    copyFileAtomic0600Sync(targetPath, backupPath);
   }
-  fs.writeFileSync(targetPath, content, { encoding: 'utf8', mode: 0o600 });
-  fs.chmodSync(targetPath, 0o600);
+  writeFileAtomic0600Sync(targetPath, content);
   return backupPath;
 }
 

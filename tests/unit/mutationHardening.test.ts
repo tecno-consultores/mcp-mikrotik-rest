@@ -410,10 +410,24 @@ describe('Mutation Hardening: httpAuth.ts', () => {
     );
     expect(() => parseCidrList('not-an-ip/24')).toThrow("Invalid CIDR IP address: 'not-an-ip/24'");
 
-    expect(resolveClientIp(' 127.0.0.1 ', undefined, true)).toBe('127.0.0.1');
-    expect(resolveClientIp(' 127.0.0.1 ', '  , 10.0.0.2', true)).toBe('10.0.0.2');
-    expect(resolveClientIp(' 127.0.0.1 ', ' 10.9.9.9 , 10.0.0.2 ', true)).toBe('10.0.0.2');
-    expect(resolveClientIp(' 127.0.0.1 ', ' 10.9.9.9 , 10.0.0.2 ', true, 2)).toBe('10.9.9.9');
+    const trustedLoopback = parseCidrList('127.0.0.1/32');
+    expect(
+      resolveClientIp(' 127.0.0.1 ', undefined, true, { trustedProxyCidrs: trustedLoopback })
+    ).toBe('127.0.0.1');
+    expect(
+      resolveClientIp(' 127.0.0.1 ', '  , 10.0.0.2', true, { trustedProxyCidrs: trustedLoopback })
+    ).toBe('10.0.0.2');
+    expect(
+      resolveClientIp(' 127.0.0.1 ', ' 10.9.9.9 , 10.0.0.2 ', true, {
+        trustedProxyCidrs: trustedLoopback,
+      })
+    ).toBe('10.0.0.2');
+    expect(
+      resolveClientIp(' 127.0.0.1 ', ' 10.9.9.9 , 10.0.0.2 ', true, {
+        trustedProxyHops: 2,
+        trustedProxyCidrs: trustedLoopback,
+      })
+    ).toBe('10.9.9.9');
 
     const exact32 = 'a'.repeat(32);
     const short31 = 'a'.repeat(31);
