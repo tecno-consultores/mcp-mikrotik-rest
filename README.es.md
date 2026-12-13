@@ -526,3 +526,6 @@ make smoke-npm     # Smoke test limpio con npx directo contra registry.npmjs.org
 ## Licencia
 
 MIT — consulta [LICENSE](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/LICENSE).
+
+- **Autor:** Jesus Palencia (`<sinfallas@gmail.com>`)
+- **Copyright:** `Copyright (C) 2026 Jesus Palencia <sinfallas@gmail.com> (Creado en Tecno Consultores)`

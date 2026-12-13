@@ -536,3 +536,6 @@ make smoke-npm     # Clean-room Docker npx smoke test directly against registry.
 ## License
 
 MIT — see [LICENSE](https://github.com/tecno-consultores/mcp-mikrotik-rest/blob/main/LICENSE).
+
+- **Author:** Jesus Palencia (`<sinfallas@gmail.com>`)
+- **Copyright:** `Copyright (C) 2026 Jesus Palencia <sinfallas@gmail.com> (Creado en Tecno Consultores)`

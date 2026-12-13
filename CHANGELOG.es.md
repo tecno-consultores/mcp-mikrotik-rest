@@ -6,7 +6,9 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [No publicado]
 
-- _Sin cambios pendientes de publicación._
+### Documentación
+
+- Añadida la atribución explícita de autor y copyright en `README.md` y `README.es.md`.
 
 ## [2.0.0] - 2026-12-11
 
