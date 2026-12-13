@@ -6,6 +6,10 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [No publicado]
 
+### Corregido
+
+- Actualizado el digest fijado de `sinfallas/base-bash-qa` en `Dockerfile.qa` a `sha256:9aa9aff39303b33268917378585f1706cfec079a02aaabc6bf29c8df2cd5059d` tras la retirada del digest anterior en Docker Hub.
+
 ### Documentación
 
 - Añadida la atribución explícita de autor y copyright en `README.md` y `README.es.md`.

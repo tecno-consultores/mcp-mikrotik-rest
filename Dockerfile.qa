@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Tecno Consultores
 # Local QA-only ephemeral test images (never published to any container registry).
 
-FROM sinfallas/base-bash-qa@sha256:a8f15e0f0dd31ed0184f6ba9e7d7a096c27b6e1c5a19cac35c277a50145dab8e AS qa-bash
+FROM sinfallas/base-bash-qa@sha256:9aa9aff39303b33268917378585f1706cfec079a02aaabc6bf29c8df2cd5059d AS qa-bash
 
 USER root
 RUN apt-get update \

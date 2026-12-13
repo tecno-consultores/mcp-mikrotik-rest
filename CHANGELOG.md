@@ -6,6 +6,10 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Fixed
+
+- Updated the pinned `sinfallas/base-bash-qa` manifest digest in `Dockerfile.qa` to `sha256:9aa9aff39303b33268917378585f1706cfec079a02aaabc6bf29c8df2cd5059d` after the prior untagged digest was pruned on Docker Hub.
+
 ### Documentation
 
 - Added explicit author and copyright attribution to `README.md` and `README.es.md`.
