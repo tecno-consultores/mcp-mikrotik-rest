@@ -147,12 +147,14 @@ qa-graph:
 qa-pack: qa-build
 	$(COMPOSE_RUN) qa-runner sh -c '\
 		test -f dist/cli.js || pnpm run build; \
-		npm pack --dry-run && \
+		pnpm pack --dry-run && \
 		TMP_DIR=$$(mktemp -d /tmp/mcp-mikrotik-smoke.XXXXXX) && \
 		trap "rm -rf $$TMP_DIR" EXIT && \
-		TGZ=$$(npm pack --pack-destination "$$TMP_DIR" | tail -n 1) && \
+		pnpm pack --pack-destination "$$TMP_DIR" >/dev/null && \
+		TGZ=$$(find "$$TMP_DIR" -maxdepth 1 -name "*.tgz" | head -n 1) && \
+		test -n "$$TGZ" && \
 		mkdir -p "$$TMP_DIR/extract" && \
-		tar -xzf "$$TMP_DIR/$$TGZ" -C "$$TMP_DIR/extract" && \
+		tar -xzf "$$TGZ" -C "$$TMP_DIR/extract" && \
 		test -f "$$TMP_DIR/extract/package/dist/cli.js" && \
 		test -f "$$TMP_DIR/extract/package/assets/SKILL.md" && \
 		test -f "$$TMP_DIR/extract/package/README.md" && \

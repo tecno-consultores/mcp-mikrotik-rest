@@ -46,7 +46,7 @@ done
 ROOT_DIR="${MCP_MIKROTIK_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 cd "${ROOT_DIR}"
 
-NODE_IMAGE="sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4"
+NODE_IMAGE="sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77"
 QA_UID="$(id -u)"
 QA_GID="$(id -g)"
 export QA_UID QA_GID
@@ -110,12 +110,14 @@ run_pack_smoke() {
   # shellcheck disable=SC2016
   compose_run qa-runner sh -c '
     test -f dist/cli.js || pnpm run build
-    npm pack --dry-run
+    pnpm pack --dry-run
     TMP_DIR=$(mktemp -d /tmp/mcp-mikrotik-smoke.XXXXXX)
     trap "rm -rf $TMP_DIR" EXIT
-    TGZ=$(npm pack --pack-destination "$TMP_DIR" | tail -n 1)
+    pnpm pack --pack-destination "$TMP_DIR" >/dev/null
+    TGZ=$(find "$TMP_DIR" -maxdepth 1 -name '*.tgz' | head -n 1)
+    test -n "$TGZ"
     mkdir -p "$TMP_DIR/extract"
-    tar -xzf "$TMP_DIR/$TGZ" -C "$TMP_DIR/extract"
+    tar -xzf "$TGZ" -C "$TMP_DIR/extract"
     test -f "$TMP_DIR/extract/package/dist/cli.js"
     test -f "$TMP_DIR/extract/package/assets/SKILL.md"
     test -f "$TMP_DIR/extract/package/README.md"

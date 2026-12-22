@@ -2,7 +2,7 @@
 # Copyright (C) 2026 Tecno Consultores
 # Local self-built production runtime image (distribution is exclusively via npmjs.org; no GHCR OCI publishing).
 
-FROM sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4 AS builder
+FROM sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77 AS builder
 
 WORKDIR /app
 ENV HOME=/tmp \
@@ -18,7 +18,7 @@ COPY src ./src
 COPY assets ./assets
 RUN pnpm run build && pnpm prune --prod --ignore-scripts
 
-FROM sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4 AS runtime
+FROM sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77 AS runtime
 
 LABEL org.opencontainers.image.title="mcp-mikrotik-rest" \
       org.opencontainers.image.description="Zero-trust standalone MCP server for MikroTik RouterOS v7.13+ HTTPS REST API" \

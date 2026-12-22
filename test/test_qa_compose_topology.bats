@@ -22,7 +22,11 @@ setup() {
   [ "$status" -eq 0 ]
   run grep -E 'FROM mcr\.microsoft\.com/playwright:[^[:space:]]+@sha256:[0-9a-f]{64} AS qa-e2e' "${DOCKERFILE_QA}"
   [ "$status" -eq 0 ]
-  run grep -F '/opt/qa11x/node_modules' "${DOCKERFILE_QA}"
+  run grep -F 'PLAYWRIGHT_BROWSERS_PATH=/ms-playwright' "${DOCKERFILE_QA}"
+  [ "$status" -eq 0 ]
+  run grep -F '"@axe-core/playwright"' "${REPO_ROOT}/package.json"
+  [ "$status" -eq 0 ]
+  run grep -F '"playwright-core"' "${REPO_ROOT}/package.json"
   [ "$status" -eq 0 ]
 }
 

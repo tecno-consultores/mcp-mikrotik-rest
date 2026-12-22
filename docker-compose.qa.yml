@@ -129,7 +129,6 @@ services:
       - ALL
     environment:
       HOME: /tmp
-      NODE_PATH: /opt/qa11x/node_modules
       PLAYWRIGHT_BROWSERS_PATH: /ms-playwright
     volumes:
       - .:/app:ro

@@ -4,6 +4,13 @@
 
 Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aquí siguiendo [Keep a Changelog](https://keepachangelog.com/es-ES/1.1.0/) y [Versionado Semántico](https://semver.org/lang/es/).
 
+## [Unreleased]
+
+### Corregido
+
+- Fijados `playwright-core@1.65.2` y `@axe-core/playwright@4.14.1` en `devDependencies` (`pnpm-lock.yaml`) y alineado `Dockerfile.qa` (`qa-e2e`) con `mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3...` tras la retirada de `@axe-core/playwright` en `sinfallas/base-node-ionic:26`.
+- Migrado `qa-pack` (`Makefile`, `package.json`, `scripts/certify-11x.sh`) de `npm pack` a `pnpm pack` y alineados `Dockerfile` y `scripts/certify-11x.sh` al digest unificado de `sinfallas/base-node-ionic:26`.
+
 ## [2.0.1] - 2026-12-22
 
 ### Seguridad
