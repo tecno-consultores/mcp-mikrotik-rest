@@ -6,6 +6,13 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [No publicado]
 
+### Seguridad
+
+- **Endurecimiento Ola 0 y Evals IA Offline (`SEG-01`, `SEG-15..18`, `ARQ-07`, `QA-02`, `QA-09`):**
+  - Exigida igualdad exacta de cabecera `Host` contra `new URL(MCP_HTTP_PUBLIC_URL).hostname` en `src/server.ts`, coherencia cruzada rol JWT (`mcp_role`/`mikrotik_role`) ↔ scopes `mikrotik:*` en `src/security/rbac.ts`, y neutralización `SEC-17` (BiDi, zero-width, Unicode Tags, Variation Selectors y comillas) en `src/mcp/prompts.ts`.
+  - Eliminada ventana TOCTOU de DNS rebinding en `src/security/ssrfGuard.ts` y `src/utils/otlpExporter.ts` mediante agente `undici` fijado a los registros DNS validados (`createPinnedLookup` / `createPinnedDnsAgent`).
+  - Añadida compuerta Mode 1 (`$0` offline) anti Tool-Poisoning (`tests/security/ola0HardeningAndToolPoisoning.test.ts`), suite Promptfoo Mode 2 (`$0` offline, `ai-evals/promptfooconfig.yaml`), captura sanitizada RouterOS v7.18.2 (`tests/fixtures/routeros-v7-captures/`), validación de permisos `0600` en `scripts/verificar-secretos.sh`, digest `base-node-ionic:26` unificado + red `internal: true` en `docker-compose.qa.yml`/`Dockerfile.qa`, `outputSchemas.ts` en `stryker.config.json`, metadatos CALM v3.24 y spec EARS `docs/specs/features/v201-ola0-hardening-and-evals.spec.md`.
+
 ### Corregido
 
 - Actualizado el digest fijado de `sinfallas/base-bash-qa` en `Dockerfile.qa` a `sha256:9aa9aff39303b33268917378585f1706cfec079a02aaabc6bf29c8df2cd5059d` tras la retirada del digest anterior en Docker Hub.

@@ -6,6 +6,13 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+
+- **Ola 0 Hardening & Offline AI Evals (`SEG-01`, `SEG-15..18`, `ARQ-07`, `QA-02`, `QA-09`):**
+  - Enforced exact `Host` header equality against `new URL(MCP_HTTP_PUBLIC_URL).hostname` in `src/server.ts`, JWT explicit `mcp_role`/`mikrotik_role` ↔ `mikrotik:*` scope cross-consistency in `src/security/rbac.ts`, and `SEC-17` BiDi/Tag/Variation-Selector/quote stripping in `src/mcp/prompts.ts`.
+  - Eliminated DNS-rebinding TOCTOU in `src/security/ssrfGuard.ts` and `src/utils/otlpExporter.ts` using DNS-pinned `undici` `Agent` lookup hooks (`createPinnedLookup` / `createPinnedDnsAgent`).
+  - Added blocking Mode 1 (`$0` offline) MCP Tool-Poisoning unit gate (`tests/security/ola0HardeningAndToolPoisoning.test.ts`), blocking Mode 2 (`$0` offline) Promptfoo suite (`ai-evals/promptfooconfig.yaml`), sanitized RouterOS v7.18.2 REST capture (`tests/fixtures/routeros-v7-captures/`), `.env*` mode `0600` check in `scripts/verificar-secretos.sh`, unified pinned `base-node-ionic:26` digest and `internal: true` BDD network in `docker-compose.qa.yml`/`Dockerfile.qa`, `outputSchemas.ts` in `stryker.config.json`, CALM v3.24 metadata, and EARS spec `docs/specs/features/v201-ola0-hardening-and-evals.spec.md`.
+
 ### Fixed
 
 - Updated the pinned `sinfallas/base-bash-qa` manifest digest in `Dockerfile.qa` to `sha256:9aa9aff39303b33268917378585f1706cfec079a02aaabc6bf29c8df2cd5059d` after the prior untagged digest was pruned on Docker Hub.

@@ -3,7 +3,7 @@
   "metadata": [
     {
       "qa-11x": {
-        "standard": "QA-11X v3.17",
+        "standard": "QA-11X v3.24",
         "tier": "enterprise",
         "package": "@sinfallas/mcp-mikrotik-rest",
         "version": "2.0.0",

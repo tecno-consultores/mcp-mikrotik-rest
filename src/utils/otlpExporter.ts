@@ -5,7 +5,9 @@ import { AsyncLocalStorage } from 'node:async_hooks';
 import * as crypto from 'node:crypto';
 import * as dns from 'node:dns';
 import * as net from 'node:net';
+import { fetch as undiciFetch } from 'undici';
 import { isBlockedNonPublicIp, stripIpv6Brackets } from '../security/ipCidr.js';
+import { createPinnedDnsAgent, type ResolvedIpRecord } from '../security/ssrfGuard.js';
 import {
   hasControlCharacters,
   isSecretKey,
@@ -442,19 +444,58 @@ function shouldSkipOtlpDnsCheck(
   return hasCustomFetch && !dnsLookupFn;
 }
 
-async function assertOtlpDnsNotPrivate(
+async function resolveSafeOtlpIps(
   endpoint: string,
   hasCustomFetch: boolean,
   dnsLookupFn?: OtlpDnsLookupFn
-): Promise<boolean> {
+): Promise<readonly ResolvedIpRecord[] | null> {
   const host = new URL(endpoint).hostname.toLowerCase();
   const bare = stripIpv6Brackets(host);
   if (shouldSkipOtlpDnsCheck(host, bare, hasCustomFetch, dnsLookupFn)) {
-    return true;
+    return [];
   }
   const lookup = dnsLookupFn ?? defaultOtlpDnsLookup;
   const records = await lookup(bare).catch(() => []);
-  return records.length > 0 && !records.some((r) => isBlockedNonPublicIp(r.address));
+  if (records.length === 0 || records.some((r) => isBlockedNonPublicIp(r.address))) {
+    return null;
+  }
+  return records.map((r) => ({ address: r.address, family: net.isIPv6(r.address) ? 6 : 4 }));
+}
+
+async function sendOtlpHttpRequest(
+  params: {
+    readonly endpoint: string;
+    readonly body: string;
+    readonly headers: Readonly<Record<string, string>>;
+    readonly fetchFn: typeof fetch;
+    readonly hasCustomFetch: boolean;
+  },
+  signal: AbortSignal,
+  pinnedRecords: readonly ResolvedIpRecord[]
+): Promise<Response> {
+  const headers = { ...params.headers, 'content-type': 'application/json' };
+  if (params.hasCustomFetch || pinnedRecords.length === 0) {
+    return params.fetchFn(params.endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      signal,
+      headers,
+      body: params.body,
+    });
+  }
+  const agent = createPinnedDnsAgent(pinnedRecords);
+  try {
+    return await undiciFetch(params.endpoint, {
+      method: 'POST',
+      redirect: 'error',
+      signal,
+      headers,
+      body: params.body,
+      dispatcher: agent,
+    });
+  } finally {
+    await agent.close().catch(() => undefined);
+  }
 }
 
 async function postOtlpBatch(params: {
@@ -466,21 +507,18 @@ async function postOtlpBatch(params: {
   readonly hasCustomFetch: boolean;
   readonly dnsLookupFn?: OtlpDnsLookupFn;
 }): Promise<boolean> {
-  if (
-    !(await assertOtlpDnsNotPrivate(params.endpoint, params.hasCustomFetch, params.dnsLookupFn))
-  ) {
+  const pinnedRecords = await resolveSafeOtlpIps(
+    params.endpoint,
+    params.hasCustomFetch,
+    params.dnsLookupFn
+  );
+  if (pinnedRecords === null) {
     return false;
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), params.timeoutMs);
   try {
-    const response = await params.fetchFn(params.endpoint, {
-      method: 'POST',
-      redirect: 'error',
-      signal: controller.signal,
-      headers: { ...params.headers, 'content-type': 'application/json' },
-      body: params.body,
-    });
+    const response = await sendOtlpHttpRequest(params, controller.signal, pinnedRecords);
     if (response.body) {
       await response.body.cancel().catch(() => undefined);
     }

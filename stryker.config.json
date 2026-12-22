@@ -13,7 +13,6 @@
     "!src/**/types.ts",
     "!src/mcp/tools/annotations.ts",
     "!src/services/cis/catalog.ts",
-    "!src/mcp/outputSchemas.ts",
     "!src/**/*.{unit,spec,test}.*"
   ],
   "incremental": true,

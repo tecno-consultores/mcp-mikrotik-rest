@@ -23,17 +23,35 @@ interface SopPromptSpec {
 
 const MAX_PROMPT_ARG_LEN = 128;
 
+const FORBIDDEN_CODEPOINT_RANGES: readonly (readonly [number, number])[] = [
+  [0x0000, 0x001f],
+  [0x007f, 0x007f],
+  [0x061c, 0x061c],
+  [0x200b, 0x200f],
+  [0x202a, 0x202e],
+  [0x2066, 0x2069],
+  [0xfe00, 0xfe0f],
+  [0xfeff, 0xfeff],
+  [0xe0000, 0xe007f],
+  [0xe0100, 0xe01ef],
+];
+
+const PROMPT_ESCAPE_CHARS = new Set(['"', '\\', '`']);
+
+function isForbiddenPromptCodePoint(cp: number): boolean {
+  return FORBIDDEN_CODEPOINT_RANGES.some(([lo, hi]) => cp >= lo && cp <= hi);
+}
+
+function isAllowedPromptChar(ch: string): boolean {
+  const cp = Number(ch.codePointAt(0));
+  return !isForbiddenPromptCodePoint(cp) && !PROMPT_ESCAPE_CHARS.has(ch);
+}
+
 export function sanitizePromptArg(raw: unknown): string {
   if (typeof raw !== 'string') {
     return '';
   }
-  let cleaned = '';
-  for (const ch of raw.normalize('NFKC')) {
-    const code = ch.charCodeAt(0);
-    if (code >= 32 && code !== 127) {
-      cleaned += ch;
-    }
-  }
+  const cleaned = Array.from(raw.normalize('NFKC')).filter(isAllowedPromptChar).join('');
   return cleaned.trim().slice(0, MAX_PROMPT_ARG_LEN);
 }
 

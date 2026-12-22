@@ -561,6 +561,28 @@ function inferRoleFromScopes(scopes: ReadonlySet<McpScope>): OperatorRole {
   return scopes.has('mikrotik:audit') ? 'secops' : 'viewer';
 }
 
+function isRoleConsistentWithScopes(role: OperatorRole, scopes: ReadonlySet<McpScope>): boolean {
+  const required = ROLE_DEFAULT_SCOPES[role];
+  const hasAllRequired = required.every((scope) => scopes.has(scope));
+  if (!hasAllRequired) {
+    return false;
+  }
+  if (role === 'viewer' && (scopes.has('mikrotik:mutate') || scopes.has('mikrotik:audit'))) {
+    return false;
+  }
+  return true;
+}
+
+function resolveValidatedJwtRole(
+  explicitRole: OperatorRole | undefined,
+  scopes: ReadonlySet<McpScope>
+): OperatorRole | null {
+  if (explicitRole === undefined) {
+    return inferRoleFromScopes(scopes);
+  }
+  return isRoleConsistentWithScopes(explicitRole, scopes) ? explicitRole : null;
+}
+
 function resolveJwtRoleAndScopes(
   payload: Record<string, unknown>
 ): { readonly role: OperatorRole; readonly scopes: ReadonlySet<McpScope> } | null {
@@ -570,7 +592,8 @@ function resolveJwtRoleAndScopes(
     return null;
   }
   const scopes = new Set<McpScope>(rawScopes);
-  return { role: explicitRole ?? inferRoleFromScopes(scopes), scopes };
+  const role = resolveValidatedJwtRole(explicitRole, scopes);
+  return role === null ? null : { role, scopes };
 }
 
 function resolveJwtToolsetProfile(

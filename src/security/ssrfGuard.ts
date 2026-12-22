@@ -4,6 +4,7 @@
 import * as dns from 'node:dns';
 import { createRequire } from 'node:module';
 import * as net from 'node:net';
+import { Agent, fetch as undiciFetch } from 'undici';
 import { isBlockedNonPublicIp } from './ipCidr.js';
 import { hasControlCharacters } from './redactor.js';
 
@@ -191,9 +192,21 @@ function hasBlockedResolvedRecord(records: readonly { readonly address: string }
   return records.length === 0 || records.some((r) => isBlockedNonPublicIp(r.address));
 }
 
-async function assertResolvedDnsPublic(url: URL, options: SafeExternalFetchOptions): Promise<void> {
+export interface ResolvedIpRecord {
+  readonly address: string;
+  readonly family: 4 | 6;
+}
+
+function toResolvedIpRecord(raw: { readonly address: string }): ResolvedIpRecord {
+  return { address: raw.address, family: net.isIPv6(raw.address) ? 6 : 4 };
+}
+
+async function resolvePublicDnsRecords(
+  url: URL,
+  options: SafeExternalFetchOptions
+): Promise<readonly ResolvedIpRecord[]> {
   if (shouldSkipDnsLookup(options)) {
-    return;
+    return [];
   }
   const lookup = options.dnsLookupFn ?? defaultDnsLookupAll;
   const records = await lookup(url.hostname).catch(() => {
@@ -204,6 +217,40 @@ async function assertResolvedDnsPublic(url: URL, options: SafeExternalFetchOptio
       `DNS resolved '${url.hostname}' to a blocked private/reserved IP address.`
     );
   }
+  return records.map(toResolvedIpRecord);
+}
+
+export function createPinnedLookup(
+  records: readonly ResolvedIpRecord[]
+): (
+  hostname: string,
+  options: { all?: boolean } | number | undefined,
+  callback: (
+    err: NodeJS.ErrnoException | null,
+    address: string | readonly ResolvedIpRecord[],
+    family?: number
+  ) => void
+) => void {
+  const first = records[0];
+  return (_host, opts, cb) => {
+    if (!first) {
+      cb(new Error('No pinned DNS records available'), '');
+      return;
+    }
+    if (typeof opts === 'object' && opts.all === true) {
+      cb(null, [...records]);
+      return;
+    }
+    cb(null, first.address, first.family);
+  };
+}
+
+export function createPinnedDnsAgent(records: readonly ResolvedIpRecord[]): Agent {
+  const lookup = createPinnedLookup(records);
+  const connectOpts: { lookup: typeof lookup } = { lookup };
+  return new Agent({
+    connect: connectOpts as unknown as NonNullable<Agent.Options['connect']>,
+  });
 }
 
 function stripSensitiveRedirectHeaders(
@@ -292,15 +339,39 @@ function buildFetchInit(options: SafeExternalFetchOptions, signal: AbortSignal):
   };
 }
 
+async function performPinnedOrCustomFetch(
+  url: URL,
+  options: SafeExternalFetchOptions,
+  signal: AbortSignal,
+  records: readonly ResolvedIpRecord[]
+): Promise<Response> {
+  const init = buildFetchInit(options, signal);
+  if (options.fetchFn !== undefined || records.length === 0) {
+    const fetchImpl = options.fetchFn ?? fetch;
+    return fetchImpl(url.toString(), init);
+  }
+  const agent = createPinnedDnsAgent(records);
+  try {
+    return await undiciFetch(url.toString(), {
+      method: 'GET',
+      redirect: options.allowedRedirectValidator ? 'manual' : 'error',
+      signal,
+      headers: init.headers as Record<string, string>,
+      dispatcher: agent,
+    });
+  } finally {
+    await agent.close().catch(() => undefined);
+  }
+}
+
 async function executeExternalRequest(
   url: URL,
   options: SafeExternalFetchOptions,
   controller: AbortController,
   redirectsLeft: number
 ): Promise<{ readonly status: number; readonly body: string }> {
-  await assertResolvedDnsPublic(url, options);
-  const fetchImpl = options.fetchFn ?? fetch;
-  const response = await fetchImpl(url.toString(), buildFetchInit(options, controller.signal));
+  const records = await resolvePublicDnsRecords(url, options);
+  const response = await performPinnedOrCustomFetch(url, options, controller.signal, records);
   const nextUrl = resolveNextRedirectUrl(response, url, options, redirectsLeft);
   if (nextUrl) {
     await response.body?.cancel().catch(() => undefined);

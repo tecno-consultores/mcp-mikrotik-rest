@@ -39,7 +39,7 @@ if command -v git >/dev/null 2>&1 && git -C "${REPO_ROOT}" rev-parse --is-inside
   while IFS= read -r env_candidate; do
     [ -z "${env_candidate}" ] && continue
     case "${env_candidate}" in
-      .env.example | */.env.example) continue ;;
+      .env.example | */.env.example | *.example | *.template) continue ;;
       *)
         echo "ERROR: Local secret file '${env_candidate}' is tracked in git!" >&2
         exit 1
@@ -47,6 +47,20 @@ if command -v git >/dev/null 2>&1 && git -C "${REPO_ROOT}" rev-parse --is-inside
     esac
   done < <(git -C "${REPO_ROOT}" ls-files '.env*' '**/.env*')
 fi
+
+# Enforce POSIX mode <= 0600 on local untracked .env* secret files (SEG-01 / CWE-732)
+while IFS= read -r -d '' local_env; do
+  base_env="$(basename "${local_env}")"
+  case "${base_env}" in
+    *.example | *.template | *.sample) continue ;;
+  esac
+  mode_oct="$(stat -c '%a' "${local_env}" 2>/dev/null || stat -f '%Lp' "${local_env}" 2>/dev/null || echo "")"
+  if [ -n "${mode_oct}" ] && [ $((8#${mode_oct} & 8#077)) -ne 0 ]; then
+    echo "ERROR: Local secret file '${local_env}' has unsafe permissions ${mode_oct}; chmod 0600 required (SEG-01)." >&2
+    exit 1
+  fi
+done < <(find "${REPO_ROOT}" -maxdepth 3 \( -name '.env' -o -name '.env.*' \) -type f \
+  -not -path '*/.git/*' -not -path '*/node_modules/*' -not -path '*/.agents/*' -not -path '*/.local-lab/*' -not -path '*/tests/*' -print0 2>/dev/null)
 
 echo "▶ [QA-11X] Running offline Trivy secret scan..."
 docker run --rm --restart=no --network none \

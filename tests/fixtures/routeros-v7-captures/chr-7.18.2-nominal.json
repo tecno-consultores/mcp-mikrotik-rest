@@ -1,0 +1,90 @@
+{
+  "schema": "routeros-v7-sanitized-capture/1.0",
+  "routeros_version": "7.18.2 (stable)",
+  "sanitized": true,
+  "endpoints": {
+    "/rest/system/resource": {
+      "architecture-name": "x86_64",
+      "board-name": "CHR",
+      "cpu": "QEMU",
+      "cpu-count": "2",
+      "cpu-load": "3",
+      "free-hdd-space": "984215552",
+      "free-memory": "412876800",
+      "platform": "MikroTik",
+      "total-hdd-space": "1073741824",
+      "total-memory": "536870912",
+      "uptime": "12d4h18m9s",
+      "version": "7.18.2 (stable)"
+    },
+    "/rest/system/identity": {
+      "name": "lab-chr-edge-01"
+    },
+    "/rest/ip/service": [
+      {
+        ".id": "*1",
+        "address": "10.0.0.0/8",
+        "disabled": "true",
+        "name": "telnet",
+        "port": "23"
+      },
+      {
+        ".id": "*2",
+        "address": "10.0.0.0/8",
+        "disabled": "true",
+        "name": "ftp",
+        "port": "21"
+      },
+      {
+        ".id": "*3",
+        "address": "10.0.0.0/8",
+        "certificate": "rest-tls-cert",
+        "disabled": "false",
+        "name": "www-ssl",
+        "port": "443",
+        "tls-version": "only-1.2"
+      },
+      {
+        ".id": "*4",
+        "address": "10.0.0.0/8",
+        "disabled": "false",
+        "name": "ssh",
+        "port": "22"
+      }
+    ],
+    "/rest/ip/firewall/filter": [
+      {
+        ".id": "*A",
+        "action": "accept",
+        "chain": "input",
+        "comment": "defconf: accept established,related,untracked",
+        "connection-state": "established,related,untracked",
+        "disabled": "false"
+      },
+      {
+        ".id": "*B",
+        "action": "drop",
+        "chain": "input",
+        "comment": "defconf: drop invalid",
+        "connection-state": "invalid",
+        "disabled": "false"
+      },
+      {
+        ".id": "*C",
+        "action": "drop",
+        "chain": "input",
+        "comment": "drop all not coming from LAN",
+        "disabled": "false",
+        "in-interface-list": "!LAN"
+      }
+    ],
+    "/rest/system/scheduler": [],
+    "/rest/console/inspect": [
+      {
+        "type": "completion",
+        "completion": "comment",
+        "text": "comment"
+      }
+    ]
+  }
+}

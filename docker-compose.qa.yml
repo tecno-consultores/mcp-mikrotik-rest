@@ -3,7 +3,7 @@
 
 services:
   qa-runner:
-    image: sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
+    image: sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77
     hostname: mcp_mikrotik_qa
     pull_policy: if_not_present
     mem_limit: '${QA_MEM_LIMIT:-4g}'
@@ -55,7 +55,7 @@ services:
     command: ['sh', '-c', 'shellcheck scripts/*.sh .agents/scripts/*.sh && bats test/*.bats']
 
   qa-bdd-sut:
-    image: sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
+    image: sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77
     pull_policy: if_not_present
     mem_limit: 1g
     restart: 'no'
@@ -72,6 +72,8 @@ services:
       BDD_BEARER_TOKEN: '${BDD_BEARER_TOKEN:-fake-bdd-fixture-bearer-token-0123456789abcdef}'
     volumes:
       - .:/app:ro
+    networks:
+      - qa_bdd_internal
     working_dir: /app
     command: ['node', 'test/start-bdd-fixture.mjs']
     healthcheck:
@@ -104,6 +106,8 @@ services:
       API_BASE_URL: 'http://qa-bdd-sut:8080'
     volumes:
       - ./test/api_test.feature:/app/src/test/java/examples/test/api_test.feature:ro
+    networks:
+      - qa_bdd_internal
     command: ['sh', '-c', 'mvn -B test -DbaseUrl=http://qa-bdd-sut:8080']
 
   qa-e2e:
@@ -133,7 +137,7 @@ services:
     command: ['node', 'tests/e2e/uiWidgets.playwright.mjs']
 
   qa-perf:
-    image: sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
+    image: sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77
     pull_policy: if_not_present
     mem_limit: 2g
     restart: 'no'
@@ -153,7 +157,7 @@ services:
     command: ['node', 'test/load-test.mjs']
 
   qa-dast:
-    image: sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
+    image: sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77
     pull_policy: if_not_present
     mem_limit: 1g
     restart: 'no'
@@ -173,7 +177,7 @@ services:
     command: ['node', 'test/dast-audit.mjs']
 
   qa-chaos:
-    image: sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
+    image: sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77
     pull_policy: if_not_present
     mem_limit: 1g
     restart: 'no'
@@ -215,4 +219,11 @@ services:
     volumes:
       - .:/zap/wrk:ro
       - ./reports:/reports:rw
+    networks:
+      - qa_bdd_internal
     command: ['zap.sh', '-dir', '/tmp/.ZAP', '-cmd', '-autorun', '/zap/wrk/zap.yaml']
+
+networks:
+  qa_bdd_internal:
+    driver: bridge
+    internal: true

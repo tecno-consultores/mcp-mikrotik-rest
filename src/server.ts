@@ -926,15 +926,21 @@ function parseStrictHostHeader(rawHost: string | undefined): ParsedHostAuthority
     : parsePlainHostAuthority(trimmed);
 }
 
+function isLoopbackHostBind(lowerHost: string, sec: HttpSecurityState): boolean {
+  return LOOPBACK_BIND_HOSTS.has(sec.host.toLowerCase()) && LOOPBACK_BIND_HOSTS.has(lowerHost);
+}
+
 function isHostPermittedForBind(hostname: string, sec: HttpSecurityState): boolean {
   const lower = hostname.toLowerCase();
   if (sec.allowedHosts.size > 0) {
     return sec.allowedHosts.has(lower);
   }
   if (sec.publicUrl !== undefined) {
-    return true;
+    return (
+      lower === new URL(sec.publicUrl).hostname.toLowerCase() || isLoopbackHostBind(lower, sec)
+    );
   }
-  return LOOPBACK_BIND_HOSTS.has(sec.host.toLowerCase()) && LOOPBACK_BIND_HOSTS.has(lower);
+  return isLoopbackHostBind(lower, sec);
 }
 
 function extractFirstForwardedProto(raw: string | string[] | undefined): string {
