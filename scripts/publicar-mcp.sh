@@ -17,7 +17,7 @@ SKIP_TESTS=false
 PUBLISH_REGISTRY=false
 REGISTRY_ONLY=false
 CLI_OTP=""
-IMAGE_NAME="sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4"
+IMAGE_NAME="sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77"
 HAS_ENV_MCP_REGISTRY_URL=0
 if [ -n "${MCP_REGISTRY_URL:-}" ]; then
   HAS_ENV_MCP_REGISTRY_URL=1
@@ -325,8 +325,8 @@ publish_mcp_registry() {
   echo -e "\n[MCP Registry] Validating ${SERVER_NAME}@${SERVER_VERSION} against ${MCP_REGISTRY_URL}..."
   REMOTE_MCP_NAME="$(
     docker run --rm --restart=no --security-opt=no-new-privileges:true --cap-drop=ALL \
-      -u "${CURRENT_UID}:${CURRENT_GID}" -e HOME=/tmp "${IMAGE_NAME}" \
-      npm view "${PKG_NAME}@${PKG_VERSION}" mcpName --registry="${NPM_REGISTRY}" --silent 2>/dev/null | head -n 1 | tr -d '[:space:]' || true
+      -u "${CURRENT_UID}:${CURRENT_GID}" -e HOME=/tmp -e pnpm_config_manage_package_manager_versions=false "${IMAGE_NAME}" \
+      pnpm view "${PKG_NAME}@${PKG_VERSION}" mcpName --registry="${NPM_REGISTRY}" 2>/dev/null | head -n 1 | tr -d '[:space:]' || true
   )"
   if [ "${REMOTE_MCP_NAME}" != "${SERVER_NAME}" ]; then
     if [ "${DRY_RUN}" = true ]; then
@@ -446,7 +446,7 @@ fi
 
 ensure_fresh_dist_before_pack
 echo "[4/5] Auditing npm tarball contents and running isolated .tgz smoke test..."
-PACK_OUTPUT="$(run_docker_offline npm pack --dry-run 2>&1)"
+PACK_OUTPUT="$(run_docker_offline pnpm pack --dry-run 2>&1)"
 if printf '%s\n' "${PACK_OUTPUT}" | grep -qE '(^|[[:space:]])(src/|.*\.map$|implementacion\.md$)'; then
   echo -e "\e[31mERROR [Pre-Pack]: Forbidden files (src/, *.map, or implementacion.md) found in npm pack --dry-run.\e[0m" >&2
   exit 1
@@ -458,7 +458,8 @@ printf '%s\n' "${PACK_SUMMARY}" | sed 's/^/  /'
 run_docker_offline sh -c '
   TMP_DIR="$(mktemp -d /tmp/mcp-mikrotik-smoke.XXXXXX)"
   trap "rm -rf \"$TMP_DIR\"" EXIT
-  TGZ="$(npm pack --pack-destination "$TMP_DIR" | tail -n 1)"
+  pnpm pack --pack-destination "$TMP_DIR" >/dev/null
+  TGZ="$(basename "$(find "$TMP_DIR" -maxdepth 1 -name '*.tgz' | head -n 1)")"
   mkdir -p "$TMP_DIR/extract"
   tar -xzf "$TMP_DIR/$TGZ" -C "$TMP_DIR/extract"
   test -f "$TMP_DIR/extract/package/dist/cli.js"
@@ -478,8 +479,8 @@ ESCAPED_PKG_VERSION="${PKG_VERSION//./\\.}"
 REMOTE_EXISTS=false
 if [ "${DRY_RUN}" = false ]; then
   if docker run --rm --restart=no --security-opt=no-new-privileges:true --cap-drop=ALL \
-    -u "${CURRENT_UID}:${CURRENT_GID}" -e HOME=/tmp "${IMAGE_NAME}" \
-    npm view "${PKG_NAME}@${PKG_VERSION}" version --registry="${NPM_REGISTRY}" 2>/dev/null | grep -q "^${ESCAPED_PKG_VERSION}$"; then
+    -u "${CURRENT_UID}:${CURRENT_GID}" -e HOME=/tmp -e pnpm_config_manage_package_manager_versions=false "${IMAGE_NAME}" \
+    pnpm view "${PKG_NAME}@${PKG_VERSION}" version --registry="${NPM_REGISTRY}" 2>/dev/null | grep -q "^${ESCAPED_PKG_VERSION}$"; then
     REMOTE_EXISTS=true
   fi
 fi
@@ -516,26 +517,30 @@ if ! docker run --rm --restart=no --security-opt=no-new-privileges:true --cap-dr
   ${DOCKER_TTY_ARGS[@]+"${DOCKER_TTY_ARGS[@]}"} \
   -u "${CURRENT_UID}:${CURRENT_GID}" \
   -e HOME=/tmp \
+  -e NPM_CONFIG_CACHE=/tmp/.npm \
+  -e PNPM_HOME=/tmp/.pnpm \
+  -e pnpm_config_store_dir=/tmp/.pnpm-store \
+  -e pnpm_config_manage_package_manager_versions=false \
   -v "${REPO_ROOT}:/app" \
   -w /app \
   -e NPM_TOKEN \
   -e NPM_OTP \
   -e NPM_REGISTRY \
   "${IMAGE_NAME}" \
-  sh -c 'umask 077; case "${NPM_REGISTRY}" in https://*) ;; *) echo "ERROR: NPM_REGISTRY must use https://" >&2; exit 1 ;; esac; reg_norm="${NPM_REGISTRY%/}/"; reg_host="${reg_norm#https://}"; reg_host="${reg_host#//}"; trap "rm -f /tmp/.npmrc" EXIT; printf "//%s:_authToken=%s\nregistry=%s\n" "${reg_host}" "${NPM_TOKEN}" "${NPM_REGISTRY}" > /tmp/.npmrc && chmod 600 /tmp/.npmrc && export NPM_CONFIG_USERCONFIG=/tmp/.npmrc && if [ -n "${NPM_OTP:-}" ]; then export NPM_CONFIG_OTP="${NPM_OTP}"; fi && npm publish --access public --no-browser --registry="${NPM_REGISTRY}"'; then
+  sh -c 'umask 077; case "${NPM_REGISTRY}" in https://*) ;; *) echo "ERROR: NPM_REGISTRY must use https://" >&2; exit 1 ;; esac; reg_norm="${NPM_REGISTRY%/}/"; reg_host="${reg_norm#https://}"; reg_host="${reg_host#//}"; trap "rm -f /tmp/.npmrc" EXIT; printf "//%s:_authToken=%s\nregistry=%s\n" "${reg_host}" "${NPM_TOKEN}" "${NPM_REGISTRY}" > /tmp/.npmrc && chmod 600 /tmp/.npmrc && export NPM_CONFIG_USERCONFIG=/tmp/.npmrc && export npm_config_userconfig=/tmp/.npmrc && if [ -n "${NPM_OTP:-}" ]; then pnpm publish --access public --no-git-checks --ignore-scripts --registry="${NPM_REGISTRY}" --otp="${NPM_OTP}"; else pnpm publish --access public --no-git-checks --ignore-scripts --registry="${NPM_REGISTRY}"; fi'; then
   echo -e "\n\e[31mERROR: npm publish failed (check credentials, 2FA/OTP, or package permissions).\e[0m" >&2
   exit 1
 fi
 
 echo -e "\nVerifying CDN propagation on ${NPM_REGISTRY}..."
-VERIFY_ATTEMPTS="${MCP_VERIFY_ATTEMPTS:-6}"
-VERIFY_DELAY="${MCP_VERIFY_DELAY:-5}"
+VERIFY_ATTEMPTS="${MCP_VERIFY_ATTEMPTS:-18}"
+VERIFY_DELAY="${MCP_VERIFY_DELAY:-10}"
 VERIFIED_REMOTE_VERSION=""
 for attempt in $(seq 1 "${VERIFY_ATTEMPTS}"); do
   VERIFIED_REMOTE_VERSION="$(
     docker run --rm --restart=no --security-opt=no-new-privileges:true --cap-drop=ALL \
-      -u "${CURRENT_UID}:${CURRENT_GID}" -e HOME=/tmp "${IMAGE_NAME}" \
-      npm view "${PKG_NAME}@${PKG_VERSION}" version --registry "${NPM_REGISTRY}" --silent 2>/dev/null |
+      -u "${CURRENT_UID}:${CURRENT_GID}" -e HOME=/tmp -e pnpm_config_manage_package_manager_versions=false "${IMAGE_NAME}" \
+      pnpm view "${PKG_NAME}@${PKG_VERSION}" version --registry "${NPM_REGISTRY}" 2>/dev/null |
       grep -E '^[0-9]+\.[0-9]+\.[0-9]+' |
       head -n 1 |
       tr -d '[:space:]' || true

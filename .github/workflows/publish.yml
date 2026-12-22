@@ -16,7 +16,7 @@ concurrency:
   cancel-in-progress: false
 
 env:
-  NODE_IMAGE: sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4
+  NODE_IMAGE: sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77
 
 jobs:
   publish-npm:
@@ -102,6 +102,9 @@ jobs:
             --security-opt=no-new-privileges:true --cap-drop=ALL \
             -u "$(id -u):$(id -g)" \
             -e HOME=/tmp \
+            -e PNPM_HOME=/tmp/.pnpm \
+            -e pnpm_config_store_dir=/tmp/.pnpm-store \
+            -e pnpm_config_manage_package_manager_versions=false \
             -e XDG_DATA_HOME=/tmp/.local/share \
             -e NPM_CONFIG_CACHE=/tmp/.npm \
             -e NPM_CONFIG_UPDATE_NOTIFIER=false \
@@ -131,6 +134,7 @@ jobs:
                 printf "//registry.npmjs.org/:_authToken=%s\nregistry=https://registry.npmjs.org/\n" "${NODE_AUTH_TOKEN}" > /tmp/.npmrc
                 chmod 600 /tmp/.npmrc
                 export NPM_CONFIG_USERCONFIG=/tmp/.npmrc
+                export npm_config_userconfig=/tmp/.npmrc
                 echo "Auth mode: NPM_TOKEN secret + OIDC provenance"
               else
                 echo "Auth mode: OIDC Trusted Publishing (no NPM_TOKEN secret set)"
@@ -148,7 +152,13 @@ jobs:
               if [ -n "${DIST_TAG}" ]; then
                 TAG_ARGS=(--tag "${DIST_TAG}")
               fi
-              if ! npm publish --provenance --access public --ignore-scripts "${TAG_ARGS[@]}"; then
+              PKG_NAME=$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync("package.json","utf8")).name)')
+              PKG_VER=$(node -e 'process.stdout.write(JSON.parse(require("node:fs").readFileSync("package.json","utf8")).version)')
+              if pnpm view "${PKG_NAME}@${PKG_VER}" version 2>/dev/null | grep -qx "${PKG_VER}"; then
+                echo "Already published on npmjs: ${PKG_NAME}@${PKG_VER} — skipping duplicate publish."
+                exit 0
+              fi
+              if ! pnpm publish --provenance --access public --no-git-checks --ignore-scripts "${TAG_ARGS[@]}"; then
                 rc=$?
                 echo "::group::Sanitized npm error status summary" >&2
                 grep -Eh "^[0-9]+ (http fetch|error (code|status|E[A-Z0-9_]+))" /tmp/.npm/_logs/*-debug-*.log 2>/dev/null | grep -viE "(token|bearer|authorization|jwt|id_token|silly)" | tail -n 10 >&2 || true
