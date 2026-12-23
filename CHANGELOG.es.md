@@ -6,6 +6,8 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-23
+
 ### Añadido
 
 - Añadida paridad de chequeo de actualizaciones npm con protección SSRF (`assertAllowedNpmRegistryUrl`, límite de `64 KiB`, comparación SemVer numérica estricta, redirecciones validadas, errores fail-soft redactados y objeto estructurado `update_check`) en `doctor` y `upgrade` (`src/security/ssrfGuard.ts`, `src/cli/updateCheck.ts`, `src/cli/doctor.ts`, `src/cli/upgrade.ts`, `docs/specs/features/v202-ssrf-guarded-update-check.spec.md`, `tests/unit/updateCheck.test.ts`).

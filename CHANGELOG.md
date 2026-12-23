@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [2.1.0] - 2026-12-23
+
 ### Added
 
 - Added SSRF-guarded npm update check parity (`assertAllowedNpmRegistryUrl`, `64 KiB` byte cap, strict numeric SemVer comparison, validated redirects, redacted fail-soft errors, and structured `update_check` output) to `doctor` and `upgrade` (`src/security/ssrfGuard.ts`, `src/cli/updateCheck.ts`, `src/cli/doctor.ts`, `src/cli/upgrade.ts`, `docs/specs/features/v202-ssrf-guarded-update-check.spec.md`, `tests/unit/updateCheck.test.ts`).

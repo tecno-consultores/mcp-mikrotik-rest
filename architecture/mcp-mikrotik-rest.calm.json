@@ -6,7 +6,7 @@
         "standard": "QA-11X v3.24",
         "tier": "enterprise",
         "package": "@sinfallas/mcp-mikrotik-rest",
-        "version": "2.0.1",
+        "version": "2.1.0",
         "topology": "zero-infra-standalone",
         "owner": "Tecno Consultores"
       }
