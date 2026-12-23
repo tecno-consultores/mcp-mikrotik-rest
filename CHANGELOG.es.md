@@ -6,6 +6,10 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [Unreleased]
 
+### Eliminado
+
+- Eliminado `.github/workflows/publish.yml` para mantener las publicaciones a npmjs y Official MCP Registry estrictamente en Docker local efímero no-root (`make publish-mcp` / `scripts/publicar-mcp.sh`), conservando `.github/workflows/qa-11x-pr.yml` exclusivamente para verificación de CI con cobertura de regresión en `tests/unit/p2RealWorldContracts.test.ts`.
+
 ### Corregido
 
 - Fijados `playwright-core@1.65.2` y `@axe-core/playwright@4.14.1` en `devDependencies` (`pnpm-lock.yaml`) y alineado `Dockerfile.qa` (`qa-e2e`) con `mcr.microsoft.com/playwright:v1.65.2-noble@sha256:d25b33f3...` tras la retirada de `@axe-core/playwright` en `sinfallas/base-node-ionic:26`.

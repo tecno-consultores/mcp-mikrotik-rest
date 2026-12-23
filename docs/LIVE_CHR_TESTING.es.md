@@ -143,7 +143,7 @@ make smoke-npm
 
 ## 5. Publicación de `v2.0.0` en npmjs y Official MCP Registry (Política `npmjs`-Only)
 
-Las publicaciones se distribuyen exclusivamente como paquete npm firmado `@sinfallas/mcp-mikrotik-rest` en `npmjs.org` + **Official MCP Registry** (`https://registry.modelcontextprotocol.io`; no se publica ninguna imagen Docker/OCI en GHCR ni Docker Hub, mientras `Dockerfile` permanece disponible para compilación local). Puedes publicar **100% en Docker local efímero no-root** (`bash ./scripts/publicar-mcp.sh --registry`) o mediante el workflow de GitHub Actions fijado por SHA-40 (`.github/workflows/publish.yml`, disparado en tags `v*`) con OIDC provenance en npmjs.
+Las publicaciones se distribuyen exclusivamente como paquete npm `@sinfallas/mcp-mikrotik-rest` en `npmjs.org` + **Official MCP Registry** (`https://registry.modelcontextprotocol.io`; no se publica ninguna imagen Docker/OCI en GHCR ni Docker Hub, mientras `Dockerfile` permanece disponible para compilación local). La publicación se ejecuta **100% en Docker local efímero no-root** (`bash ./scripts/publicar-mcp.sh --registry` / `make publish-mcp`); los workflows en `.github/workflows/` se limitan estrictamente a verificación (`qa-11x-pr.yml`).
 
 ### Prerrequisitos para Publicación en Docker Local
 

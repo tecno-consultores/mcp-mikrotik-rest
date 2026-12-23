@@ -273,15 +273,8 @@ describe('Wave 3 P2 Real-World Subprocess, Schema, Rotation, Mock v7 & Trimodal 
     expect(Array.isArray(calm.relationships)).toBe(true);
     expect((calm.nodes as unknown[]).length).toBeGreaterThanOrEqual(4);
 
-    const publishWorkflow = fs.readFileSync(
-      path.join(root, '.github/workflows/publish.yml'),
-      'utf8'
-    );
-    expect(publishWorkflow).toContain('id-token: write');
-    expect(publishWorkflow).toContain('ACTIONS_ID_TOKEN_REQUEST_URL');
-    expect(publishWorkflow).toContain('ACTIONS_ID_TOKEN_REQUEST_TOKEN');
-    expect(publishWorkflow).not.toContain('(verbose|silly) oidc');
-    expect(publishWorkflow).toContain('Sanitized npm error status summary');
+    expect(fs.existsSync(path.join(root, '.github/workflows/publish.yml'))).toBe(false);
+    expect(fs.existsSync(path.join(root, 'scripts/publicar-mcp.sh'))).toBe(true);
   });
 
   it('handles trimodal fleet operational states cleanly (Virgin empty, Nominal healthy, Degraded overloaded)', async () => {
