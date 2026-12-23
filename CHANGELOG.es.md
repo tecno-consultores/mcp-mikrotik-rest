@@ -6,6 +6,10 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [Unreleased]
 
+### Añadido
+
+- Añadida paridad de chequeo de actualizaciones npm con protección SSRF (`assertAllowedNpmRegistryUrl`, límite de `64 KiB`, comparación SemVer numérica estricta, redirecciones validadas, errores fail-soft redactados y objeto estructurado `update_check`) en `doctor` y `upgrade` (`src/security/ssrfGuard.ts`, `src/cli/updateCheck.ts`, `src/cli/doctor.ts`, `src/cli/upgrade.ts`, `docs/specs/features/v202-ssrf-guarded-update-check.spec.md`, `tests/unit/updateCheck.test.ts`).
+
 ### Eliminado
 
 - Eliminado `.github/workflows/publish.yml` para mantener las publicaciones a npmjs y Official MCP Registry estrictamente en Docker local efímero no-root (`make publish-mcp` / `scripts/publicar-mcp.sh`), conservando `.github/workflows/qa-11x-pr.yml` exclusivamente para verificación de CI con cobertura de regresión en `tests/unit/p2RealWorldContracts.test.ts`.

@@ -15,6 +15,10 @@ const DEFAULT_USER_AGENT = `mcp-mikrotik-rest/${pkgMeta.version}`;
 export const MIKROTIK_DOCS_ORIGIN = 'https://manual.mikrotik.com';
 export const MIKROTIK_LLMS_TXT_URL = 'https://manual.mikrotik.com/llms.txt';
 export const NVD_CVE_API_URL = 'https://services.nvd.nist.gov/rest/json/cves/2.0';
+export const NPM_REGISTRY_ORIGIN = 'https://registry.npmjs.org';
+export const NPM_PACKAGE_LATEST_PATH = '/@sinfallas/mcp-mikrotik-rest/latest';
+export const NPM_PACKAGE_LATEST_URL = `${NPM_REGISTRY_ORIGIN}${NPM_PACKAGE_LATEST_PATH}`;
+export const MAX_NPM_REGISTRY_BYTES = 64 * 1024;
 
 const DEFAULT_EXTERNAL_TIMEOUT_MS = 10_000;
 const DEFAULT_EXTERNAL_MAX_BYTES = 1024 * 1024;
@@ -154,6 +158,24 @@ export function assertAllowedNvdUrl(rawUrl: string): URL {
   assertNoTraversal(parsed.pathname);
   if (parsed.pathname !== '/rest/json/cves/2.0') {
     throw new SsrfGuardError('Only /rest/json/cves/2.0 is permitted on services.nvd.nist.gov.');
+  }
+  return parsed;
+}
+
+function isExactNpmPackageLatestUrl(parsed: URL): boolean {
+  return parsed.pathname === NPM_PACKAGE_LATEST_PATH && parsed.search === '' && parsed.hash === '';
+}
+
+export function assertAllowedNpmRegistryUrl(rawUrl: string = NPM_PACKAGE_LATEST_URL): URL {
+  const candidate = rawUrl.trim();
+  assertCleanInput(candidate);
+  assertNoTraversal(extractRawPathBeforeNormalization(candidate));
+  const parsed = parseUrlOrThrow(candidate, 'npm registry URL');
+  assertSafeHttpsHost(parsed, 'registry.npmjs.org');
+  if (!isExactNpmPackageLatestUrl(parsed)) {
+    throw new SsrfGuardError(
+      `External URL '${parsed.origin}${parsed.pathname}' is outside the npm registry allowlist.`
+    );
   }
   return parsed;
 }

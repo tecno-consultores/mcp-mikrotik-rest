@@ -6,9 +6,9 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { parseOfflineEnvFlag } from '../config/env.js';
 import { redactErrorMessage } from '../security/redactor.js';
-import { safeExternalFetch } from '../security/ssrfGuard.js';
+import type { DnsLookupAllFn } from '../security/ssrfGuard.js';
 import { assertNoSymlinkSegments, assertParentSegmentsNoSymlink } from '../utils/pathGuard.js';
-import { CLI_BIN_NAME, PACKAGE_NAME, PACKAGE_VERSION } from '../utils/version.js';
+import { CLI_BIN_NAME, PACKAGE_NAME } from '../utils/version.js';
 import {
   formatCliErrorOutput,
   formatUnknownOptionError,
@@ -18,6 +18,11 @@ import {
 } from './argHelpers.js';
 import { renderSubcommandHelpText } from './commandCatalog.js';
 import { runInstallSkillCli } from './installSkill.js';
+import {
+  probeNpmUpdateCheck,
+  toLegacyLatestVersionString,
+  type UpdateCheckResult,
+} from './updateCheck.js';
 
 const TARGET_FLAGS = new Set(['--target', '-t']);
 const KNOWN_FLAGS = [
@@ -219,53 +224,24 @@ export interface UpgradeCliDeps {
   readonly cwd?: string;
   readonly env?: NodeJS.ProcessEnv;
   readonly fetchFn?: typeof fetch;
+  readonly dnsLookupFn?: DnsLookupAllFn;
+  readonly currentVersion?: string;
   readonly fetchLatestVersionFn?: () => Promise<string>;
 }
 
-function isNewerSemver(candidate: string, current: string): boolean {
-  const parse = (v: string): readonly number[] | null => {
-    const m = /^(\d+)\.(\d+)\.(\d+)/.exec(v.trim());
-    return m ? [Number(m[1]), Number(m[2]), Number(m[3])] : null;
-  };
-  const a = parse(candidate);
-  const b = parse(current);
-  if (!a || !b) {
-    return false;
-  }
-  for (let i = 0; i < 3; i += 1) {
-    if (a[i]! !== b[i]!) {
-      return a[i]! > b[i]!;
-    }
-  }
-  return false;
-}
-
-async function fetchNpmjsLatestDefault(fetchFn?: typeof fetch): Promise<string> {
-  const url = new URL(`https://registry.npmjs.org/${encodeURIComponent(PACKAGE_NAME)}/latest`);
-  const res = await safeExternalFetch(url, {
-    timeoutMs: 5_000,
-    maxBytes: 256 * 1024,
-    ...(fetchFn ? { fetchFn } : {}),
+async function resolveUpgradeUpdateCheck(
+  offline: boolean,
+  deps: UpgradeCliDeps
+): Promise<UpdateCheckResult> {
+  return probeNpmUpdateCheck({
+    offline,
+    ...(deps.currentVersion !== undefined ? { currentVersion: deps.currentVersion } : {}),
+    ...(deps.fetchFn !== undefined ? { fetchFn: deps.fetchFn } : {}),
+    ...(deps.dnsLookupFn !== undefined ? { dnsLookupFn: deps.dnsLookupFn } : {}),
+    ...(deps.fetchLatestVersionFn !== undefined
+      ? { fetchLatestVersionFn: deps.fetchLatestVersionFn }
+      : {}),
   });
-  if (res.status !== 200) {
-    return 'unavailable';
-  }
-  const json = JSON.parse(res.body) as { version?: unknown };
-  return typeof json.version === 'string' ? json.version : 'unavailable';
-}
-
-async function resolveLatestVersion(offline: boolean, deps: UpgradeCliDeps): Promise<string> {
-  if (offline) {
-    return 'skipped_offline';
-  }
-  try {
-    if (deps.fetchLatestVersionFn) {
-      return await deps.fetchLatestVersionFn();
-    }
-    return await fetchNpmjsLatestDefault(deps.fetchFn);
-  } catch {
-    return 'unavailable';
-  }
 }
 
 async function executeUpgrade(
@@ -280,7 +256,7 @@ async function executeUpgrade(
   const npxRoot = resolveNpxRoot(homeDir, customCache);
   const targeted = findStaleNpxCacheTargets(homeDir, customCache);
   const removed = pruneTargets(targeted, npxRoot, parsed.dryRun);
-  const latestVersion = await resolveLatestVersion(parsed.offline, deps);
+  const updateCheck = await resolveUpgradeUpdateCheck(parsed.offline, deps);
   const skillRes = syncSkillsForUpgrade(parsed, { homeDir, cwd });
   if (skillRes.errorOutput !== undefined) {
     return { exitCode: 1, output: skillRes.errorOutput, isError: true };
@@ -289,9 +265,10 @@ async function executeUpgrade(
     dry_run: parsed.dryRun,
     cache_only: parsed.cacheOnly,
     offline: parsed.offline,
-    current_version: PACKAGE_VERSION,
-    latest_version: latestVersion,
-    update_available: isNewerSemver(latestVersion, PACKAGE_VERSION),
+    current_version: updateCheck.current_version,
+    latest_version: toLegacyLatestVersionString(updateCheck),
+    update_available: updateCheck.update_available,
+    update_check: updateCheck,
     targeted_paths: targeted,
     removed_paths: removed,
     skills_synced: skillRes.synced,

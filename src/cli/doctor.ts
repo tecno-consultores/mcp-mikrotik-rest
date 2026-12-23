@@ -13,6 +13,7 @@ import {
   MIKROTIK_LLMS_TXT_URL,
   assertAllowedLlmsUrl,
   safeExternalFetch,
+  type DnsLookupAllFn,
 } from '../security/ssrfGuard.js';
 import {
   getBestEffortCertificatesSummary,
@@ -34,6 +35,11 @@ import {
   expandGlobalSkillRelDirs,
 } from './installSkill.js';
 import { MCP_SERVER_KEY } from './mcpConfig.js';
+import {
+  probeNpmUpdateCheck,
+  toLegacyLatestVersionString,
+  type UpdateCheckResult,
+} from './updateCheck.js';
 import { findStaleNpxCacheTargets } from './upgrade.js';
 
 const KNOWN_FLAGS = ['--offline', '--strict', '--json', '--help', '-h'] as const;
@@ -90,6 +96,7 @@ export interface DoctorReport {
     readonly drift: boolean;
   }[];
   readonly npmjs_latest: string;
+  readonly update_check: UpdateCheckResult;
 }
 
 function applyDoctorFlag(
@@ -343,31 +350,6 @@ async function checkDocsReachability(
   }
 }
 
-async function fetchNpmjsLatestVersion(fetchFn?: typeof fetch): Promise<string> {
-  const url = new URL(`https://registry.npmjs.org/${encodeURIComponent(PACKAGE_NAME)}/latest`);
-  const res = await safeExternalFetch(url, {
-    timeoutMs: 5_000,
-    maxBytes: 256 * 1024,
-    ...(fetchFn ? { fetchFn } : {}),
-  });
-  if (res.status !== 200) {
-    return 'unavailable';
-  }
-  const json = JSON.parse(res.body) as { version?: unknown };
-  return typeof json.version === 'string' ? json.version : 'unavailable';
-}
-
-async function checkNpmjsLatest(offline: boolean, fetchFn?: typeof fetch): Promise<string> {
-  if (offline) {
-    return 'skipped_offline';
-  }
-  try {
-    return await fetchNpmjsLatestVersion(fetchFn);
-  } catch {
-    return 'unavailable';
-  }
-}
-
 function tryLoadInventory(env: NodeJS.ProcessEnv): {
   readonly inventory?: FleetInventory;
   readonly error?: string;
@@ -435,6 +417,11 @@ function formatDoctorSkillLine(stamp: DoctorReport['skill_stamps'][number]): str
   return `  - skill ${stamp.target}: installed=${stamp.installed_version} drift=${stamp.drift}`;
 }
 
+function formatUpdateCheckLine(check: UpdateCheckResult): string {
+  const suffix = check.upgrade_command ? ` (run: ${check.upgrade_command})` : '';
+  return `  Update Check:    ${check.status}${suffix}`;
+}
+
 function formatDoctorText(report: DoctorReport): string {
   const errSuffix = report.inventory_error ? ` (${report.inventory_error})` : '';
   const lines = [
@@ -447,6 +434,7 @@ function formatDoctorText(report: DoctorReport): string {
     `  IDE Configs:     ${report.ide_configs.length}`,
     `  Skill Stamps:    ${report.skill_stamps.length}`,
     `  npmjs Latest:    ${report.npmjs_latest}`,
+    formatUpdateCheckLine(report.update_check),
     ...report.routers.map(formatDoctorRouterLine),
     ...report.ide_configs.map(formatDoctorIdeLine),
     ...report.skill_stamps.map(formatDoctorSkillLine),
@@ -463,21 +451,44 @@ function countStaleNpxCachesSafe(homeDir: string, env: NodeJS.ProcessEnv): numbe
   }
 }
 
+export interface DoctorCliDeps {
+  readonly env?: NodeJS.ProcessEnv;
+  readonly homeDir?: string;
+  readonly cwd?: string;
+  readonly platform?: NodeJS.Platform;
+  readonly fetchFn?: typeof fetch;
+  readonly dnsLookupFn?: DnsLookupAllFn;
+  readonly currentVersion?: string;
+}
+
+interface ResolvedDoctorDeps {
+  readonly env: NodeJS.ProcessEnv;
+  readonly homeDir: string;
+  readonly cwd: string;
+  readonly platform: NodeJS.Platform;
+  readonly fetchFn?: typeof fetch;
+  readonly dnsLookupFn?: DnsLookupAllFn;
+  readonly currentVersion?: string;
+}
+
+function buildUpdateProbeOptions(offline: boolean, deps: ResolvedDoctorDeps) {
+  return {
+    offline,
+    ...(deps.currentVersion !== undefined ? { currentVersion: deps.currentVersion } : {}),
+    ...(deps.fetchFn !== undefined ? { fetchFn: deps.fetchFn } : {}),
+    ...(deps.dnsLookupFn !== undefined ? { dnsLookupFn: deps.dnsLookupFn } : {}),
+  };
+}
+
 async function buildDoctorReport(
   opts: { readonly offline: boolean; readonly strict: boolean },
-  deps: {
-    readonly env: NodeJS.ProcessEnv;
-    readonly homeDir: string;
-    readonly cwd: string;
-    readonly platform: NodeJS.Platform;
-    readonly fetchFn?: typeof fetch;
-  }
+  deps: ResolvedDoctorDeps
 ): Promise<DoctorReport> {
   const loaded = tryLoadInventory(deps.env);
-  const [routers, docsReachable, npmjsLatest] = await Promise.all([
+  const [routers, docsReachable, updateCheck] = await Promise.all([
     probeDoctorRouters(loaded.inventory),
     checkDocsReachability(opts.offline, deps.fetchFn),
-    checkNpmjsLatest(opts.offline, deps.fetchFn),
+    probeNpmUpdateCheck(buildUpdateProbeOptions(opts.offline, deps)),
   ]);
   return {
     package: PACKAGE_NAME,
@@ -494,7 +505,8 @@ async function buildDoctorReport(
     npx_cache_entries: countStaleNpxCachesSafe(deps.homeDir, deps.env),
     ide_configs: inspectIdeConfigs(deps.homeDir, deps.platform),
     skill_stamps: inspectSkillStamps(deps.homeDir, deps.cwd),
-    npmjs_latest: npmjsLatest,
+    npmjs_latest: toLegacyLatestVersionString(updateCheck),
+    update_check: updateCheck,
   };
 }
 
@@ -541,35 +553,19 @@ function resolveDoctorPaths(deps: {
   };
 }
 
-function resolveDoctorDeps(deps: {
-  readonly env?: NodeJS.ProcessEnv;
-  readonly homeDir?: string;
-  readonly cwd?: string;
-  readonly platform?: NodeJS.Platform;
-  readonly fetchFn?: typeof fetch;
-}): {
-  readonly env: NodeJS.ProcessEnv;
-  readonly homeDir: string;
-  readonly cwd: string;
-  readonly platform: NodeJS.Platform;
-  readonly fetchFn?: typeof fetch;
-} {
+function resolveDoctorDeps(deps: DoctorCliDeps): ResolvedDoctorDeps {
   return {
     env: deps.env ?? process.env,
     ...resolveDoctorPaths(deps),
-    ...(deps.fetchFn ? { fetchFn: deps.fetchFn } : {}),
+    ...(deps.fetchFn !== undefined ? { fetchFn: deps.fetchFn } : {}),
+    ...(deps.dnsLookupFn !== undefined ? { dnsLookupFn: deps.dnsLookupFn } : {}),
+    ...(deps.currentVersion !== undefined ? { currentVersion: deps.currentVersion } : {}),
   };
 }
 
 async function executeDoctor(
   args: readonly string[],
-  deps: {
-    readonly env?: NodeJS.ProcessEnv;
-    readonly homeDir?: string;
-    readonly cwd?: string;
-    readonly platform?: NodeJS.Platform;
-    readonly fetchFn?: typeof fetch;
-  }
+  deps: DoctorCliDeps
 ): Promise<CliCommandOutput> {
   const resolved = resolveDoctorDeps(deps);
   const parsed = parseDoctorArgs(args, resolved.env);
@@ -582,13 +578,7 @@ async function executeDoctor(
 
 export async function runDoctorCli(
   args: readonly string[],
-  deps: {
-    readonly env?: NodeJS.ProcessEnv;
-    readonly homeDir?: string;
-    readonly cwd?: string;
-    readonly platform?: NodeJS.Platform;
-    readonly fetchFn?: typeof fetch;
-  } = {}
+  deps: DoctorCliDeps = {}
 ): Promise<CliCommandOutput> {
   if (hasHelpFlag(args)) {
     return { exitCode: 0, output: renderSubcommandHelpText('doctor') };
