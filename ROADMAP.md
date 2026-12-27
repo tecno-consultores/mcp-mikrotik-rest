@@ -10,7 +10,9 @@ Strategic roadmap for `@sinfallas/mcp-mikrotik-rest` aligned with QA-11X Enterpr
 | MCP 2026 & RBAC   | `v1.3.0`       | Completed | Multi-step Safe Mode, 8 blueprints, CIS remediation, RBAC/JWT/RFC 9728, SARIF/RoSGrid, OTLP     |
 | Enterprise 11X    | `v1.4.0`       | Completed | 9th blueprint `remote_syslog_siem`, Playwright+axe E2E, `perFile >= 95%`, full-repo MSI >=80%   |
 | Zero-Trust Audit  | `v2.0.0`       | Completed | 42/42 audit closure: fail-closed HTTP/JWT/baselines/air-gap, `/healthz`, blocking ZAP CI, POSIX |
-| Future            | `v2.1.0+`      | Planned   | Native RouterOS REST mTLS client certs & scheduled multi-router maintenance orchestration       |
+| Update Parity     | `v2.1.0`       | Completed | SSRF-guarded npm `update_check` in `doctor`/`upgrade`, local-only release policy, pnpm pack     |
+| Enterprise v3.0   | `v3.0.0`       | Completed | 14-REQ audit remediation: SSRF/IPv6/Origin/RBAC, OR syslog, Safe Mode/CIS, real offline evals   |
+| Future            | `v3.1.0+`      | Planned   | `modernV7` DoH/VRF/IPv6 ND, CIS IPv6 firewall parity, RouterOS REST mTLS & dynamic JWKS/OIDC    |
 
 ---
 
@@ -79,7 +81,26 @@ Strategic roadmap for `@sinfallas/mcp-mikrotik-rest` aligned with QA-11X Enterpr
 
 ---
 
-## v2.1.0+ — Future Exploration
+## v2.1.0 — Completed SSRF-Guarded Update Check Parity & Local-Only Release Policy
 
+- [x] Added SSRF-guarded npm registry version check (`update_check`, `64 KiB` streaming cap, strict numeric SemVer comparison, validated redirects, air-gap skip) to `doctor` and `upgrade` (`SPEC-V202-UPDATE-CHECK`).
+- [x] Removed `.github/workflows/publish.yml` to enforce strictly local ephemeral non-root Docker publishing (`scripts/publicar-mcp.sh`), migrated `qa-pack` to `pnpm pack`, and aligned Playwright `1.65.2` + `@axe-core/playwright` digests.
+
+---
+
+## v3.0.0 — Completed Enterprise Audit Remediation, Domain Fidelity & Real-World QA Hardening
+
+- [x] **Wave 1 (`REQ-301..REQ-306`):** DNS-pinned `undici` streaming lifecycle & IPv6 SSRF prefix fail-closed blocking, `AbortError` circuit isolation, RFC 6066 IPv6 SNI/Host normalization, HTTP `Origin` `403` + `/healthz` GET/HEAD CIDR+rate-limit, strict role-scope validation across all 4 RBAC roles, `41`-path/`44`-verb `readonlyGuard` + `ip/route`/`ipv6/route` filter gates + `MIKROTIK_ALLOW_SYMLINKS` decoupling, OTLP stdio root & CLI reliability (`_npx`, Codex TOML, Antigravity, `BigInt` logger), and full `29/10/6` Mode 1 Tool-Poisoning gate.
+- [x] **Wave 2 (`REQ-307..REQ-311`):** Multi-rule OR `remote_syslog_siem` + post-disarm prefix cleanup + hardened `CIS-1.15`, Safe Mode `DELETE` schema intersection + `NON_RECONSTRUCTIBLE_DELETE` + scheduler re-arm + principal-bound `MutationPlanner`, fail-closed `CIS-1.06` (`management_cidr`) + hardened CIS evaluators + `> 4 KiB` golden baseline guard, RouterOS v7 dotted BGP / RPKI / IPsec / NVD / SFP / probes / Conntrack rate+IPv6 upgrades, and WCAG 2.1 AA UI widget empty states, bidirectional SVG arcs, and light canvas adaptation.
+- [x] **Wave 3 (`REQ-312..REQ-313`):** Real `$0` offline Promptfoo Node provider (`ai-evals/mcpOfflineProvider.mjs`) wired into `Makefile`/CI, `scripts/qa-docker-smoke.sh` (real `Dockerfile` `HEALTHCHECK` HTTP+stdio + internal HTTPS), ZAP `tools/call` probes, tightened Slowloris & Karate RBAC assertions, expanded Playwright E2E (+11 checks), BATS (`51/51`), expanded `chr-7.18.2-nominal.json`, real-world CLI/PTY/HTTP/29-tool/UDP+TCP syslog suites (`60/60` Vitest files, `346/346` tests, `75/75` files `>= 95%`), and `annotations.ts` un-excluded in `stryker.config.json`.
+- [x] **Wave 4 (`REQ-314`):** Thin-Repo QA-11X v3.27 governance cleanup, full 1:1 EN/ES documentation parity (`docs/TOOLS_REFERENCE.es.md` expanded 1:1 with EN), 6-manifest `3.0.0` release sync with `BREAKING CHANGES`, `.local-lab` `0700`/`0600` hardening, and refreshed Graphify AST + CycloneDX 1.5 SBOM.
+
+---
+
+## v3.1.0+ — Future Exploration
+
+- [ ] Additional `mikrotik_inspect_modern_v7` domains: DNS-over-HTTPS (`DoH`), VRF routing tables (`VRF`), and IPv6 Neighbor Discovery / SLAAC (`IPv6 ND`).
+- [ ] Full IPv6 firewall rule parity inside `CIS-1.16` and `CIS-3.10`.
 - [ ] Native mutual TLS (mTLS) client certificate authentication support for RouterOS v7 REST endpoints.
+- [ ] Dynamic external JWKS / OIDC public key rotation for Streamable HTTP JWT verification.
 - [ ] Scheduled multi-router maintenance window orchestration with cross-router dependency waves and automated post-change telemetry gates.

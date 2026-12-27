@@ -2,7 +2,7 @@
 
 > [English](TOOLS_REFERENCE.md) | **Español** · [Volver al README](../README.es.md)
 
-`@sinfallas/mcp-mikrotik-rest` implementa **Model Context Protocol (MCP `2025-03-26` + extensiones `2026`)** sobre `@modelcontextprotocol/sdk`. Cada una de las **29 herramientas** devuelve salida dual `content` (JSON redactado) + `structuredContent`, declara **`outputSchema`** JSON Schema estricto y `annotations` MCP explícitas (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), y valida parámetros estrictamente (JSON-RPC `-32602` ante tipos inválidos, strings `"false"`, `NaN`/`Infinity`, floats donde se exige entero o bytes NUL `\x00`).
+`@sinfallas/mcp-mikrotik-rest` implementa **Model Context Protocol (MCP `2025-03-26` + extensiones `2026`)** sobre `@modelcontextprotocol/sdk`. Cada una de las **29 herramientas** devuelve cargas duales `content` (texto JSON redactado) y `structuredContent`, declara **`outputSchema`** JSON Schema estricto y **`annotations`** MCP explícitas (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), y valida parámetros estrictamente (JSON-RPC `-32602` ante tipos inválidos, booleanos en texto como `"false"`, `NaN`/`Infinity`, decimales donde se exige entero o bytes NUL `\x00`).
 
 ---
 
@@ -10,71 +10,214 @@
 
 ### 1.1 Inventario, Salud, Capa 1/2 y Topología (6 Tools)
 
-1. **`mikrotik_list_routers`** (`status_filter?`, `role_filter?`, `tag?`) — Sondeo HTTPS concurrente acotado (máx. 5 en paralelo) sobre `/rest/system/resource` e `identity` filtrado por `ScopedPrincipal` RBAC; reporta estado, versión RouterOS, modelo, modo TLS/TOFU y estado **`circuit_breaker`** (`CLOSED | OPEN | HALF_OPEN`) sin exponer credenciales.
-2. **`mikrotik_get_router_health`** (`router_id`) — Consolida CPU%, RAM/HDD, uptime, arquitectura, sensores, RouterBOARD (degradación limpia en CHR) y resumen de ciclo de vida **TLS `/certificate`** (`WARN < 30d`, `CRITICAL < 7d`/expirado, sin claves privadas).
-3. **`mikrotik_check_sfp_optical_ddm`** (`router_id`, `interface_name?`) — Autodescubre hasta 16 puertos SFP/QSFP y clasifica DDM óptico (`OPTIMAL | WARNING | CRITICAL | NO_SIGNAL`) con degradación limpia en CHR.
-4. **`mikrotik_inspect_interfaces_and_l1`** (`router_id`, `interface_names?`, `include_traffic_sample?: true`, `only_anomalies?: false`) — Contadores L1/L2 (CRC/FCS, drops, `link-downs`, velocidad degradada `10/100Mbps`, flags `[R]/[D]/[X]/[I]`) + muestreo `monitor-traffic`.
-5. **`mikrotik_get_l2_topology`** (`router_id?`, `include_poe?: true`) — Grafo L2 físico vía `/rest/ip/neighbor` (MNDP/LLDP/CDP, puertos bridge `bridge,ether2`, sin auto-enlaces) y `POST /rest/interface/ethernet/poe/monitor` (`once: ""`), con detección de ciclos y aislamiento ante caídas.
-6. **`mikrotik_plan_poe_aware_upgrade`** (`router_ids[]`, `channel?`, `safety_stop_threshold_percent?`, `check_for_updates?: false`) — Planificador en oleadas DAG inversas (`readOnlyHint: false`, `idempotentHint: false`, `openWorldHint: true` por el opt-in `check_for_updates`; hojas PoE primero, switches/core al final; promueve switches con carga desconocida a `unknown_poe_load_parents` con advertencias; jamás reinicia dispositivos).
+#### 1. `mikrotik_list_routers`
+
+- **Anotaciones:** `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`
+- **Parámetros:** `status_filter?: "online" | "offline"`, `role_filter?: "EDGE_BGP" | "CORE" | "BRAS" | "ACCESS" | "CAPSMAN" | "CORP"`, `tag?: string`
+- **Comportamiento:** Ejecuta sondeos HTTPS concurrentes acotados (máx. concurrencia `5`) contra `/rest/system/resource` y `/rest/system/identity` sobre la flota configurada (filtrada por `ScopedPrincipal` RBAC `allowed_roles` / `allowed_tags` cuando está activo), devolviendo disponibilidad, versión de RouterOS, modelo de placa, modo TLS (`tofu_pin | ca_bundle | system_ca | insecure_lab`), instantánea del **`circuit_breaker`** por router (`CLOSED | OPEN | HALF_OPEN`) y etiquetas sin exponer credenciales jamás.
+
+#### 2. `mikrotik_get_router_health`
+
+- **Parámetros:** `router_id: string`
+- **Comportamiento:** Consolida `/rest/system/resource`, `/rest/system/health` (degradable en CHR), `/rest/system/routerboard` (degradable en CHR), `/rest/system/identity` y un resumen de ciclo de vida **TLS `/certificate`** sin claves privadas (`WARN < 30d`, `CRITICAL < 7d`/expirado, `soonest_expiry_days`) en porcentaje de CPU, uso de RAM/HDD, segundos de uptime, arquitectura, placa, sensores y versiones de firmware.
+
+#### 3. `mikrotik_check_sfp_optical_ddm`
+
+- **Parámetros:** `router_id: string`, `interface_name?: string`
+- **Comportamiento:** Autodescubre hasta 16 interfaces SFP/SFP+/QSFP y ejecuta consultas de monitoreo óptico DDM (soportando carriles en arrays JSON), clasificando potencia Rx/Tx (dBm), corriente de polarización y temperatura en `OPTIMAL | WARNING | CRITICAL | NO_SIGNAL` (priorizando `NO_SIGNAL` por encima de `WARNING`). Degrada limpiamente en CHR virtuales sin hardware SFP.
+
+#### 4. `mikrotik_inspect_interfaces_and_l1`
+
+- **Parámetros:** `router_id: string`, `interface_names?: string[]`, `include_traffic_sample?: boolean (defecto true)`, `only_anomalies?: boolean (defecto false)`
+- **Comportamiento:** Inspecciona contadores Ethernet L1/L2 (`rx-fcs-error`, `rx-drop`, `tx-drop`, `link-downs`, MTU/L2MTU, negociación degradada `10/100Mbps`, banderas `[R]/[D]/[X]/[I]`) más muestreos acotados `monitor-traffic`.
+
+#### 5. `mikrotik_get_l2_topology`
+
+- **Parámetros:** `router_id?: string`, `include_poe?: boolean (defecto true)`
+- **Comportamiento:** Construye un grafo físico L2 a partir de `/rest/ip/neighbor` (MNDP/LLDP/CDP, resolviendo puertos miembro de bridge como `bridge,ether2` y filtrando auto-enlaces) y `POST /rest/interface/ethernet/poe/monitor` (`once: ""`, degradable en CHR) con detección de ciclos y aislamiento de routers fuera de línea en uno o múltiples nodos.
+
+#### 6. `mikrotik_plan_poe_aware_upgrade`
+
+- **Anotaciones:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: true` (porque el opt-in `check_for_updates: true` dispara comprobaciones salientes de actualización en RouterOS)
+- **Parámetros:** `router_ids: string[]`, `channel?: "stable" | "long-term" | "testing" | "development"`, `safety_stop_threshold_percent?: number [0.1..100]`, `check_for_updates?: boolean (defecto false)`
+- **Comportamiento:** Planificador pasivo de actualizaciones en oleadas DAG inversas (`GET /rest/system/package/update` + topología L2/PoE -> hojas PoE primero, switches PoE/core al final; jamás reinicia). Los switches con carga PoE activa o desconocida se promueven a la oleada final en `unknown_poe_load_parents` con advertencias explícitas. Si `check_for_updates === true`, exige el doble candado de escritura en cada router antes de invocar `check-for-updates`.
+
+---
 
 ### 1.2 Consulta Universal Zero-Trust, Esquemas, RouterOS Moderno v7 y Routing (9 Tools)
 
-7. **`mikrotik_query_readonly`** (`router_id`, `ros_path`, `filters?`, `proplist?`, `limit?: 50 [1..100]`, `offset?: 0`, `compact?: false`) — Motor universal `POST /rest/<menu>/print` (y singletons) protegido por las 5 barreras de seguridad (3x `decodeURIComponent` + NFKC, **35 rutas prohibidas**, **35 verbos + 12 prefijos**, **11** tablas anti-OOM y **28 subcadenas** `[REDACTED]`). Devuelve `total_available`, `offset`, `has_more`, `proplist_hint` y elimina contadores volátiles con `compact: true`.
-8. **`mikrotik_inspect_menu_schema`** (`router_id`, `menu_path`, `routeros_version?`) — Inspector solo-lectura de `/rest/console/inspect` (`syntax` | `child`) con caché LRU por `(router_id, routeros_version, menu_path)` TTL 1h (cacheando también versión por `router_id`) y fallback estático offline `7.13..7.25+` ante HTTP `403` (manteniendo `/console` bloqueado en `mikrotik_query_readonly`).
-9. **`mikrotik_inspect_modern_v7`** (`router_id`, `domain: certificates|wireguard_vpn|ipsec_ikev2|containers|netwatch_v7|bgp_evpn_rpki`, `stale_handshake_seconds?: 180`) — Inspección profunda de dominios RouterOS `v7.13–v7.25+`: certificados TLS sin claves privadas, handshakes estancados y `allowed-address` solapadas en WireGuard, cifrados débiles IPsec/IKEv2, `/container` (jamás `/container/envs`), Netwatch v7 y BGP EVPN/RPKI con degradación `UNSUPPORTED_ON_HARDWARE`.
-10. **`mikrotik_inspect_routing_bgp_ospf`** (`router_id`, `protocol?: bgp|ospf|all`) — Sesiones/conexiones BGP v7 (redactando `tcp-md5-key`) y vecinos/instancias OSPF v7 consultados en paralelo.
-11. **`mikrotik_query_bgp_looking_glass`** (`router_id`, `query_type?: route|advertised`, `prefix?`, `peer_session?`) — Looking Glass BGP IPv4/IPv6 sobre `/routing/route` y prefijos anunciados preservando comunidades allowlisted (`bgp-communities`, `communities`, `ext-communities`, `large-communities`).
-12. **`mikrotik_inspect_routing_deep`** (`router_id`, `dns_test_domain?`, `limit?: 50 [1..100]`) — BFD, BGP sanitizado, filtros v7, rutas inactivas IPv4/IPv6, MPLS/LDP/VPLS, RADIUS sanitizado y caché DNS pasiva (`/rest/ip/dns/cache/print`, cero sondas ICMP).
-13. **`mikrotik_run_live_diagnostic`** (`router_id`, `tool: ping|traceroute`, `target`, `count?: 4 [1..5]`, `vrf?`, `src_address?`, `interface?`, `size?: [28..1500]`, `do_not_fragment?`, `max_hops?: [1..30]`, `ip_version?: ipv4|ipv6`) — Ping/traceroute acotado con parseo real de microsegundos RouterOS v7 (`"1ms316us"`, `"512us"`, `"1s250ms"`) y rechazo `-32602` ante incompatibilidad IPv4/IPv6 literal.
-14. **`mikrotik_run_360_diagnostics`** (`router_id`, `target_ip`, `interface?`) — Ping multi-MTU DF (`64`, `512`, `1500 B` trama IPv4 completa -> `mtu_blackhole_detected`), correlación filtrada de `/rest/log` y `/rest/tool/torch` acotado 2s sobre egress dinámico (degradación limpia sin permiso `sniff`).
-15. **`mikrotik_profile_router_performance`** (`router_id`, `include_profile?: true`, `duration_seconds?: 2 [1..3]`, `force_on_high_cpu?: false`) — CPU por núcleo (`>= 90%`), FastPath/FastTrack/L3HW switch offload y `/rest/tool/profile` con guardia anti-saturación `CPU >= 95%`.
+#### 7. `mikrotik_query_readonly`
 
-### 1.3 Subsistemas ISP, CIS (36), CVE NVD, Exportación SARIF/RoSGrid, Logs, Diff Firmado y Triage (8 Tools)
+- **Parámetros:** `router_id: string`, `ros_path: string`, `filters?: Record<string, string>`, `proplist?: string[]`, `limit?: int [1..100] (defecto 50)`, `offset?: int [>= 0] (defecto 0)`, `compact?: boolean (defecto false)`
+- **Comportamiento:** Motor universal Zero-Trust RouterOS v7 `POST /rest/<menu>/print` (más fallback solo-lectura de singletons) protegido por 5 barreras obligatorias (3x `decodeURIComponent` + NFKC, **41 rutas prohibidas**, **44 verbos mutantes + 12 prefijos**, **11** tablas anti-OOM de alta cardinalidad acotadas a `limit <= 100` con `filters` obligatorios en `ip/route`, `ipv6/route`, `routing/route` e `ip/firewall/connection`, y redacción recursiva `[REDACTED]` de 28 subcadenas preservando comunidades BGP allowlisted). Devuelve `total_available`, `offset`, `returned_count`, `has_more`, `proplist_hint` opcional en filas anchas y elimina contadores volátiles con `compact: true`.
 
-16. **`mikrotik_detect_traffic_anomalies`** (`router_id`, `threshold_packets?: 1000`, `threshold_pps?: 1000`, `threshold_conns?: 500`) — Saturación Conntrack IPv4/IPv6 (`utilization_pct`) + muestreo acotado de conexiones por IP origen/destino con `.proplist` mínimo (máx. `2000` filas, ignorando broadcast/no especificados).
-17. **`mikrotik_inspect_isp_services`** (`router_id`, `scope: ppp_bras|ipam_pools|qos_queues|switching_rogue_dhcp|sdwan_tunnels|wifi_rf`, `limit?: 50`) — Inspección especializada ISP/corporativa (incluyendo `/ip/pool/used`, `wireguard_peers` y CAPsMAN) con redacción y degradación limpia en CHR.
-18. **`mikrotik_get_router_logs`** (`router_id`, `limit?: 50 [1..500]`, `severity_min?: debug|info|warning|error|critical`, `topic_contains?`, `topics?: string | string[] [1..16]`, `search_text?`) — Lectura filtrada de `/rest/log/print` aplicando `redactSecrets()` **antes** de `search_text` y `total_matched` para impedir oráculos de secretos.
-19. **`mikrotik_run_cis_audit`** (`router_id`, `profile?: all|base|isp|corp`) — Motor canónico de **36 directivas CIS RouterOS v7** (`16 Base + 10 ISP + 10 CORP`) con memoización por auditoría, `output.filter-chain` + plantillas BGP, perfiles WiFi, soporte `available-from` (`>= 7.24`), exclusión de filas `dynamic="true"`, exención CHR en `CIS-1.13` y modo `FAIL_CLOSED` ante HTTP `403` o fallos en `/certificate/print` y `/routing/bgp/template`.
-20. **`mikrotik_check_fleet_cves`** (`router_id?`, `offline_only?: false`) — Motor NIST NVD v2.0 paginado (cortado fail-closed con `MIKROTIK_OFFLINE=true`, `cpeName`, prioridad `Primary` CVSS `v4.0 -> v3.1 -> v3.0 -> v2.0`, filtro `Rejected`/`negate`, caché 24h + caché negativa 5 min) fusionado con **5 CVEs RouterOS v7 verificados en NVD** offline.
-21. **`mikrotik_export_compliance_sarif`** (`format?: sarif|rosgrid-bundle`, `router_id?`, `cis_profile?: all`, `include_cve?: true`, `offline_cve_only?: false`, `output_file?`) — Consolida hallazgos CIS + CVE NVD + TLS `/certificate` (`readOnlyHint: false`, `idempotentHint: false`, `openWorldHint: true`) en **SARIF 2.1.0** o **RoSGrid Federation Bundle v1** con digest `sha256_digest` y escritura local opcional `0600` (solo `.sarif`/`.json`, con guardias Zero-Trust anti-symlink/confinamiento y **cero push externo**).
-22. **`mikrotik_router_triage_snapshot`** (`router_id`) — Snapshot NOC compuesto en 1 llamada (salud/CPU, anomalías L1, BGP/OSPF/BFD comparando `bgp/connection` vs `bgp/session`, Conntrack, `qos_drops_count`, `alerts[]`, `degraded_probes[]` y logs críticos).
-23. **`mikrotik_diff_config`** (`router_id`, `baseline_file_path?`, `compare_with_golden?: false`, `source?: rest_snapshot|export_file`, `expected_baseline_sha256?`, `save_golden_snapshot?: false`, `write_sha256_sidecar?: false`, `allow_partial_snapshot?: false`, `force_overwrite_signed?: false`) — Snapshot declarativo puro REST por defecto (`readOnlyHint: false`, `idempotentHint: false` por opciones de escritura; preserva orden firewall, acota `ip/route` con `?static=true` y filtra contadores volátiles), verificación criptográfica `.sha256` / `expected_baseline_sha256` + firma detached **Ed25519** `<baseline>.sig` vía `MIKROTIK_BASELINE_PUBKEY_PATH` (`BASELINE_SIGNATURE_INVALID`), captura local fail-closed `0600` (`save_golden_snapshot` exige `allow_writes: true`, rechaza `# unavailable` sin `allow_partial_snapshot` y rechaza sobrescribir `.sig` sin `force_overwrite_signed`), y modo `export_file` bajo doble candado con limpieza blindada.
+#### 8. `mikrotik_inspect_menu_schema`
 
-### 1.4 Grounding Documental Oficial MikroTik v7 (2 Tools)
+- **Parámetros:** `router_id: string`, `menu_path: string`, `routeros_version?: string`
+- **Comportamiento:** Inspector solo-lectura dual sobre `/rest/console/inspect` (`request: "syntax" | "child"`) que devuelve atributos exactos de RouterOS, comandos hijo y notas de renombrado por versión (ej., `address` -> `available-from` en `>= 7.24`). Cacheado en memoria por `(router_id, routeros_version, menu_path)` con caché LRU de TTL 1 hora; degrada limpiamente con advertencia a un diccionario estático embebido de compatibilidad RouterOS `7.13..7.25+` cuando `/rest/console/inspect` devuelve HTTP `403`. `/console` permanece permanentemente bloqueado dentro de `mikrotik_query_readonly`.
 
-24. **`mikrotik_search_docs`** (`query`, `category?`, `max_results?: 5 [1..10]`) — Búsqueda sobre `manual.mikrotik.com/llms.txt` (cortada fail-closed con `MIKROTIK_OFFLINE=true`, caché 24h + índice canónico offline embebido).
-25. **`mikrotik_get_doc_topic`** (`doc_path_or_url`, `max_characters?: 8000 [256..32000]`) — Recuperación y limpieza HTML Confluence desde `https://manual.mikrotik.com/docs/...` con guardia anti-SSRF estricta + validación DNS (`ipCidr.ts`, máx. 1 redirección controlada en el mismo origen, 10s, `1 MiB`, cortada con `MIKROTIK_OFFLINE=true`).
+#### 9. `mikrotik_inspect_modern_v7`
+
+- **Parámetros:** `router_id: string`, `domain: "certificates" | "wireguard_vpn" | "ipsec_ikev2" | "containers" | "netwatch_v7" | "bgp_evpn_rpki"`, `stale_handshake_seconds?: int (defecto 180)`
+- **Comportamiento:** Auditoría profunda solo-lectura de subsistemas modernos RouterOS `v7.13–v7.25+`:
+  - `certificates`: ciclo de vida TLS `/certificate` (`WARN < 30d`, `CRITICAL < 7d`/expirado, RSA `< 2048` bits, usos `www-ssl`/`api-ssl`/`ipsec`/`acme`, cero claves privadas vía `.proplist` estricto).
+  - `wireguard_vpn`: inventario de interfaces activas y peers (omitiendo interfaces deshabilitadas), handshakes estancados (`> stale_handshake_seconds`) y CIDRs `allowed-address` solapados (redactando claves).
+  - `ipsec_ikev2`: perfiles IKEv2, propuestas, políticas (`ip/ipsec/policy`), peers activos y detección de cifrados débiles (`des`, `3des`, `blowfish`, `md5`, `sha1`, `modp768`, `modp1024`, `pfs-group=none`, modo IKEv1 `main`/`aggressive`).
+  - `containers`: auditoría de estado/configuración/montajes de `/container` (sin tocar jamás `/container/envs`).
+  - `netwatch_v7`: tipos de sonda `/tool/netwatch` (`icmp`, `http-get`, `https-get`, `tcp-conn`, `dns`, `simple`) y alertas caídas.
+  - `bgp_evpn_rpki`: instancias/VPNs BGP EVPN y sesiones/estado de validación RPKI (`/routing/rpki/session`).
+  - Degrada limpiamente con `status: "UNSUPPORTED_ON_HARDWARE"` cuando no están instalados los paquetes opcionales.
+
+#### 10. `mikrotik_inspect_routing_bgp_ospf`
+
+- **Parámetros:** `router_id: string`, `protocol?: "bgp" | "ospf" | "all" (defecto "all")`
+- **Comportamiento:** Inspecciona sesiones y conexiones BGP v7 (redactando `tcp-md5-key`) y vecinos e instancias OSPF v7 en paralelo.
+
+#### 11. `mikrotik_query_bgp_looking_glass`
+
+- **Parámetros:** `router_id: string`, `query_type?: "route" | "advertised" (defecto "route")`, `prefix?: string`, `peer_session?: string`
+- **Comportamiento:** Consulta rutas BGP IPv4/IPv6 activas vía `/routing/route` o prefijos `advertised` filtrados en servidor solicitando atributos con punto de RouterOS v7 (`bgp.as-path`, `bgp.local-pref`, `bgp.med`, `bgp.ext-communities`, `bgp.large-communities`) y preservando explícitamente comunidades BGP allowlisted (`bgp-communities`, `communities`, `ext-communities`, `large-communities`).
+
+#### 12. `mikrotik_inspect_routing_deep`
+
+- **Parámetros:** `router_id: string`, `dns_test_domain?: string`, `limit?: int [1..100] (defecto 50)`
+- **Comportamiento:** Consolida sesiones BFD, conexiones BGP sanitizadas, reglas de filtro de ruteo v7, rutas inactivas IPv4/IPv6, MPLS/LDP/VPLS, servidores RADIUS sanitizados e inspección pasiva de caché DNS (`/rest/ip/dns` + `POST /rest/ip/dns/cache/print`, cero sondas ICMP activas).
+
+#### 13. `mikrotik_run_live_diagnostic`
+
+- **Parámetros:** `router_id: string`, `tool: "ping" | "traceroute"`, `target: string`, `count?: int [1..5] (defecto 4)`, `vrf?: string`, `src_address?: string`, `interface?: string`, `size?: int [28..1500]`, `do_not_fragment?: boolean`, `max_hops?: int [1..30]`, `ip_version?: "ipv4" | "ipv6"`
+- **Comportamiento:** Ping/traceroute acotado con parseo real de microsegundos, espacios y decimales de RouterOS v7 (`"1ms316us"`, `"512us"`, `"1s250ms"` -> `rtt_min_ms`, `rtt_avg_ms`, `rtt_max_ms`, `packet_loss_pct`). Rechaza incompatibilidades literales IPv4/IPv6 con JSON-RPC `-32602` antes de tocar el router.
+
+#### 14. `mikrotik_run_360_diagnostics`
+
+- **Parámetros:** `router_id: string`, `target_ip: string`, `interface?: string`
+- **Comportamiento:** Triaje integral 360° en una sola llamada: pings multi-MTU con DF (`64`, `512`, `1500 B` trama IPv4 completa -> `mtu_blackhole_detected`), correlación de `/rest/log` filtrada por destino/egress y `/rest/tool/torch` acotado a 2s sobre la interfaz de salida resuelta dinámicamente por LPM acotado en `ip/route`/`ipv6/route` (degradando limpiamente cuando falta el permiso `sniff`).
+
+#### 15. `mikrotik_profile_router_performance`
+
+- **Parámetros:** `router_id: string`, `include_profile?: boolean (defecto true)`, `duration_seconds?: int [1..3] (defecto 2)`, `force_on_high_cpu?: boolean (defecto false)`
+- **Comportamiento:** Inspecciona la carga CPU por núcleo (alertando con núcleo individual `>= 90%`), estado FastPath/FastTrack/L3HW y `/rest/tool/profile` protegido por una guardia anti-saturación `CPU >= 95%` salvo booleano estricto `force_on_high_cpu === true`.
 
 ---
 
-## 2. Herramientas de Mutación Opt-In (4 — Desactivadas por Defecto)
+### 1.3 Subsistemas ISP, Auditoría CIS, CVEs, Exportación de Cumplimiento, Logs, Diff Firmado y Triaje (8 Tools)
 
-Solo se exponen cuando `MIKROTIK_ENABLE_MUTATIONS=true` (sin `--read-only`) y en flota requieren además `allow_writes: true` en el router objetivo:
+#### 16. `mikrotik_detect_traffic_anomalies`
 
-26. **`mikrotik_plan_network_change`** (`router_id`, `justification`, modo único: clásico `ros_path`/`http_method`/`payload`, multi-paso `steps` `1..10` o `blueprint: { name, params }` entre 9 blueprints; opcionales `verify_ping_target`, `routeros_version`, `strict_schema_validation`) — Ejecuta validación pre-vuelo `/rest/console/inspect`, captura estado previo y anclas ascendentes multi-DELETE (`place-before=*NEXT_ID` en tablas ordenadas), envuelve cada undo LIFO en `:do { ... } on-error={}` + `/system/scheduler remove` y crea propuesta efímera de un solo uso (TTL 5 min).
-27. **`mikrotik_apply_planned_change`** (`proposal_id`, `confirmation_code`, `safemode_seconds?: 60 [10..300]`, `dry_run?: false`) — Serializa escrituras por `router_id` vía mutex, aplica **`MIKROTIK_APPROVAL_MODE`** (`auto` pide `elicitation/create` en `stdio` y degrada a `confirmation_code` en HTTP stateless), arma `/system/scheduler` según `/rest/system/clock`, ejecuta 1..10 pasos con compensación activa REST LIFO blindada ante abortos en HTTP `4xx`, verifica `/rest/system/identity` + `verify_ping_target` (`/rest/ping`) y desarma en éxito o reporta `SAFE_MODE_ALREADY_REVERTED` / `SAFE_MODE_ROLLBACK_TRIGGERED`.
-28. **`mikrotik_plan_cis_remediation`** (`router_id`, `profile?: all`, `control_ids?`, `max_steps?: 1..10`, `management_cidr?`, `mgmt_interface_list?`, `ntp_servers?`, `syslog_server?`, `syslog_port?: 1..65535`, `justification?`, `verify_ping_target?`, `routeros_version?`, `strict_schema_validation?`) — Exige scopes `mikrotik:audit` + `mikrotik:mutate`; traduce hallazgos CIS fallidos (`1.04`, `1.05`, `1.06`, `1.09`, `1.10`, `1.14`, `1.15`, `1.16`, `2.10`, `3.03`, `3.10`, etc.) en propuestas Safe Mode multi-paso adaptadas a versión (`7.13–7.23` vs `>= 7.24`) separando menús protegidos en `manual_only_directives`.
-29. **`mikrotik_reconnect_pppoe_session`** (`router_id`, `pppoe_username`, `reason`, `confirm?: false`) — Vista previa con `confirm !== true`; desconexión dinámica por `.id` solo con `confirm === true`.
+- **Parámetros:** `router_id: string`, `threshold_packets?: int (defecto 1000, alias preferido)`, `threshold_pps?: int (alias retrocompatible)`, `threshold_conns?: int (defecto 500)`
+- **Comportamiento:** Evalúa `/rest/ip/firewall/connection/tracking` (IPv4 + IPv6 `total-ip6-entries` -> `conntrack.utilization_pct`) más muestreo acotado de conexiones por IP con `.proplist` mínimo en `/ip/firewall/connection` y `/ipv6/firewall/connection` (máx. `2000` filas dentro del tope `5 MiB` con advertencia explícita ante truncamiento, midiendo tasas reales `orig-rate`/`repl-rate` o delta de 2 muestras para `threshold_pps` e ignorando endpoints broadcast/no especificados).
+
+#### 17. `mikrotik_inspect_isp_services`
+
+- **Parámetros:** `router_id: string`, `scope: "ppp_bras" | "ipam_pools" | "qos_queues" | "switching_rogue_dhcp" | "sdwan_tunnels" | "wifi_rf"`, `limit?: int [1..100] (defecto 50)`
+- **Comportamiento:** Inspecciona subsistemas ISP/corporativos especializados (usando `.proplist` sin secretos en `ppp/secret`) con limpieza `[REDACTED]` automática y degradación limpia en CHR.
+
+#### 18. `mikrotik_get_router_logs`
+
+- **Parámetros:** `router_id: string`, `limit?: int [1..500] (defecto 50)`, `severity_min?: "debug" | "info" | "warning" | "error" | "critical"`, `topic_contains?: string`, `topics?: string | string[] [1..16]`, `search_text?: string`
+- **Comportamiento:** Lectura filtrada de `/rest/log/print` aplicando `redactSecrets()` **antes** de evaluar `search_text` y `total_matched` para impedir oráculos de existencia de secretos.
+
+#### 19. `mikrotik_run_cis_audit`
+
+- **Parámetros:** `router_id: string`, `profile?: "all" | "base" | "isp" | "corp" (defecto "all")`
+- **Comportamiento:** Evalúa el **Benchmark CIS RouterOS v7 canónico de 36 directivas** (`16 Base + 10 ISP + 10 CORP`) con deduplicación de lecturas REST por auditoría, soporte `available-from` en RouterOS `>= 7.24`, exclusión de filas `dynamic="true"`, exención CHR automática en `CIS-1.13`, rechazo de reglas syslog rotas multi-severidad AND en `CIS-1.15`, `FAIL_CLOSED` ante HTTP `403` o errores en `/certificate/print` y `/routing/bgp/template`, y `evidence[]` sanitizada.
+
+#### 20. `mikrotik_check_fleet_cves`
+
+- **Anotaciones:** `openWorldHint: true` (cortada fail-closed cuando `MIKROTIK_OFFLINE=true` u `offline_only: true`)
+- **Parámetros:** `router_id?: string`, `offline_only?: boolean (defecto false)`
+- **Comportamiento:** Consulta NIST NVD v2.0 (`services.nvd.nist.gov`, `cpeName` paginado por conteo crudo, protegido contra SSRF, `NVD_API_KEY` opcional, caché positiva 24h + negativa 5 min), prioriza CVSS `Primary` `v4.0 -> v3.1 -> v3.0 -> v2.0`, filtra entradas `Rejected`/`negate`, preserva rangos CPE curados cuando NVD vivo devuelve _Awaiting Analysis_ sin rangos, reporta `unanalyzed_cves` y fusiona con el catálogo offline embebido de **5 CVEs RouterOS v7 verificados en NVD**.
+
+#### 21. `mikrotik_export_compliance_sarif`
+
+- **Anotaciones:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: true` (escritura local opt-in `output_file` + consulta NVD online opcional)
+- **Parámetros:** `format?: "sarif" | "rosgrid-bundle" (defecto "sarif")`, `router_id?: string`, `cis_profile?: "all" | "base" | "isp" | "corp" (defecto "all")`, `include_cve?: boolean (defecto true)`, `offline_cve_only?: boolean (defecto false)`, `output_file?: string`
+- **Comportamiento:** Consolida hallazgos de flota (**36 directivas CIS + coincidencias CVE NIST NVD v2.0 + alertas de expiración TLS `/certificate`**) en JSON válido **SARIF 2.1.0** (`sarif-2.1.0.json`, con `kind: "resource"` y `executionSuccessful`) o **RoSGrid Federation Bundle v1** (`rosgrid-federation-bundle/v1`) con `sha256_digest`. El parámetro opcional `output_file` (solo `.sarif` o `.json`, rechazando `.rsc`/`.sha256`/`.sig`) escribe estrictamente en local con modo POSIX `0600` (aplicando guardias Zero-Trust anti-symlink y confinamiento al directorio de trabajo) — **cero push saliente** a backends externos.
+
+#### 22. `mikrotik_router_triage_snapshot`
+
+- **Parámetros:** `router_id: string`
+- **Comportamiento:** Instantánea NOC compuesta en una sola llamada que combina salud/CPU, anomalías L1, resumen BGP/OSPF/BFD, utilización Conntrack, descartes QoS, `alerts[]` sintetizadas y logs recientes de error/críticos.
+
+#### 23. `mikrotik_diff_config`
+
+- **Anotaciones:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: false` (porque el opt-in `save_golden_snapshot` escribe localmente y `source="export_file"` ejecuta exportación en flash del router)
+- **Parámetros:** `router_id: string`, `baseline_file_path?: string`, `compare_with_golden?: boolean (defecto false)`, `source?: "rest_snapshot" | "export_file" (defecto "rest_snapshot")`, `expected_baseline_sha256?: string`, `save_golden_snapshot?: boolean (defecto false)`, `write_sha256_sidecar?: boolean (defecto false)`, `allow_partial_snapshot?: boolean (defecto false)`, `force_overwrite_signed?: boolean (defecto false)`
+- **Comportamiento:**
+  - `source="rest_snapshot"` (defecto): Instantánea determinista pura solo-lectura que preserva el orden de reglas firewall (`filter`/`nat`/`raw`), acota `ip/route` (`?static=true`) y elimina contadores volátiles y filas `dynamic="true"`.
+  - **Integridad de Líneas Base Firmadas:** Valida sidecar `.sha256` o `expected_baseline_sha256` (`BASELINE_DIGEST_MISMATCH`) **y** firma detached **Ed25519** opcional `<baseline>.sig` cuando está configurada `MIKROTIK_BASELINE_PUBKEY_PATH` (fallando cerrado con `BASELINE_SIGNATURE_INVALID`).
+  - **Captura Golden Local Fail-Closed `0600`:** Activar `save_golden_snapshot: true` exige `allow_writes: true` en el router, rechaza exportaciones vacías o truncadas (`> 4 KiB`) así como snapshots con secciones `# unavailable` salvo `allow_partial_snapshot: true`, rehúsa sobrescribir baselines con sidecar `.sig` existente salvo `force_overwrite_signed: true`, y escribe atómicamente (`O_NOFOLLOW`/`O_EXCL`) dentro de `MIKROTIK_BASELINES_DIR` con modo `0600` (más sidecar `.sha256` opcional).
+  - `source="export_file"`: Estrictamente protegido por el doble candado (`MIKROTIK_ENABLE_MUTATIONS=true` + `allow_writes=true`), limpia archivos temporales en `finally` bajo `runWithoutRequestAbortSignal` y emite `TRUNCATED_4KIB_WARNING` cuando `entry.size > 4095`.
 
 ---
 
-## 3. 9 Plantillas Tipadas ("Blueprints" en `mikrotik_plan_network_change`)
+### 1.4 Grounding Documental Oficial MikroTik (2 Tools)
 
-| Blueprint                     | Menú(s) Destino                                          | Parámetros Requeridos                                         | Parámetros Opcionales                                                                                                                    |
-| ----------------------------- | -------------------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `firewall_address_list_entry` | `ip/firewall/address-list`, `ipv6/firewall/address-list` | `list` + `address` (`add`) \| `item_id` (`remove`)            | `action`, `ip_version`, `timeout`, `disabled`, `comment`                                                                                 |
-| `wireguard_peer_onboard`      | `interface/wireguard/peers`                              | `interface`, `public_key`, `allowed_address`                  | `name`, `endpoint_address`, `endpoint_port`, `persistent_keepalive`, `preshared_key`, `disabled`, `comment`                              |
-| `vlan_interface_provision`    | `interface/vlan`, `ip/address`                           | `name`, `vlan_id`, `interface`                                | `mtu`, `ip_address`, `disabled`, `comment`                                                                                               |
-| `nat_port_forward`            | `ip/firewall/nat`                                        | `protocol`, `dst_port`, `to_addresses`                        | `to_ports`, `in_interface`, `in_interface_list`, `dst_address`, `src_address`, `src_address_list`, `place_before`, `disabled`, `comment` |
-| `bgp_peer_admin_state`        | `routing/bgp/connection`                                 | `connection_id`, `disabled`                                   | `comment`                                                                                                                                |
-| `dhcp_static_lease`           | `ip/dhcp-server/lease`                                   | `address`, `mac_address`                                      | `server`, `lease_time`, `disabled`, `comment`                                                                                            |
-| `dns_static_record`           | `ip/dns/static`                                          | `name`, `address` (A/AAAA) \| `cname` (CNAME) \| `text` (TXT) | `type`, `ttl`, `disabled`, `comment`                                                                                                     |
-| `ntp_client_hardening`        | `system/ntp/client`                                      | `servers`                                                     | `enabled`, `mode`, `vrf`                                                                                                                 |
-| `remote_syslog_siem`          | `system/logging/action`, `system/logging`                | `remote_address`                                              | `action_name` (`^[A-Za-z0-9]{1,64}$`), `remote_port`, `topics`, `bsd_syslog` (`remote-log-format=syslog` en RouterOS `>= 7.18`)          |
+#### 24. `mikrotik_search_docs`
+
+- **Anotaciones:** `openWorldHint: true` (cortada fail-closed cuando `MIKROTIK_OFFLINE=true`)
+- **Parámetros:** `query: string`, `category?: string`, `max_results?: int [1..10] (defecto 5)`
+- **Comportamiento:** Busca en `https://manual.mikrotik.com/llms.txt` (caché RAM de 24h + índice embebido offline de RouterOS v7).
+
+#### 25. `mikrotik_get_doc_topic`
+
+- **Anotaciones:** `openWorldHint: true` (cortada fail-closed cuando `MIKROTIK_OFFLINE=true`)
+- **Parámetros:** `doc_path_or_url: string`, `max_characters?: int [256..32000] (defecto 8000)`
+- **Comportamiento:** Recupera documentación oficial desde `https://manual.mikrotik.com/docs/...` (convirtiendo HTML de Confluence a texto limpio legible) con lista blanca estricta anti-SSRF + validación DNS fijada (`ipCidr.ts`), máx. 1 redirección controlada en el mismo origen, timeout de 10s y límite de respuesta de `1 MiB`.
 
 ---
 
-## 4. 5 Perfiles de Herramientas (`MIKROTIK_TOOLSET_PROFILE`)
+## 2. Herramientas de Mutación Opt-In (4 — Desregistradas por Defecto)
+
+Deshabilitadas y ocultas de `tools/list` salvo que `MIKROTIK_ENABLE_MUTATIONS=true` (sin `--read-only`). Los routers en flota requieren adicionalmente `allow_writes: true`.
+
+#### 26. `mikrotik_plan_network_change`
+
+- **Parámetros:** `router_id: string`, `justification: string`, **exactamente un** modo de planificación:
+  - Clásico de un paso: `ros_path`, `http_method: "PUT" | "PATCH" | "DELETE" | "POST"`, `payload`
+  - Multi-paso (`1..10` ops): `steps: Array<{ ros_path, http_method, payload }>`
+  - Blueprint tipado: `blueprint: { name, params }` (9 blueprints — ver Sección 3)
+  - Opcionales: `verify_ping_target?: string` (IPv4/IPv6 literal), `routeros_version?: string`, `strict_schema_validation?: boolean`
+- **Comportamiento:** Ejecuta validación pre-vuelo de esquema `/rest/console/inspect`, captura estado `before` (intersecando atributos escribibles de `DELETE` con `ConsoleSchemaInspector`, fallando cerrado con `NON_RECONSTRUCTIBLE_DELETE` ante campos de script no vacíos y excluyendo filas `dynamic` de las anclas candidatas ascendentes `place-before=*NEXT_ID`), envuelve cada comando inverso LIFO en `:do { ... } on-error={}` + `/system/scheduler remove`, vincula la propuesta al `principal_id` planificador y almacena una propuesta efímera de un solo uso (`TTL 5 min`, código de confirmación de 128 bits) sin mutar el router.
+
+#### 27. `mikrotik_apply_planned_change`
+
+- **Anotaciones:** `destructiveHint: true`
+- **Parámetros:** `proposal_id: string`, `confirmation_code: string`, `safemode_seconds?: int [10..300] (defecto 60)`, `dry_run?: boolean (defecto false)`
+- **Comportamiento:** Adquiere el mutex de escritura por router y valida `safemode_seconds`, `principal_id` (`PROPOSAL_PRINCIPAL_MISMATCH`), doble candado y **`MIKROTIK_APPROVAL_MODE`** adaptable antes de consumir la propuesta; captura `armedAtMs` antes de leer `/rest/system/clock` y arma `/system/scheduler` (`policy="read,write,policy,test"`); ejecuta 1..10 pasos (aplicando compensación activa REST LIFO blindada ante abortos y re-armado del scheduler si el paso `K` recibe HTTP `4xx`, soportando `AbortSignal`); verifica `/rest/system/identity` + sonda opcional `verify_ping_target` (`/rest/ping`); desarma en éxito (`APPLIED_AND_VERIFIED`, limpiando prefijos temporales `[mcp-sm:...]` en logging tras desarmar) o reporta `SAFE_MODE_ALREADY_REVERTED` / `SAFE_MODE_ROLLBACK_TRIGGERED` ante timeout o corte de conectividad.
+
+#### 28. `mikrotik_plan_cis_remediation`
+
+- **Parámetros:** `router_id: string`, `profile?: "all" | "base" | "isp" | "corp" (defecto "all")`, `control_ids?: string[]`, `max_steps?: int [1..10]`, `management_cidr?: string`, `mgmt_interface_list?: string`, `ntp_servers?: string[]`, `syslog_server?: string`, `syslog_port?: int [1..65535]`, `justification?: string`, `verify_ping_target?: string`, `routeros_version?: string`, `strict_schema_validation?: boolean`
+- **Comportamiento:** Requiere ambos scopes `mikrotik:audit` y `mikrotik:mutate` en modo RBAC. Ejecuta o consume una auditoría CIS (verificando `audit_report.router_id === router_id`) y compila controles remediables fallidos (`CIS-1.04`, `1.05`, `1.06` exigiendo `management_cidr` explícito, `1.09`, `1.10`, `1.14`, `1.15` emitiendo 1 regla OR por tópico, `1.16`, `2.01..2.03` fusionados, `2.10`, `3.03`, `3.10`, etc.) en una propuesta Safe Mode multi-paso adaptada a la versión de RouterOS (`7.13–7.23` `address=` vs `>= 7.24` `available-from=`) lista para revisión y `mikrotik_apply_planned_change`, aislando limpiamente menús protegidos/críticos (`user`, `certificate`, `routerboard`, `ip/ssh`) y `CIS-1.06` sin parámetros en `manual_only_directives`.
+
+#### 29. `mikrotik_reconnect_pppoe_session`
+
+- **Anotaciones:** `destructiveHint: true`
+- **Parámetros:** `router_id: string`, `pppoe_username: string`, `reason: string`, `confirm?: boolean (defecto false)`
+- **Comportamiento:** Previsualiza la sesión PPPoE activa cuando `confirm !== true`; reverifica y resuelve dinámicamente el `.id` en `/rest/ppp/active` dentro del mutex del router y desconecta únicamente cuando `confirm === true`.
+
+---
+
+## 3. Nueve Plantillas Tipadas de Cambio ("Blueprints" en `mikrotik_plan_network_change`)
+
+| Blueprint                     | Menú(s) Destino                                          | Parámetros Requeridos                                         | Parámetros Opcionales                                                                                                                                 |
+| ----------------------------- | -------------------------------------------------------- | ------------------------------------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `firewall_address_list_entry` | `ip/firewall/address-list`, `ipv6/firewall/address-list` | `list` + `address` (`add`) \| `item_id` (`remove`)            | `action`, `ip_version`, `timeout`, `disabled`, `comment`                                                                                              |
+| `wireguard_peer_onboard`      | `interface/wireguard/peers`                              | `interface`, `public_key`, `allowed_address`                  | `name`, `endpoint_address`, `endpoint_port`, `persistent_keepalive`, `preshared_key`, `disabled`, `comment`                                           |
+| `vlan_interface_provision`    | `interface/vlan`, `ip/address`                           | `name`, `vlan_id`, `interface`                                | `mtu`, `ip_address`, `disabled`, `comment`                                                                                                            |
+| `nat_port_forward`            | `ip/firewall/nat`                                        | `protocol`, `dst_port`, `to_addresses`                        | `to_ports`, `in_interface`, `in_interface_list`, `dst_address`, `src_address`, `src_address_list`, `place_before`, `disabled`, `comment`              |
+| `bgp_peer_admin_state`        | `routing/bgp/connection`                                 | `connection_id`, `disabled`                                   | `comment`                                                                                                                                             |
+| `dhcp_static_lease`           | `ip/dhcp-server/lease`                                   | `address`, `mac_address`                                      | `server`, `lease_time`, `disabled`, `comment`                                                                                                         |
+| `dns_static_record`           | `ip/dns/static`                                          | `name`, `address` (A/AAAA) \| `cname` (CNAME) \| `text` (TXT) | `type`, `ttl`, `disabled`, `comment`                                                                                                                  |
+| `ntp_client_hardening`        | `system/ntp/client`                                      | `servers`                                                     | `enabled`, `mode`, `vrf`                                                                                                                              |
+| `remote_syslog_siem`          | `system/logging/action`, `system/logging`                | `remote_address`                                              | `action_name` (`^[A-Za-z0-9]{1,64}$`, falla cerrado si ya existe), `remote_port`, `topics` (1 regla OR separada por tópico), `bsd_syslog` (`>= 7.18`) |
+
+---
+
+## 4. Cinco Perfiles de Herramientas (`MIKROTIK_TOOLSET_PROFILE`)
+
+Configura `MIKROTIK_TOOLSET_PROFILE` globalmente (defecto `full`) o por principal HTTP RBAC (`toolset_profile` en `MCP_HTTP_SCOPED_TOKENS_FILE` / claim JWT):
 
 | Perfil         | Rol Operativo             | Alcance de Herramientas (Membresía Exacta en `src/mcp/toolProfiles.ts`)                                                                                                                                                                                                                                                                                                                                               |
 | -------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
@@ -86,8 +229,38 @@ Solo se exponen cuando `MIKROTIK_ENABLE_MUTATIONS=true` (sin `--read-only`) y en
 
 ---
 
-## 5. 9/10 Prompts SOP, 5/6 Resources (`mikrotik://`) y 9 Subcomandos CLI
+## 5. 9/10 Prompts SOP, 5/6 Resources `mikrotik://` y 9 Subcomandos CLI
 
-- **Prompts SOP (9 RO / 10 RW):** `sop_router_health_and_triage`, `sop_wan_routing_bgp_ospf_instability`, `sop_security_cis_audit_and_drift`, `sop_topology_l2_and_poe_upgrade_plan`, `sop_cve_and_log_incident_response`, `sop_mikrotik_docs_grounding`, `sop_cpu_saturation_triage`, `sop_cgnat_conntrack_exhaustion`, `sop_radius_pppoe_and_mpls_diagnostics`, más opt-in `sop_safe_change_plan_and_safemode` (solo RW).
-- **Resources (5 RO / 6 RW):** `mikrotik://skill/noc-operator` (`assets/SKILL.md` `< 20 KB`), `mikrotik://fleet/inventory` (pasivo, cero secretos), `mikrotik://fleet/topology/l2` (grafo MNDP/LLDP/PoE), `mikrotik://ui/topology-l2` (widget WCAG 2.1 AA con CSP SHA-256), `mikrotik://ui/cis-scorecard` (widget WCAG 2.1 AA con CSP SHA-256), más opt-in `mikrotik://mutation/blueprints` (catálogo de los 9 blueprints, solo RW).
-- **Subcomandos CLI (9):** `serve`, `doctor [--strict]` (con alertas TLS `/certificate`), `init-inventory`, `install-skill` (guardia Levenshtein), `mcp-config` (`print-config`, parseo compatible con JSONC y respaldo `.bak` en 21 clientes), `upgrade` (en vivo contra npmjs), `uninstall` (parseo compatible con JSONC y respaldo `.bak`), `completion` (por subcomando), **`export-compliance --format sarif|rosgrid-bundle --output <archivo> [--online-cve] [--fail-on-critical]`** (`0600` local, código `2` si hay nodos críticos/`offline`/`FAIL_CLOSED`).
+### Prompts (`prompts/list`, `prompts/get`)
+
+1. `sop_router_health_and_triage` (`router_id*`)
+2. `sop_wan_routing_bgp_ospf_instability` (`router_id*`, `prefix?`)
+3. `sop_security_cis_audit_and_drift` (`router_id*`)
+4. `sop_topology_l2_and_poe_upgrade_plan` (`router_id?`)
+5. `sop_cve_and_log_incident_response` (`router_id?`)
+6. `sop_mikrotik_docs_grounding` (`topic_query*`)
+7. `sop_cpu_saturation_triage` (`router_id*`)
+8. `sop_cgnat_conntrack_exhaustion` (`router_id*`)
+9. `sop_radius_pppoe_and_mpls_diagnostics` (`router_id*`)
+10. `sop_safe_change_plan_and_safemode` (`router_id*`, `change_goal*`) — opt-in RW únicamente (oculto en modo solo-lectura o sin `mikrotik:mutate`)
+
+### Resources (`resources/list`, `resources/read`)
+
+1. `mikrotik://skill/noc-operator` (`text/markdown`, `< 20 KB`) — Manual operativo NOC embebido (`assets/SKILL.md`).
+2. `mikrotik://fleet/inventory` (`application/json`) — Metadatos pasivos de flota, estado de circuit breaker y disponibilidad cacheada (cero secretos).
+3. `mikrotik://fleet/topology/l2` (`application/json`) — Grafo L2 consolidado MNDP/LLDP/PoE de la flota.
+4. `mikrotik://ui/topology-l2` (`text/html`) — Widget interactivo HTML/SVG WCAG 2.1 AA de topología L2/PoE con CSP SHA-256 y escape estricto `& < > " '`.
+5. `mikrotik://ui/cis-scorecard` (`text/html`) — Widget interactivo HTML/SVG WCAG 2.1 AA de cumplimiento CIS de 36 directivas con CSP SHA-256, filtros y paginación de 50 filas.
+6. `mikrotik://mutation/blueprints` (`application/json`) — Catálogo de esquemas tipados de los 9 blueprints Safe Mode (opt-in RW únicamente; oculto en modo solo-lectura o sin `mikrotik:mutate`).
+
+### Subcomandos CLI (9)
+
+1. `mcp-mikrotik-rest serve [--transport stdio|http] [--port 3000] [--read-only] [--stdio]`
+2. `mcp-mikrotik-rest doctor [--offline] [--strict] [--json]` (incluye alertas de expiración TLS `/certificate` y código de salida estricto)
+3. `mcp-mikrotik-rest init-inventory [--output <archivo>] [--force]`
+4. `mcp-mikrotik-rest install-skill [--target auto|...] [--dry-run] [--json]` (con guardia Levenshtein contra errores tipográficos)
+5. `mcp-mikrotik-rest mcp-config [--client <nombre|auto|all>] [--print|--install]` (alias `print-config`; parseo compatible con JSONC y respaldo `.bak` en 21 clientes)
+6. `mcp-mikrotik-rest upgrade [--cache-only] [--target auto] [--offline] [--dry-run] [--json]` (chequeo en vivo contra npmjs + limpieza de caché `_npx`)
+7. `mcp-mikrotik-rest uninstall [--scope global|workspace|all] [--client <nombre|all>]` (parseo compatible con JSONC y respaldo `.bak`)
+8. `mcp-mikrotik-rest completion <bash|zsh|fish>` (autocompletado por subcomando)
+9. `mcp-mikrotik-rest export-compliance --format <sarif|rosgrid-bundle> --output <archivo> [--router <id>] [--profile all|base|isp|corp] [--online-cve] [--fail-on-critical]` (sale con código `1` ante inventario vacío y `2` bajo `--fail-on-critical` cuando cualquier router está crítico, `offline`, en `error` o `FAIL_CLOSED`)

@@ -8,7 +8,7 @@ Esta guía documenta tres flujos operativos clave:
 
 1. Ejecutar la **suite automatizada de 38 escenarios** (`scripts/live-chr-suite.mjs`, incluyendo el modo offline `--self-test-mock` y laboratorio MikroTik CHR real cubriendo rollback idempotente `place-before`, transacciones multi-paso `:do {} on-error={}` + `verify_ping_target` alcanzable/inalcanzable, `/rest/console/inspect`, `remote_syslog_siem` con `remote-log-format` en RouterOS `>= 7.18`, auto-remediación CIS, exportación CLI SARIF 2.1.0/RoSGrid, spans OTLP, widgets UI, RBAC HTTP con tokens por scope, consulta compacta y verificación Ed25519 de líneas base).
 2. Ejecutar la **prueba limpia de instalación desde `npmjs.org`** (`scripts/smoke-npmjs-install.sh`) sin montar ningún archivo local ni `node_modules`.
-3. Publicar una versión certificada `v2.0.0` en **npmjs** y en el **Official MCP Registry** (política exclusiva `npmjs`; `Dockerfile` es solo para compilación local).
+3. Publicar una versión certificada `v3.0.0` en **npmjs** y en el **Official MCP Registry** (política exclusiva `npmjs`; `Dockerfile` es solo para compilación local).
 
 ---
 
@@ -58,7 +58,7 @@ docker run --rm --restart=no \
   -e HOME=/tmp -e NPM_CONFIG_CACHE=/tmp/.npm -e PNPM_HOME=/tmp/.pnpm \
   -e pnpm_config_store_dir=/tmp/.pnpm-store -e pnpm_config_manage_package_manager_versions=false \
   -v "$PWD:/app" -w /app \
-  sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4 \
+  sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77 \
   sh -c "pnpm run build && node scripts/live-chr-suite.mjs --csv .local-lab/routers.csv --write-routers r5,r6"
 ```
 
@@ -70,7 +70,7 @@ Agrega `--offline-external` si el entorno del laboratorio no tiene salida a Inte
 | ----------------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **TLS e Inventario**                | Pinning TLS TOFU SHA-256 real en todos los CHR, fallo cerrado `TLS_PIN_MISMATCH`, rechazo `0644` y texto plano                                                                                                                                                                                                                                                                                                                                                    |
 | **CLI y Descubrimiento**            | `doctor --offline --json` (`meets_min_713`, `cis_policy_ready`), herramientas MCP, 10 prompts SOP y recursos `mikrotik://`                                                                                                                                                                                                                                                                                                                                        |
-| **Guardia Adversarial**             | 5 barreras (35 rutas prohibidas, 35 verbos mutantes incluyendo `wg-import` y `show-client-config`, traversal, anti-OOM) y Zod `-32602`                                                                                                                                                                                                                                                                                                                            |
+| **Guardia Adversarial**             | 5 barreras (41 rutas prohibidas, 44 verbos mutantes incluyendo `wg-import` y `show-client-config`, traversal, anti-OOM) y Zod `-32602`                                                                                                                                                                                                                                                                                                                            |
 | **Diagnóstico**                     | RTT de ping en microsegundos (`1ms316us`), traceroute, 360° multi-MTU DF (`64/512/1500 B` + Torch), CPU profile, Conntrack, logs                                                                                                                                                                                                                                                                                                                                  |
 | **ISP y Topología**                 | Ámbitos BGP/OSPF/MPLS/VRF/PPP/Queues, vecinos/bridge/VLAN/WireGuard/IPsec, triage snapshot                                                                                                                                                                                                                                                                                                                                                                        |
 | **Seguridad y Docs**                | Las 36 directivas CIS (`base`/`isp`/`corp`/`all`, `EXEMPT_CHR`), CVE NIST NVD offline y en vivo, docs MikroTik + anti-SSRF                                                                                                                                                                                                                                                                                                                                        |
@@ -87,7 +87,7 @@ Agrega `--offline-external` si el entorno del laboratorio no tiene salida a Inte
 
 ---
 
-## 3. Escenarios Automatizados y en CHR Vivo 30–38 (`v2.0.0`)
+## 3. Escenarios Automatizados y en CHR Vivo 30–38 (`v3.0.0`)
 
 Los escenarios **30–38** están automatizados dentro de `scripts/live-chr-suite.mjs` (verificados tanto offline con `--self-test-mock` como en vivo sobre flotas CHR), coincidiendo con la numeración exacta del script:
 
@@ -97,7 +97,7 @@ Los escenarios **30–38** están automatizados dentro de `scripts/live-chr-suit
 
 ### Escenario 31 — `/rest/console/inspect` en Vivo y `mikrotik_inspect_modern_v7` (6 Dominios)
 
-- Verifica el filtrado de filas `type="self"`, precisión de atributos en `7.13–7.23` (`address`) vs `>= 7.24` (`available-from`), advertencias pre-vuelo ante claves desconocidas, bloqueo permanente de `console/inspect` en `mikrotik_query_readonly` (denylist de 35 rutas) y los 6 dominios de `mikrotik_inspect_modern_v7`.
+- Verifica el filtrado de filas `type="self"`, precisión de atributos en `7.13–7.23` (`address`) vs `>= 7.24` (`available-from`), advertencias pre-vuelo ante claves desconocidas, bloqueo permanente de `console/inspect` en `mikrotik_query_readonly` (denylist de 41 rutas) y los 6 dominios de `mikrotik_inspect_modern_v7`.
 
 ### Escenario 32 — MCP y CLI `export-compliance` (`sarif` 2.1.0 + `rosgrid-bundle`) y Bloqueo `output_file` en Solo-Lectura
 
@@ -134,14 +134,14 @@ Los escenarios **30–38** están automatizados dentro de `scripts/live-chr-suit
 Valida que cualquier máquina nueva que instale directamente desde `registry.npmjs.org` funciona de punta a punta (contenedor Docker no-root en `/tmp` sin código local ni `node_modules` montados):
 
 ```bash
-bash ./scripts/smoke-npmjs-install.sh        # Prueba @latest desde registry.npmjs.org (o pasa una versión ej. 2.0.0)
+bash ./scripts/smoke-npmjs-install.sh        # Prueba @latest desde registry.npmjs.org (o pasa una versión ej. 3.0.0)
 # O vía Makefile:
 make smoke-npm
 ```
 
 ---
 
-## 5. Publicación de `v2.0.0` en npmjs y Official MCP Registry (Política `npmjs`-Only)
+## 5. Publicación de `v3.0.0` en npmjs y Official MCP Registry (Política `npmjs`-Only)
 
 Las publicaciones se distribuyen exclusivamente como paquete npm `@sinfallas/mcp-mikrotik-rest` en `npmjs.org` + **Official MCP Registry** (`https://registry.modelcontextprotocol.io`; no se publica ninguna imagen Docker/OCI en GHCR ni Docker Hub, mientras `Dockerfile` permanece disponible para compilación local). La publicación se ejecuta **100% en Docker local efímero no-root** (`bash ./scripts/publicar-mcp.sh --registry` / `make publish-mcp`); los workflows en `.github/workflows/` se limitan estrictamente a verificación (`qa-11x-pr.yml`).
 
@@ -154,7 +154,7 @@ Las publicaciones se distribuyen exclusivamente como paquete npm `@sinfallas/mcp
 2. **Completa los dos tokens requeridos en `.env`:**
    - `NPM_TOKEN`: Granular Access Token en `https://www.npmjs.com/settings/<usuario>/tokens` con permiso **Read and write** sobre `@sinfallas` y la casilla **[x] Bypass two-factor authentication (2FA)** marcada.
    - `MCP_GITHUB_TOKEN`: GitHub Classic PAT en `https://github.com/settings/tokens` con el scope exclusivo `read:org` (autoriza el namespace `io.github.tecno-consultores/mcp-mikrotik-rest` en `registry.modelcontextprotocol.io`).
-3. **Árbol Git Limpio y Paridad de 6 Manifiestos:** Confirma que `make sync-governance` aprueba en `package.json`, `server.json` (paquete único `npm`, política `npmjs`-only), `.claude-plugin/{plugin,marketplace}.json`, `gemini-extension.json` y `architecture/mcp-mikrotik-rest.calm.json` con versión `2.0.0`.
+3. **Árbol Git Limpio y Paridad de 6 Manifiestos:** Confirma que `make sync-governance` aprueba en `package.json`, `server.json` (paquete único `npm`, política `npmjs`-only), `.claude-plugin/{plugin,marketplace}.json`, `gemini-extension.json` y `architecture/mcp-mikrotik-rest.calm.json` con versión `3.0.0`.
 
 ### Comandos de Publicación (Regla Cero Docker Local)
 
@@ -172,7 +172,7 @@ bash ./scripts/publicar-mcp.sh --registry-only
 ### Verificación Post-Publicación
 
 ```bash
-npx -y @sinfallas/mcp-mikrotik-rest@2.0.0 --version
-npx -y @sinfallas/mcp-mikrotik-rest@2.0.0 mcp-config --client claude-desktop
+npx -y @sinfallas/mcp-mikrotik-rest@3.0.0 --version
+npx -y @sinfallas/mcp-mikrotik-rest@3.0.0 mcp-config --client claude-desktop
 curl -fsSL "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.tecno-consultores/mcp-mikrotik-rest"
 ```

@@ -58,7 +58,7 @@ docker run --rm --restart=no \
   -e HOME=/tmp -e NPM_CONFIG_CACHE=/tmp/.npm -e PNPM_HOME=/tmp/.pnpm \
   -e pnpm_config_store_dir=/tmp/.pnpm-store -e pnpm_config_manage_package_manager_versions=false \
   -v "$PWD:/app" -w /app \
-  sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4 \
+  sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77 \
   sh -c "pnpm run build && node scripts/live-chr-suite.mjs --csv .local-lab/routers.csv --write-routers r5,r6"
 ```
 
@@ -70,7 +70,7 @@ Add `--offline-external` if the lab container has no Internet egress (skips live
 | ------------------------------ | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
 | **TLS & Inventory**            | Real SHA-256 TOFU pinning match across all CHRs, live `TLS_PIN_MISMATCH` fail-closed, `0644` & plaintext rejection                                                                                                                                                                                                                                                                                                                                             |
 | **CLI & Discovery**            | `doctor --offline --json` (`meets_min_713`, `cis_policy_ready`), MCP tools, 10 SOP prompts, `mikrotik://` resources                                                                                                                                                                                                                                                                                                                                            |
-| **Adversarial Guard**          | 5-barrier denylist (35 paths, 35 mutating verbs incl. `wg-import` & `show-client-config`), traversal, anti-OOM caps, strict Zod `-32602`                                                                                                                                                                                                                                                                                                                       |
+| **Adversarial Guard**          | 5-barrier denylist (41 paths, 44 mutating verbs incl. `wg-import` & `show-client-config`), traversal, anti-OOM caps, strict Zod `-32602`                                                                                                                                                                                                                                                                                                                       |
 | **Diagnostics**                | Microsecond ping RTT (`1ms316us`), traceroute, 360° multi-MTU DF (`64/512/1500 B` + Torch), CPU profile, Conntrack, logs                                                                                                                                                                                                                                                                                                                                       |
 | **ISP & Topology**             | BGP/OSPF/MPLS/VRF/PPP/Queues scopes, neighbor/bridge/VLAN/WireGuard/IPsec topology, triage snapshot                                                                                                                                                                                                                                                                                                                                                            |
 | **Security & Docs**            | All 36 CIS directives (`base`/`isp`/`corp`/`all`, `EXEMPT_CHR`), offline + live NIST NVD CVEs, MikroTik docs + SSRF block                                                                                                                                                                                                                                                                                                                                      |
@@ -87,7 +87,7 @@ Add `--offline-external` if the lab container has no Internet egress (skips live
 
 ---
 
-## 3. Automated & Live-CHR Verification Scenarios 30–38 (`v2.0.0`)
+## 3. Automated & Live-CHR Verification Scenarios 30–38 (`v3.0.0`)
 
 Scenarios **30–38** are automated inside `scripts/live-chr-suite.mjs` (verified both offline via `--self-test-mock` and live against CHR fleets), matching the exact scenario numbering executed by the script:
 
@@ -97,7 +97,7 @@ Scenarios **30–38** are automated inside `scripts/live-chr-suite.mjs` (verifie
 
 ### Scenario 31 — Live `/rest/console/inspect` & `mikrotik_inspect_modern_v7` (All 6 Domains)
 
-- Verifies `type="self"` row filtering, RouterOS `7.13–7.23` (`address`) vs `>= 7.24` (`available-from`) schema accuracy, pre-flight unknown-key warnings, permanent blocking of `console/inspect` in `mikrotik_query_readonly` (35-path denylist), and all 6 `mikrotik_inspect_modern_v7` domains (`certificates`, `wireguard_vpn`, `ipsec_ikev2`, `containers`, `netwatch_v7`, `bgp_evpn_rpki`).
+- Verifies `type="self"` row filtering, RouterOS `7.13–7.23` (`address`) vs `>= 7.24` (`available-from`) schema accuracy, pre-flight unknown-key warnings, permanent blocking of `console/inspect` in `mikrotik_query_readonly` (41-path denylist), and all 6 `mikrotik_inspect_modern_v7` domains (`certificates`, `wireguard_vpn`, `ipsec_ikev2`, `containers`, `netwatch_v7`, `bgp_evpn_rpki`).
 
 ### Scenario 32 — MCP & CLI `export-compliance` (`sarif` 2.1.0 + `rosgrid-bundle`) & Read-Only `output_file` Block
 
@@ -134,14 +134,14 @@ Scenarios **30–38** are automated inside `scripts/live-chr-suite.mjs` (verifie
 Verify that any blank machine installing directly from `registry.npmjs.org` works end-to-end (runs inside non-root Docker with `-w /tmp` and zero local code or `node_modules` mounted):
 
 ```bash
-./scripts/smoke-npmjs-install.sh        # Tests @latest from registry.npmjs.org (or pass a specific version e.g. 2.0.0)
+./scripts/smoke-npmjs-install.sh        # Tests @latest from registry.npmjs.org (or pass a specific version e.g. 3.0.0)
 # Or via Makefile:
 make smoke-npm
 ```
 
 ---
 
-## 5. Publishing `v2.0.0` to npmjs & Official MCP Registry (`npmjs`-Only Policy)
+## 5. Publishing `v3.0.0` to npmjs & Official MCP Registry (`npmjs`-Only Policy)
 
 Releases publish exclusively as the `@sinfallas/mcp-mikrotik-rest` npm package (`npmjs.org` + **Official MCP Registry** `https://registry.modelcontextprotocol.io`; no public Docker/OCI image is pushed to GHCR or Docker Hub, while `Dockerfile` remains available for local self-builds). Publishing runs **100% locally in ephemeral non-root Docker** (`./scripts/publicar-mcp.sh --registry` / `make publish-mcp`); CI workflows in `.github/workflows/` are strictly limited to verification (`qa-11x-pr.yml`).
 
@@ -154,7 +154,7 @@ Releases publish exclusively as the `@sinfallas/mcp-mikrotik-rest` npm package (
 2. **Fill the two required tokens in `.env`:**
    - `NPM_TOKEN`: Granular Access Token from `https://www.npmjs.com/settings/<user>/tokens` with **Read and write** on `@sinfallas` and **[x] Bypass two-factor authentication (2FA)** checked.
    - `MCP_GITHUB_TOKEN`: GitHub Classic PAT from `https://github.com/settings/tokens` with only the `read:org` scope (authorizes publishing `io.github.tecno-consultores/mcp-mikrotik-rest` on `registry.modelcontextprotocol.io`).
-3. **Clean Git Tree & 6-Manifest Parity:** Verify `make sync-governance` passes across `package.json`, `server.json` (single `npm` package — `npmjs`-only policy), `.claude-plugin/{plugin,marketplace}.json`, `gemini-extension.json`, and `architecture/mcp-mikrotik-rest.calm.json` at version `2.0.0`.
+3. **Clean Git Tree & 6-Manifest Parity:** Verify `make sync-governance` passes across `package.json`, `server.json` (single `npm` package — `npmjs`-only policy), `.claude-plugin/{plugin,marketplace}.json`, `gemini-extension.json`, and `architecture/mcp-mikrotik-rest.calm.json` at version `3.0.0`.
 
 ### Release Commands (Rule Zero Local Docker)
 
@@ -172,7 +172,7 @@ bash ./scripts/publicar-mcp.sh --registry-only
 ### Post-Publish Smoke Verification
 
 ```bash
-npx -y @sinfallas/mcp-mikrotik-rest@2.0.0 --version
-npx -y @sinfallas/mcp-mikrotik-rest@2.0.0 mcp-config --client claude-desktop
+npx -y @sinfallas/mcp-mikrotik-rest@3.0.0 --version
+npx -y @sinfallas/mcp-mikrotik-rest@3.0.0 mcp-config --client claude-desktop
 curl -fsSL "https://registry.modelcontextprotocol.io/v0.1/servers?search=io.github.tecno-consultores/mcp-mikrotik-rest"
 ```

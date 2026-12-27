@@ -49,7 +49,7 @@
 #### 7. `mikrotik_query_readonly`
 
 - **Parameters:** `router_id: string`, `ros_path: string`, `filters?: Record<string, string>`, `proplist?: string[]`, `limit?: int [1..100] (default 50)`, `offset?: int [>= 0] (default 0)`, `compact?: boolean (default false)`
-- **Behavior:** Universal zero-trust RouterOS v7 `POST /rest/<menu>/print` (plus read-only singleton fallback) engine protected by 5 mandatory barriers (3x `decodeURIComponent` + NFKC, **35 denylisted paths**, **35 mutating verbs + 12 prefixes**, **11** high-cardinality anti-OOM tables capped at `limit <= 100`, 28-substring recursive `[REDACTED]`). Returns `total_available`, `offset`, `returned_count`, `has_more`, optional `proplist_hint` on wide rows, and strips volatile live counters when `compact: true`.
+- **Behavior:** Universal zero-trust RouterOS v7 `POST /rest/<menu>/print` (plus read-only singleton fallback) engine protected by 5 mandatory barriers (3x `decodeURIComponent` + NFKC, **41 denylisted paths**, **44 mutating verbs + 12 prefixes**, **11** high-cardinality anti-OOM tables capped at `limit <= 100` with mandatory `filters` on `ip/route`, `ipv6/route`, `routing/route`, and `ip/firewall/connection`, 28-substring recursive `[REDACTED]` preserving allowlisted BGP communities). Returns `total_available`, `offset`, `returned_count`, `has_more`, optional `proplist_hint` on wide rows, and strips volatile live counters when `compact: true`.
 
 #### 8. `mikrotik_inspect_menu_schema`
 
@@ -76,7 +76,7 @@
 #### 11. `mikrotik_query_bgp_looking_glass`
 
 - **Parameters:** `router_id: string`, `query_type?: "route" | "advertised" (default "route")`, `prefix?: string`, `peer_session?: string`
-- **Behavior:** Queries active BGP IPv4/IPv6 routes via `/routing/route` or server-filtered `advertised` prefixes while explicitly preserving allowlisted BGP community attributes (`bgp-communities`, `communities`, `ext-communities`, `large-communities`).
+- **Behavior:** Queries active BGP IPv4/IPv6 routes via `/routing/route` or server-filtered `advertised` prefixes requesting RouterOS v7 dotted attributes (`bgp.as-path`, `bgp.local-pref`, `bgp.med`, `bgp.ext-communities`, `bgp.large-communities`) while explicitly preserving allowlisted BGP community attributes (`bgp-communities`, `communities`, `ext-communities`, `large-communities`).
 
 #### 12. `mikrotik_inspect_routing_deep`
 
@@ -105,7 +105,7 @@
 #### 16. `mikrotik_detect_traffic_anomalies`
 
 - **Parameters:** `router_id: string`, `threshold_packets?: int (default 1000, preferred alias)`, `threshold_pps?: int (backward-compatible alias)`, `threshold_conns?: int (default 500)`
-- **Behavior:** Evaluates `/rest/ip/firewall/connection/tracking` (IPv4 + IPv6 `total-ip6-entries` -> `conntrack.utilization_pct`) plus minimal-`.proplist` bounded per-IP connection sampling (max `2000` rows within the `5 MiB` cap) for source/destination flood spikes (ignoring broadcast/unspecified endpoints).
+- **Behavior:** Evaluates `/rest/ip/firewall/connection/tracking` (IPv4 + IPv6 `total-ip6-entries` -> `conntrack.utilization_pct`) plus minimal-`.proplist` bounded per-IP connection sampling across `/ip/firewall/connection` and `/ipv6/firewall/connection` (max `2000` rows within the `5 MiB` cap with explicit truncation warning, measuring real `orig-rate`/`repl-rate` or 2-sample deltas for `threshold_pps` and ignoring broadcast/unspecified endpoints).
 
 #### 17. `mikrotik_inspect_isp_services`
 
@@ -146,7 +146,7 @@
 - **Behavior:**
   - `source="rest_snapshot"` (default): Pure read-only deterministic snapshot preserving firewall rule order (`filter`/`nat`/`raw`), bounding `ip/route` (`?static=true`), and stripping volatile live counters and `dynamic="true"` rows.
   - **Signed Baseline Integrity:** Validates `.sha256` sidecar or `expected_baseline_sha256` (`BASELINE_DIGEST_MISMATCH`) **and** optional detached **Ed25519** `<baseline>.sig` when `MIKROTIK_BASELINE_PUBKEY_PATH` is configured (failing closed with `BASELINE_SIGNATURE_INVALID`).
-  - **Fail-Closed Local `0600` Golden Capture:** Setting `save_golden_snapshot: true` requires per-router `allow_writes: true`, rejects snapshots with `# unavailable` sections unless `allow_partial_snapshot: true`, refuses overwriting baselines with an existing `.sig` sidecar unless `force_overwrite_signed: true`, and writes atomically inside `MIKROTIK_BASELINES_DIR` at mode `0600` (plus optional `.sha256` sidecar).
+  - **Fail-Closed Local `0600` Golden Capture:** Setting `save_golden_snapshot: true` requires per-router `allow_writes: true`, rejects empty or `> 4 KiB` truncated `export_file` snapshots as well as snapshots with `# unavailable` sections unless `allow_partial_snapshot: true`, refuses overwriting baselines with an existing `.sig` sidecar unless `force_overwrite_signed: true`, and writes atomically (`O_NOFOLLOW`/`O_EXCL`) inside `MIKROTIK_BASELINES_DIR` at mode `0600` (plus optional `.sha256` sidecar).
   - `source="export_file"`: Strictly gated by the double-lock write gate (`MIKROTIK_ENABLE_MUTATIONS=true` + `allow_writes=true`), cleans up temp files in `finally` under `runWithoutRequestAbortSignal`, and emits `TRUNCATED_4KIB_WARNING` when `entry.size > 4095`.
 
 ---
@@ -178,18 +178,18 @@ Disabled and hidden from `tools/list` unless `MIKROTIK_ENABLE_MUTATIONS=true` (w
   - Multi-step (`1..10` ops): `steps: Array<{ ros_path, http_method, payload }>`
   - Typed blueprint: `blueprint: { name, params }` (9 blueprints — see Section 3 below)
   - Optional: `verify_ping_target?: string` (literal IPv4/IPv6), `routeros_version?: string`, `strict_schema_validation?: boolean`
-- **Behavior:** Runs pre-flight `/rest/console/inspect` schema validation, captures `before` state (plus ascending multi-DELETE candidate anchors for ordered-table `place-before=*NEXT_ID`), wraps every LIFO inverse command in idempotent `:do { ... } on-error={}` + `/system/scheduler remove`, and stores a single-use ephemeral proposal (`TTL 5 min`, 128-bit confirmation code) without mutating the router.
+- **Behavior:** Runs pre-flight `/rest/console/inspect` schema validation, captures `before` state (intersecting writable `DELETE` attributes with `ConsoleSchemaInspector`, failing closed with `NON_RECONSTRUCTIBLE_DELETE` on non-empty script fields, excluding `dynamic` rows from ascending multi-DELETE `place-before=*NEXT_ID` candidate anchors), wraps every LIFO inverse command in idempotent `:do { ... } on-error={}` + `/system/scheduler remove`, binds the proposal to the planning `principal_id`, and stores a single-use ephemeral proposal (`TTL 5 min`, 128-bit confirmation code) without mutating the router.
 
 #### 27. `mikrotik_apply_planned_change`
 
 - **Annotations:** `destructiveHint: true`
 - **Parameters:** `proposal_id: string`, `confirmation_code: string`, `safemode_seconds?: int [10..300] (default 60)`, `dry_run?: boolean (default false)`
-- **Behavior:** Validates proposal, double-lock gate, and adaptive **`MIKROTIK_APPROVAL_MODE`** (`auto` prompts MCP `elicitation/create` UI when supported on `stdio`, falling back cleanly to `confirmation_code` on stateless HTTP); serializes per-router writes via mutex; arms router-clock `/system/scheduler` (`policy="read,write,policy,test"`); executes 1..10 steps (performing abort-shielded active LIFO REST compensation if step `K` hits HTTP `4xx`, supporting `AbortSignal`); verifies `/rest/system/identity` + optional `verify_ping_target` (`/rest/ping`); disarms on success (`APPLIED_AND_VERIFIED`) or reports `SAFE_MODE_ALREADY_REVERTED` / `SAFE_MODE_ROLLBACK_TRIGGERED` on timeout/blackout.
+- **Behavior:** Acquires the per-router write mutex and validates `safemode_seconds`, `principal_id` (`PROPOSAL_PRINCIPAL_MISMATCH`), double-lock gate, and adaptive **`MIKROTIK_APPROVAL_MODE`** before consuming the proposal; captures `armedAtMs` prior to `/rest/system/clock` and arms `/system/scheduler` (`policy="read,write,policy,test"`); executes 1..10 steps (performing abort-shielded active LIFO REST compensation and scheduler re-arm if step `K` hits HTTP `4xx`, supporting `AbortSignal`); verifies `/rest/system/identity` + optional `verify_ping_target` (`/rest/ping`); disarms on success (`APPLIED_AND_VERIFIED`, stripping temporary `[mcp-sm:...]` logging prefixes post-disarm) or reports `SAFE_MODE_ALREADY_REVERTED` / `SAFE_MODE_ROLLBACK_TRIGGERED` on timeout/blackout.
 
 #### 28. `mikrotik_plan_cis_remediation`
 
 - **Parameters:** `router_id: string`, `profile?: "all" | "base" | "isp" | "corp" (default "all")`, `control_ids?: string[]`, `max_steps?: int [1..10]`, `management_cidr?: string`, `mgmt_interface_list?: string`, `ntp_servers?: string[]`, `syslog_server?: string`, `syslog_port?: int [1..65535]`, `justification?: string`, `verify_ping_target?: string`, `routeros_version?: string`, `strict_schema_validation?: boolean`
-- **Behavior:** Requires both `mikrotik:audit` and `mikrotik:mutate` scopes in RBAC mode. Runs or consumes a CIS audit and compiles failed remediable controls (`CIS-1.04`, `1.05`, `1.06`, `1.09`, `1.10`, `1.14`, `1.15`, `1.16`, `2.10`, `3.03`, `3.10`, etc.) into a RouterOS version-aware (`7.13–7.23` `address=` vs `>= 7.24` `available-from=`) multi-step Safe Mode proposal ready for review and `mikrotik_apply_planned_change`, while cleanly isolating protected/high-risk menus (`user`, `certificate`, `routerboard`, `ip/ssh`) in `manual_only_directives`.
+- **Behavior:** Requires both `mikrotik:audit` and `mikrotik:mutate` scopes in RBAC mode. Runs or consumes a CIS audit (verifying `audit_report.router_id === router_id`) and compiles failed remediable controls (`CIS-1.04`, `1.05`, `1.06` requiring explicit `management_cidr`, `1.09`, `1.10`, `1.14`, `1.15` emitting 1 OR rule per topic, `1.16`, merged `2.01..2.03`, `2.10`, `3.03`, `3.10`, etc.) into a RouterOS version-aware (`7.13–7.23` `address=` vs `>= 7.24` `available-from=`) multi-step Safe Mode proposal ready for review and `mikrotik_apply_planned_change`, while cleanly isolating protected/high-risk menus (`user`, `certificate`, `routerboard`, `ip/ssh`) and unparameterized `CIS-1.06` in `manual_only_directives`.
 
 #### 29. `mikrotik_reconnect_pppoe_session`
 
@@ -201,17 +201,17 @@ Disabled and hidden from `tools/list` unless `MIKROTIK_ENABLE_MUTATIONS=true` (w
 
 ## 3. Nine Typed Change Blueprints (`mikrotik_plan_network_change`)
 
-| Blueprint                     | Target Menu(s)                                           | Required Parameters                                           | Optional Parameters                                                                                                                      |
-| ----------------------------- | -------------------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------- |
-| `firewall_address_list_entry` | `ip/firewall/address-list`, `ipv6/firewall/address-list` | `list` + `address` (`add`) \| `item_id` (`remove`)            | `action`, `ip_version`, `timeout`, `disabled`, `comment`                                                                                 |
-| `wireguard_peer_onboard`      | `interface/wireguard/peers`                              | `interface`, `public_key`, `allowed_address`                  | `name`, `endpoint_address`, `endpoint_port`, `persistent_keepalive`, `preshared_key`, `disabled`, `comment`                              |
-| `vlan_interface_provision`    | `interface/vlan`, `ip/address`                           | `name`, `vlan_id`, `interface`                                | `mtu`, `ip_address`, `disabled`, `comment`                                                                                               |
-| `nat_port_forward`            | `ip/firewall/nat`                                        | `protocol`, `dst_port`, `to_addresses`                        | `to_ports`, `in_interface`, `in_interface_list`, `dst_address`, `src_address`, `src_address_list`, `place_before`, `disabled`, `comment` |
-| `bgp_peer_admin_state`        | `routing/bgp/connection`                                 | `connection_id`, `disabled`                                   | `comment`                                                                                                                                |
-| `dhcp_static_lease`           | `ip/dhcp-server/lease`                                   | `address`, `mac_address`                                      | `server`, `lease_time`, `disabled`, `comment`                                                                                            |
-| `dns_static_record`           | `ip/dns/static`                                          | `name`, `address` (A/AAAA) \| `cname` (CNAME) \| `text` (TXT) | `type`, `ttl`, `disabled`, `comment`                                                                                                     |
-| `ntp_client_hardening`        | `system/ntp/client`                                      | `servers`                                                     | `enabled`, `mode`, `vrf`                                                                                                                 |
-| `remote_syslog_siem`          | `system/logging/action`, `system/logging`                | `remote_address`                                              | `action_name` (`^[A-Za-z0-9]{1,64}$`), `remote_port`, `topics`, `bsd_syslog` (`remote-log-format=syslog` on RouterOS `>= 7.18`)          |
+| Blueprint                     | Target Menu(s)                                           | Required Parameters                                           | Optional Parameters                                                                                                                                                                      |
+| ----------------------------- | -------------------------------------------------------- | ------------------------------------------------------------- | ---------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `firewall_address_list_entry` | `ip/firewall/address-list`, `ipv6/firewall/address-list` | `list` + `address` (`add`) \| `item_id` (`remove`)            | `action`, `ip_version`, `timeout`, `disabled`, `comment`                                                                                                                                 |
+| `wireguard_peer_onboard`      | `interface/wireguard/peers`                              | `interface`, `public_key`, `allowed_address`                  | `name`, `endpoint_address`, `endpoint_port`, `persistent_keepalive`, `preshared_key`, `disabled`, `comment`                                                                              |
+| `vlan_interface_provision`    | `interface/vlan`, `ip/address`                           | `name`, `vlan_id`, `interface`                                | `mtu`, `ip_address`, `disabled`, `comment`                                                                                                                                               |
+| `nat_port_forward`            | `ip/firewall/nat`                                        | `protocol`, `dst_port`, `to_addresses`                        | `to_ports`, `in_interface`, `in_interface_list`, `dst_address`, `src_address`, `src_address_list`, `place_before`, `disabled`, `comment`                                                 |
+| `bgp_peer_admin_state`        | `routing/bgp/connection`                                 | `connection_id`, `disabled`                                   | `comment`                                                                                                                                                                                |
+| `dhcp_static_lease`           | `ip/dhcp-server/lease`                                   | `address`, `mac_address`                                      | `server`, `lease_time`, `disabled`, `comment`                                                                                                                                            |
+| `dns_static_record`           | `ip/dns/static`                                          | `name`, `address` (A/AAAA) \| `cname` (CNAME) \| `text` (TXT) | `type`, `ttl`, `disabled`, `comment`                                                                                                                                                     |
+| `ntp_client_hardening`        | `system/ntp/client`                                      | `servers`                                                     | `enabled`, `mode`, `vrf`                                                                                                                                                                 |
+| `remote_syslog_siem`          | `system/logging/action`, `system/logging`                | `remote_address`                                              | `action_name` (`^[A-Za-z0-9]{1,64}$`, fails closed if existing), `remote_port`, `topics` (1 separate OR rule per topic), `bsd_syslog` (`remote-log-format=syslog` on RouterOS `>= 7.18`) |
 
 ---
 
@@ -263,4 +263,4 @@ Configure `MIKROTIK_TOOLSET_PROFILE` globally (default `full`) or per HTTP RBAC 
 6. `mcp-mikrotik-rest upgrade [--cache-only] [--target auto] [--offline] [--dry-run] [--json]` (live npmjs check + cache refresh)
 7. `mcp-mikrotik-rest uninstall [--scope global|workspace|all] [--client <name|all>]` (JSONC-compatible parsing with `.bak` backup)
 8. `mcp-mikrotik-rest completion <bash|zsh|fish>` (subcommand-scoped completions)
-9. `mcp-mikrotik-rest export-compliance --format <sarif|rosgrid-bundle> --output <file> [--router <id>] [--profile all|base|isp|corp] [--online-cve] [--fail-on-critical]` (exits `2` under `--fail-on-critical` when any router is critical, `offline`, `error`, or `FAIL_CLOSED`)
+9. `mcp-mikrotik-rest export-compliance --format <sarif|rosgrid-bundle> --output <file> [--router <id>] [--profile all|base|isp|corp] [--online-cve] [--fail-on-critical]` (exits `1` on empty inventory and `2` under `--fail-on-critical` when any router is critical, `offline`, `error`, or `FAIL_CLOSED`)

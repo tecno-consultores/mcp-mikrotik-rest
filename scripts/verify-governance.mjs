@@ -18,7 +18,6 @@ const REQUIRED_GOVERNANCE_FILES = [
   'GEMINI_EXTENSION.md',
   'GEMINI_EXTENSION.es.md',
   '.github/CODEOWNERS',
-  '.agents/scripts/certify_task_completion.sh',
   'scripts/certify-11x.sh',
   'scripts/generar-sbom-cyclonedx.sh',
   'README.md',
@@ -77,6 +76,14 @@ function assertRequiredFiles() {
   for (const filePath of REQUIRED_GOVERNANCE_FILES) {
     if (!fs.existsSync(filePath)) {
       fail(`Missing required governance file: ${filePath}`);
+    }
+  }
+  for (const forbiddenLegacy of [
+    '.agents/scripts/certify_task_completion.sh',
+    'AUDITORIA_DEBATE.md',
+  ]) {
+    if (fs.existsSync(forbiddenLegacy)) {
+      fail(`Legacy file must not exist under Thin-Repo QA-11X v3.27: ${forbiddenLegacy}`);
     }
   }
 }

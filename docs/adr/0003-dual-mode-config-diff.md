@@ -13,7 +13,7 @@ In RouterOS v7 REST API, `/rest/export` with `file=...` writes a temporary `.rsc
 `mikrotik_diff_config` supports two explicit modes via `source?: "rest_snapshot" | "export_file"`:
 
 1. **Default (`source: "rest_snapshot"`):** Pure read-only deterministic snapshot across core REST menus rendered in canonical `.rsc`-style sections, globally redacted, and unified-diffed against a baseline/golden file under `MIKROTIK_BASELINES_DIR` (canonical `realpath` anti-traversal guard). When no baseline is provided, returns the sanitized snapshot (`diff: null`, `baseline_compared: false`).
-2. **Optional (`source: "export_file"`):** Strictly gated behind the double-lock write gate (`MIKROTIK_ENABLE_MUTATIONS=true`, no `--read-only`, and `router.allow_writes=true` in fleet mode). Invokes `/rest/export` to an ephemeral file, cleans up the temporary file inside `finally`, strips volatile timestamp headers, redacts secrets, and emits `TRUNCATED_4KIB_WARNING` if the file payload reaches `>= 4096` bytes.
+2. **Optional (`source: "export_file"`):** Strictly gated behind the double-lock write gate (`MIKROTIK_ENABLE_MUTATIONS=true`, no `--read-only`, and `router.allow_writes=true` in fleet mode). Invokes `/rest/export` to an ephemeral file, cleans up the temporary file inside `finally` under `runWithoutRequestAbortSignal`, strips volatile timestamp headers, redacts secrets, emits `TRUNCATED_4KIB_WARNING` if the file payload reaches `>= 4096` bytes, and refuses saving empty or `> 4 KiB` truncated exports as golden baselines (`save_golden_snapshot`, enforcing `O_NOFOLLOW`/`O_EXCL`/`lstatSync` atomic `0600` writes and `.sha256`/Ed25519 `.sig` integrity checks).
 
 ## Consequences
 

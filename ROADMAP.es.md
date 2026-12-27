@@ -4,15 +4,17 @@
 
 Hoja de ruta estratégica de `@sinfallas/mcp-mikrotik-rest` bajo gobernanza QA-11X Enterprise.
 
-| Fase / Hito         | Versión        | Estado     | Resumen                                                                                               |
-| ------------------- | -------------- | ---------- | ----------------------------------------------------------------------------------------------------- |
-| Base                | `v1.0.0`       | Completado | Cliente REST HTTPS Zero-Trust, 25 tools, 36 directivas CIS, Safe Mode 60s, transporte dual            |
-| Endurecimiento Vivo | `v1.1.0–1.1.1` | Completado | Flujo corporativo de 7 etapas, guía de flota de 6 routers, smoke Docker limpio contra npmjs           |
-| Pirámide QA-11X     | `v1.2.0`       | Completado | Seguridad P0 TLS/HTTP/SSRF, semántica RouterOS v7, pirámide de 13 capas, 30 escenarios CHR en vivo    |
-| MCP 2026 y RBAC     | `v1.3.0`       | Completado | Safe Mode multi-paso, 8 blueprints, remediación CIS, RBAC/JWT/RFC 9728, SARIF/RoSGrid, OTLP           |
-| Enterprise 11X      | `v1.4.0`       | Completado | 9º blueprint `remote_syslog_siem`, Playwright+axe E2E, `perFile >= 95%`, Stryker 71 arch. >=80%       |
-| Auditoría ZeroTrust | `v2.0.0`       | Completado | Cierre 42/42 auditoría: HTTP/JWT/baselines/air-gap fail-closed, `/healthz`, ZAP bloqueante CI, POSIX  |
-| Futuro              | `v2.1.0+`      | Planeado   | Certificados cliente mTLS nativos para REST RouterOS y orquestación programada de ventanas multi-nodo |
+| Fase / Hito         | Versión        | Estado     | Resumen                                                                                              |
+| ------------------- | -------------- | ---------- | ---------------------------------------------------------------------------------------------------- |
+| Base                | `v1.0.0`       | Completado | Cliente REST HTTPS Zero-Trust, 25 tools, 36 directivas CIS, Safe Mode 60s, transporte dual           |
+| Endurecimiento Vivo | `v1.1.0–1.1.1` | Completado | Flujo corporativo de 7 etapas, guía de flota de 6 routers, smoke Docker limpio contra npmjs          |
+| Pirámide QA-11X     | `v1.2.0`       | Completado | Seguridad P0 TLS/HTTP/SSRF, semántica RouterOS v7, pirámide de 13 capas, 30 escenarios CHR en vivo   |
+| MCP 2026 y RBAC     | `v1.3.0`       | Completado | Safe Mode multi-paso, 8 blueprints, remediación CIS, RBAC/JWT/RFC 9728, SARIF/RoSGrid, OTLP          |
+| Enterprise 11X      | `v1.4.0`       | Completado | 9º blueprint `remote_syslog_siem`, Playwright+axe E2E, `perFile >= 95%`, Stryker 71 arch. >=80%      |
+| Auditoría ZeroTrust | `v2.0.0`       | Completado | Cierre 42/42 auditoría: HTTP/JWT/baselines/air-gap fail-closed, `/healthz`, ZAP bloqueante CI, POSIX |
+| Paridad Update      | `v2.1.0`       | Completado | Chequeo npm `update_check` anti-SSRF en `doctor`/`upgrade`, publicación local-only, `pnpm pack`      |
+| Enterprise v3.0     | `v3.0.0`       | Completado | Remediación 14 REQs: SSRF/IPv6/Origin/RBAC, syslog OR, Safe Mode/CIS, evals offline reales y v3.27   |
+| Futuro              | `v3.1.0+`      | Planeado   | Dominios `modernV7` DoH/VRF/IPv6 ND, paridad CIS firewall IPv6, mTLS REST y rotación JWKS/OIDC       |
 
 ---
 
@@ -81,7 +83,26 @@ Hoja de ruta estratégica de `@sinfallas/mcp-mikrotik-rest` bajo gobernanza QA-1
 
 ---
 
-## v2.1.0+ — Exploración Futura
+## v2.1.0 — Paridad `update_check` Anti-SSRF y Política de Publicación Local Completada
 
+- [x] Añadido chequeo de versión npm con guardia SSRF (`update_check`, tope `64 KiB`, SemVer numérico estricto, redirecciones validadas y omisión air-gap) en `doctor` y `upgrade` (`SPEC-V202-UPDATE-CHECK`).
+- [x] Eliminado `.github/workflows/publish.yml` para imponer publicación exclusivamente en Docker efímero local (`scripts/publicar-mcp.sh`), migrado `qa-pack` a `pnpm pack` y alineados los digests de Playwright `1.65.2` + `@axe-core/playwright`.
+
+---
+
+## v3.0.0 — Remediación Integral de Auditoría Enterprise, Fidelidad RouterOS v7 y QA de Mundo Real Completada
+
+- [x] **Ola 1 (`REQ-301..REQ-306`):** Ciclo de vida streaming DNS-fijado en `undici` y bloqueo IPv6 SSRF fail-closed, aislamiento `AbortError` en circuit breaker, normalización SNI/Host IPv6 RFC 6066, HTTP `Origin` `403` + `/healthz` GET/HEAD con CIDR y rate-limit, consistencia rol-scope en los 4 roles RBAC, guardia solo-lectura de `41` rutas/`44` verbos + filtros en `ip/route`/`ipv6/route` + desacoplamiento `MIKROTIK_ALLOW_SYMLINKS`, fiabilidad OTLP stdio y CLI (`_npx`, Codex TOML, Antigravity, logger `BigInt`) y compuerta Mode 1 Tool-Poisoning `29/10/6`.
+- [x] **Ola 2 (`REQ-307..REQ-311`):** `remote_syslog_siem` multi-regla OR + limpieza post-desarme + `CIS-1.15` endurecido, intersección de esquema en `DELETE` Safe Mode + `NON_RECONSTRUCTIBLE_DELETE` + re-armado del scheduler + `MutationPlanner` vinculado al principal, `CIS-1.06` fail-closed (`management_cidr`) + evaluadores CIS endurecidos + guardia `> 4 KiB` en golden baselines, mejoras v7 (BGP con punto, RPKI, IPsec, NVD, SFP, sondas, tasas Conntrack+IPv6) y widgets WCAG 2.1 AA con estados vacíos, arcos SVG bidireccionales y lienzo claro.
+- [x] **Ola 3 (`REQ-312..REQ-313`):** Proveedor Promptfoo Node offline real (`$0`, `ai-evals/mcpOfflineProvider.mjs`) conectado a `Makefile`/CI, `scripts/qa-docker-smoke.sh` (`HEALTHCHECK` HTTP+stdio real + HTTPS interno), sondas `tools/call` en ZAP, aserciones endurecidas en Slowloris y Karate RBAC, Playwright E2E ampliado (+11 chequeos), BATS (`51/51`), captura `chr-7.18.2-nominal.json` ampliada, suites reales CLI/PTY/HTTP/29-tools/syslog UDP+TCP (`60/60` archivos Vitest, `346/346` tests, `75/75` archivos `>= 95%`) y `annotations.ts` reincorporado en `stryker.config.json`.
+- [x] **Ola 4 (`REQ-314`):** Limpieza de gobernanza Thin-Repo QA-11X v3.27, paridad documental 1:1 EN/ES (`docs/TOOLS_REFERENCE.es.md` expandido 1:1 con EN), sincronización de 6 manifiestos a `3.0.0` con `BREAKING CHANGES`, permisos `0700`/`0600` en `.local-lab` y regeneración de Graphify AST + SBOM CycloneDX 1.5.
+
+---
+
+## v3.1.0+ — Exploración Futura
+
+- [ ] Nuevos dominios en `mikrotik_inspect_modern_v7`: DNS-over-HTTPS (`DoH`), tablas de ruteo `VRF` y descubrimiento de vecinos IPv6 / SLAAC (`IPv6 ND`).
+- [ ] Paridad completa de reglas firewall IPv6 dentro de `CIS-1.16` y `CIS-3.10`.
 - [ ] Autenticación mutua TLS (mTLS) nativa con certificados de cliente contra endpoints REST RouterOS v7.
+- [ ] Rotación dinámica externa de llaves públicas JWKS / OIDC para verificación JWT en Streamable HTTP.
 - [ ] Orquestación programada de ventanas de mantenimiento multi-router con oleadas de dependencia y compuertas de telemetría post-cambio.

@@ -6,12 +6,13 @@ setup() {
   REPO_ROOT="$(cd "${BATS_TEST_DIRNAME}/.." && pwd)"
 }
 
-@test "Task 14: enterprise governance files, shared certify-11x.sh orchestrator and design spec exist" {
+@test "REQ-314: enterprise governance files, shared certify-11x.sh orchestrator and Thin-Repo v3.27 cleanup" {
   [ -f "${REPO_ROOT}/.github/CODEOWNERS" ]
-  [ -x "${REPO_ROOT}/.agents/scripts/certify_task_completion.sh" ]
+  [ ! -e "${REPO_ROOT}/.agents/scripts/certify_task_completion.sh" ]
+  [ ! -e "${REPO_ROOT}/AUDITORIA_DEBATE.md" ]
   [ -x "${REPO_ROOT}/scripts/certify-11x.sh" ]
+  [ -x "${REPO_ROOT}/scripts/publicar-mcp.sh" ]
   [ -x "${REPO_ROOT}/scripts/generar-sbom-cyclonedx.sh" ]
-  grep -q 'scripts/certify-11x\.sh' "${REPO_ROOT}/.agents/scripts/certify_task_completion.sh"
   [ -f "${REPO_ROOT}/GEMINI_EXTENSION.es.md" ]
   [ -f "${REPO_ROOT}/docs/superpowers/specs/2026-12-08-mcp-mikrotik-rest-v140-design.md" ]
   [ ! -e "${REPO_ROOT}/docs/superpowers/specs/2026-12-06-mcp-mikrotik-rest-design.md" ]
@@ -95,7 +96,7 @@ setup() {
     const fs = require("node:fs");
     const path = require("node:path");
     const root = process.argv[1];
-    const skipRoot = new Set(["AGENTS.md", "CLAUDE.md", "implementacion.md", "AUDITORIA_DEBATE.md"]);
+    const skipRoot = new Set(["AGENTS.md", "CLAUDE.md", "implementacion.md"]);
     const dirs = [root, path.join(root, "docs")];
     const errors = [];
     for (const dir of dirs) {
@@ -177,16 +178,13 @@ setup() {
 
 @test "REQ-313: verify-governance.mjs fails closed on manifest version drift, stale doc claims, missing CHANGELOG heading, and >100-char server description" {
   local copy_dir="${BATS_TEST_TMPDIR}/gov-copy"
-  mkdir -p "${copy_dir}/.agents/scripts" "${copy_dir}/.claude-plugin" "${copy_dir}/.github" "${copy_dir}/architecture" "${copy_dir}/docs" "${copy_dir}/scripts" "${copy_dir}/assets"
+  mkdir -p "${copy_dir}/.agents" "${copy_dir}/.claude-plugin" "${copy_dir}/.github" "${copy_dir}/architecture" "${copy_dir}/docs" "${copy_dir}/scripts" "${copy_dir}/assets"
   cp -a "${REPO_ROOT}/.qa-11x.json" "${REPO_ROOT}/AGENTS.md" "${REPO_ROOT}/package.json" "${REPO_ROOT}/server.json" \
     "${REPO_ROOT}/gemini-extension.json" "${REPO_ROOT}/GEMINI_EXTENSION.md" "${REPO_ROOT}/GEMINI_EXTENSION.es.md" \
     "${REPO_ROOT}/README.md" "${REPO_ROOT}/README.es.md" "${REPO_ROOT}/CHANGELOG.md" "${REPO_ROOT}/CHANGELOG.es.md" \
     "${REPO_ROOT}/TESTING.md" "${REPO_ROOT}/TESTING.es.md" "${REPO_ROOT}/SECURITY.md" "${REPO_ROOT}/SECURITY.es.md" \
     "${REPO_ROOT}/ROADMAP.md" "${REPO_ROOT}/ROADMAP.es.md" "${copy_dir}/"
   cp -a "${REPO_ROOT}/.agents/boundaries.json" "${copy_dir}/.agents/"
-  if [ -f "${REPO_ROOT}/.agents/scripts/certify_task_completion.sh" ]; then
-    cp -a "${REPO_ROOT}/.agents/scripts/certify_task_completion.sh" "${copy_dir}/.agents/scripts/"
-  fi
   cp -a "${REPO_ROOT}/.claude-plugin/plugin.json" "${REPO_ROOT}/.claude-plugin/marketplace.json" "${copy_dir}/.claude-plugin/"
   cp -a "${REPO_ROOT}/.github/CODEOWNERS" "${copy_dir}/.github/"
   cp -a "${REPO_ROOT}/architecture/mcp-mikrotik-rest.calm.json" "${copy_dir}/architecture/"

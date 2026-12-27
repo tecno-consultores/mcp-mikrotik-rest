@@ -15,11 +15,11 @@
 
 ## Conformance Matrix
 
-| REQ-ID  | Priority | Status | Implementation                     | Verification Test                                           | Notes                           |
-| ------- | -------- | ------ | ---------------------------------- | ----------------------------------------------------------- | ------------------------------- |
-| REQ-201 | MUST     | PASS   | `src/mcp/prompts.ts:L24`           | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L84`  | SEC-17 prompt neutralization    |
-| REQ-202 | MUST     | PASS   | `src/security/ssrfGuard.ts:L223`   | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L90`  | DNS-pinned undici Agent         |
-| REQ-203 | MUST     | PASS   | `src/security/rbac.ts:L563`        | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L127` | JWT role-scope cross-check      |
-| REQ-204 | MUST     | PASS   | `src/server.ts:L930`               | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L169` | Public URL Host equality        |
-| REQ-205 | MUST     | PASS   | `ai-evals/promptfooconfig.yaml:L1` | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L218` | Mode 1 & Mode 2 offline evals   |
-| REQ-206 | MUST     | PASS   | `docker-compose.qa.yml:L6`         | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L276` | Capture parity & pinned digests |
+| REQ-ID  | Priority | Status | Implementation                       | Verification Test                                           | Notes                                         |
+| ------- | -------- | ------ | ------------------------------------ | ----------------------------------------------------------- | --------------------------------------------- |
+| REQ-201 | MUST     | PASS   | `src/mcp/prompts.ts:L50`             | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L87`  | SEC-17 prompt neutralization                  |
+| REQ-202 | MUST     | PASS   | `src/security/ssrfGuard.ts:L250`     | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L94`  | DNS-pinned undici Agent (streaming-safe v3.0) |
+| REQ-203 | MUST     | PASS   | `src/security/rbac.ts:L601`          | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L146` | JWT & scoped-file role-scope cross-check      |
+| REQ-204 | MUST     | PASS   | `src/server.ts:L1033`                | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L190` | Public URL Host & Origin equality             |
+| REQ-205 | MUST     | PASS   | `ai-evals/mcpOfflineProvider.mjs:L1` | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L223` | Mode 1 (29/10/6) & Mode 2 real offline evals  |
+| REQ-206 | MUST     | PASS   | `docker-compose.qa.yml:L6`           | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L270` | Capture parity & unified pinned digests       |

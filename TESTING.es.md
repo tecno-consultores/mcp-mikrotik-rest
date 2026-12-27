@@ -8,24 +8,25 @@
 
 ## Compuertas y Umbrales de Calidad
 
-| Compuerta                                  | Herramienta                                                               | Umbral                                                                                                                                        | Modo           |
-| ------------------------------------------ | ------------------------------------------------------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
-| Tipado estricto                            | `tsc -p tsconfig.typecheck.json --noEmit`                                 | `0` errores (`strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`)                                                              | Docker Offline |
-| Análisis estático y complejidad            | `eslint --max-warnings 0` (`src/`, `tests/`, `scripts/`, `test/`)         | `0` errores, `0` warnings, `complexity <= 5`, `sonarjs/cognitive-complexity <= 5`, `max-params <= 4`, `max-depth <= 3`                        | Docker Offline |
-| Formato                                    | `prettier --check`                                                        | `100%` conforme en `.ts`, `.mjs`, `.json`, `.yml`, `.md`                                                                                      | Docker Offline |
-| Pruebas Unitarias, Seguridad e Integración | `vitest run --coverage` (`v8`, `perFile: true`)                           | `perFile` `>= 95%` statements/branches/functions/lines en todos los archivos `src/` medidos (`100%` funciones)                                | Docker Offline |
-| Pruebas de Mutación Repo Completo          | `stryker run` (`@stryker-mutator/vitest-runner`) — **72 archivos `src/`** | `MSI >= 80%` (`break: 80`, `perTest`, `ignoreStatic: true`, sin mutadores excluidos, caché incremental)                                       | Docker Offline |
-| Scripts Bash, Empaquetado y Paridad        | `Dockerfile.qa` `qa-bash` (`shellcheck` + `bats test/*.bats`)             | `0` warnings ShellCheck (`scripts/*.sh` + `.agents/scripts/*.sh`) + todas las suites BATS aprobadas (`bash`/`zsh`/`fish`/`node` y gobernanza) | Docker Offline |
-| Widgets E2E en Navegador y Accesibilidad   | `Dockerfile.qa` `qa-e2e` (Chromium Headless + `axe-core`)                 | `22/22` ejecuciones Chromium (`readMikrotikResource` vivo, XSS, `0` WCAG 2.1 AA, CSP SHA-256, filtros, teclado, `iframe`)                     | Docker Offline |
-| Contratos BDD Caja Negra                   | Karate `2.1.4` (`test/api_test.feature` sobre SUT HTTP en vivo)           | `15/15` escenarios HTTP aprobados (`/healthz`, `200`/`401`/`403`/`405`/`415`/`429`, RBAC, RFC 9728)                                           | Docker Offline |
-| Carga, Estrés y Rate-Limit                 | `node test/load-test.mjs`                                                 | `100/100` concurrentes JSON-RPC con payload verificado OK, `0` 5xx, `p95 <= 500ms`, `429 Retry-After`                                         | Docker Offline |
-| DAST Activo OWASP y ZAP Bloqueante         | `node test/dast-audit.mjs` + `zap.yaml` (compuerta CI `make qa-zap`)      | `14/14` sondas OWASP (incl. XFF no confiable y `Host: evil.example`) + ZAP 2.15 `onFail: error` y chequeo JSON `riskcode >= 2`                | Docker Offline |
-| Inyección de Caos                          | `node test/chaos-test.mjs` (cero `docker.sock` / cero `pumba`)            | `5/5` escenarios de fallo: blackhole TLS (`<= 2000ms`), partición de flota, circuit breaker, rollback por timeout en Safe Mode                | Docker Offline |
-| Smoke Contenedor Local                     | `docker build` + `--read-only --cap-drop=ALL --network none`              | Imagen local no-root `UID 10001` (`2.0.0`), HTTP vivo `401` + `200 tools/list` + `GET /healthz` `200` + `HEALTHCHECK` salida `0`              | Docker         |
-| Empaquetado y Smoke `.tgz`                 | `npm pack --dry-run` + extracción + symlink CLI                           | `dist/cli.js`, `assets/SKILL.md` (`< 20 KB`), `README.md` incluidos; sin `src/`, `implementacion.md` ni `*.map`                               | Docker Offline |
-| Seguridad SCA, IaC, Secretos y SBOM        | `pnpm audit --prod --audit-level=high` + Trivy FS + CycloneDX `1.5` SBOM  | `0` CVEs/misconfigs/secretos HIGH/CRITICAL (incl. `.agents/scripts` y `.env*` rastreados) + `reports/sbom.cdx.json` offline                   | Docker         |
-| Arquitectura y Topología AST               | FINOS CALM (`mcp-mikrotik-rest.calm.json`) + Graphify AST + 6 manif.      | Grafo CALM `2.0.0` válido (7 controles), `0` ciclos AST + paridad SemVer/`@version`/`mcpName` en 6 manifiestos (`npmjs`-only)                 | Docker Offline |
-| Validación en Hardware/CHR Real            | `scripts/live-chr-suite.mjs` (`--self-test-mock` + laboratorio CHR)       | `38/38` escenarios automatizados (`place-before`, multi-paso LIFO, `/console/inspect`, `remote_syslog_siem`, CIS, SARIF, OTLP, RBAC, Ed25519) | Docker Lab     |
+| Compuerta                                  | Herramienta                                                                    | Umbral                                                                                                                                        | Modo           |
+| ------------------------------------------ | ------------------------------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------------------------- | -------------- |
+| Tipado estricto                            | `tsc -p tsconfig.typecheck.json --noEmit`                                      | `0` errores (`strict`, `exactOptionalPropertyTypes`, `noUncheckedIndexedAccess`)                                                              | Docker Offline |
+| Análisis estático y complejidad            | `eslint --max-warnings 0` (`src/`, `tests/`, `scripts/`, `test/`, `ai-evals/`) | `0` errores, `0` warnings, `complexity <= 5`, `sonarjs/cognitive-complexity <= 5`, `max-params <= 4`, `max-depth <= 3`                        | Docker Offline |
+| Formato                                    | `prettier --check`                                                             | `100%` conforme en `.ts`, `.mjs`, `.json`, `.yml`, `.md`                                                                                      | Docker Offline |
+| Pruebas Unitarias, Seguridad e Integración | `vitest run --coverage` (`v8`, `perFile: true`)                                | `60/60` archivos, `346/346` tests, `perFile >= 95%` statements/branches/functions/lines en los `75/75` archivos `src/` medidos                | Docker Offline |
+| Evaluaciones IA Offline (`$0`)             | `node ai-evals/run-offline-evals.mjs` (`ai-evals/mcpOfflineProvider.mjs`)      | `4/4` escenarios LLM/MCP reales sobre `dist/` (`LLM01`/`LLM02`/`LLM06`/`LLM07`, prohíbe `provider: echo`)                                     | Docker Offline |
+| Pruebas de Mutación Repo Completo          | `stryker run` (`@stryker-mutator/vitest-runner`) — **75 archivos `src/`**      | `MSI >= 80%` (`break: 80`, `perTest`, `ignoreStatic: true`, incluye `annotations.ts`, sin mutadores excluidos, caché incremental)             | Docker Offline |
+| Scripts Bash, Empaquetado y Paridad        | `Dockerfile.qa` `qa-bash` (`shellcheck` + `bats test/*.bats`)                  | `0` warnings ShellCheck (`scripts/*.sh`) + `51/51` tests BATS aprobados (`bash`/`zsh`/`fish`/`node`, topología compose y gobernanza)          | Docker Offline |
+| Widgets E2E en Navegador y Accesibilidad   | `Dockerfile.qa` `qa-e2e` (Chromium Headless + `axe-core`)                      | `33/33` ejecuciones Chromium (`readMikrotikResource` vivo, XSS, `0` WCAG 2.1 AA, CSP SHA-256, SVG curvo, 360px/claro, `iframe`)               | Docker Offline |
+| Contratos BDD Caja Negra                   | Karate `2.1.4` (`test/api_test.feature` sobre SUT HTTP en vivo)                | `15/15` escenarios HTTP aprobados (`GET`/`HEAD /healthz`, `200`/`401`/`403`/`405`/`415`/`429`, RBAC estricto `-32600`, RFC 9728)              | Docker Offline |
+| Carga, Estrés y Rate-Limit                 | `node test/load-test.mjs`                                                      | `100/100` concurrentes JSON-RPC con payload verificado OK, `0` 5xx, `p95 <= 500ms`, `429 Retry-After`                                         | Docker Offline |
+| DAST Activo OWASP y ZAP Bloqueante         | `node test/dast-audit.mjs` + `zap.yaml` (compuerta CI `make qa-zap`)           | `14/14` sondas OWASP (incl. Slowloris acotado, XFF y `Host: evil.example`) + ZAP 2.15 (sondas `tools/call`, `onFail: error`, `risk >= 2`)     | Docker Offline |
+| Inyección de Caos                          | `node test/chaos-test.mjs` (cero `docker.sock` / cero `pumba`)                 | `5/5` escenarios de fallo: blackhole TLS (`<= 2000ms`), partición de flota, circuit breaker, rollback por timeout en Safe Mode                | Docker Offline |
+| Smoke Contenedor Local                     | `scripts/qa-docker-smoke.sh` (`UID 10001`, `--read-only`, `--cap-drop=ALL`)    | `CMD` stdio por defecto + `Dockerfile` `HEALTHCHECK` (HTTP y stdio) + HTTPS interno contra RouterOS mock (`3.0.0`)                            | Docker         |
+| Empaquetado y Smoke `.tgz`                 | `pnpm pack` + extracción + symlink CLI                                         | `dist/cli.js`, `assets/SKILL.md` (`< 20 KB`), `README.md` incluidos; sin `src/`, `implementacion.md` ni `*.map`                               | Docker Offline |
+| Seguridad SCA, IaC, Secretos y SBOM        | `pnpm audit --prod --audit-level=high` + Trivy FS + CycloneDX `1.5` SBOM       | `0` CVEs/misconfigs/secretos HIGH/CRITICAL (incl. `scripts/` y `.env*` rastreados) + `reports/sbom.cdx.json` offline                          | Docker         |
+| Arquitectura y Topología AST               | FINOS CALM (`mcp-mikrotik-rest.calm.json`) + Graphify AST + 6 manif.           | Grafo CALM `3.0.0` (`QA-11X v3.27`) válido (7 controles), `0` ciclos AST + paridad SemVer/`@version`/`mcpName` en 6 manifiestos (`npmjs`)     | Docker Offline |
+| Validación en Hardware/CHR Real            | `scripts/live-chr-suite.mjs` (`--self-test-mock` + laboratorio CHR)            | `38/38` escenarios automatizados (`place-before`, multi-paso LIFO, `/console/inspect`, `remote_syslog_siem`, CIS, SARIF, OTLP, RBAC, Ed25519) | Docker Lab     |
 
 ---
 
@@ -51,18 +52,20 @@ Todas las interacciones RouterOS v7 se validan herméticamente sin red externa m
 - `tests/unit/changeBlueprintsAndCisRemediation.test.ts`, `tests/integration/cisRemediationRoundtripAndSyslog.test.ts` — Los 9 blueprints tipados (`remote_syslog_siem` con envío real UDP syslog RFC3164/RFC5424), validación pre-vuelo, concurrencia mutex por router y auto-remediación CIS de ciclo completo.
 - `tests/unit/complianceExport.test.ts`, `tests/unit/modernV7AndCerts.test.ts`, `tests/unit/signedBaselineAndCompactQuery.test.ts`, `tests/unit/cliLifecycle.test.ts`, `tests/unit/mcpProtocol2026.test.ts` — Exportación SARIF/RoSGrid, TLS `/certificate` y `modernV7`, líneas base firmadas (`save_golden_snapshot` fail-closed), CLI compatible con JSONC (`21` clientes IDE, `doctor --strict`, `upgrade` en vivo, `completion`), y `25 RO + 4 Mut = 29` tools + `5/6` recursos + `9/10` prompts + `outputValidator`.
 - `tests/unit/perFileCoverageGaps.test.ts`, `tests/unit/liveRouterOsFidelityAndBranch95.test.ts`, `tests/unit/mutationHardeningV140.test.ts`, `tests/unit/mutationKillPassV140.test.ts`, `tests/unit/mutationKillPass2V140.test.ts`, `tests/unit/mockRouterOsFidelity.test.ts`, `tests/integration/realTimeoutsAndSockets.test.ts` — Cierre de cobertura `perFile >= 95%` en las 4 métricas (`100%` funciones), fidelidad estricta RouterOS `7.21.5`/`7.25.2`, eliminación de mutantes (`MSI >= 80%` global sin aserciones artificiales) y arneses reales de sockets/timeouts/UDP/OTLP.
-- `tests/integration/mcpE2e.test.ts`, `tests/integration/corporateDiagnosticWorkflow.test.ts`, `tests/integration/mcpHttpRbacAndElicitation.test.ts`, `tests/integration/wave5RealWorldContracts.test.ts`, `tests/integration/liveChrSelfTest.test.ts` — E2E MCP completo (`stdio` + HTTP + RBAC/JWT + elicitation + OTLP), `/healthz`, TLS SNI real, desconexión TCP real `CLIENT_DISCONNECTED` en `HALF_OPEN`, subproceso HTTP real ante `SIGTERM`, subproceso CLI `upgrade`, las 29 herramientas MCP, flujo corporativo de 7 etapas y auto-prueba mock `38/38` de `live-chr-suite`.
-- `tests/e2e/uiWidgets.playwright.mjs` — 22 ejecuciones en Chromium headless + `axe-core` sobre HTML real de `readMikrotikResource` + payloads XSS (WCAG 2.1 AA, CSP SHA-256, filtro router, `.edge-dimmed`, `WARN`/paginación expandir/colapsar, `<details>`, navegación por teclado e `iframe sandbox="allow-scripts"` `postMessage`, vía `make qa-e2e`).
-- `test/` (`api_test.feature`, `start-bdd-fixture.mjs`, `load-test.mjs`, `dast-audit.mjs`, `chaos-test.mjs`, `test_*.bats`) — Karate 2.1.4 BDD (`15/15`), Carga/Estrés (`100/100`), DAST OWASP activo (`14/14`), Caos (`5/5`) y suites BATS (`test_publicar-mcp`, `test_smoke-npmjs-install`, `test_qa_compose_topology`, `test_docs_and_governance_parity`, `test_shell_completions`, `test_maintenance_scripts`, `test_security_scripts`).
+- `tests/integration/mcpE2e.test.ts`, `tests/integration/corporateDiagnosticWorkflow.test.ts`, `tests/integration/mcpHttpRbacAndElicitation.test.ts`, `tests/integration/wave5RealWorldContracts.test.ts`, `tests/integration/wave1AuditP0SecurityAndCli.test.ts`, `tests/integration/wave2SafeModeSyslogCisServices.test.ts`, `tests/integration/wave3RealWorldSuites.test.ts`, `tests/integration/liveChrSelfTest.test.ts` — E2E MCP completo (`stdio` + HTTP + RBAC/JWT + elicitation + OTLP), `GET`/`HEAD /healthz`, HTTP `Origin` `403`, TLS SNI real, desconexión TCP real `CLIENT_DISCONNECTED`, drenaje HTTP `SIGTERM`, `dist/cli.js` real en los 9 subcomandos + PTY `QA-CLI-TTY-01`, barrido SDK de las 29 tools / 10 prompts / 6 resources, entrega real de syslog UDP y TCP con reglas OR, paridad viva de `chr-7.18.2-nominal.json`, flujo corporativo de 7 etapas y auto-prueba mock `38/38` de `live-chr-suite`.
+- `tests/unit/annotationsMatrix.test.ts`, `tests/unit/wave3CoreMutationHardening.test.ts`, `tests/unit/wave3ServicesCliMutationHardening.test.ts` — Matriz exacta de `TOOL_ANNOTATIONS` de las 29 herramientas y suites rápidas de endurecimiento de mutación núcleo.
+- `tests/e2e/uiWidgets.playwright.mjs` — 33 ejecuciones en Chromium headless + `axe-core` sobre HTML real de `readMikrotikResource` + payloads XSS (WCAG 2.1 AA, CSP SHA-256, bloqueo CSP negativo de `<script>` sin hash, filtros combinados router+PoE con filas de estado vacío, aristas SVG bidireccionales curvas, límite exacto 50 + `aria-expanded`, lienzo claro, axe post-interacción en 360px/claro e `iframe sandbox="allow-scripts"` con origen `document.referrer` en `postMessage`, vía `make qa-e2e`).
+- `ai-evals/` (`promptfooconfig.yaml`, `mcpOfflineProvider.mjs`, `run-offline-evals.mjs`) — Proveedor Node offline real (`$0`) ejecutando `dist/` compilado, guardias, redactor, lista blanca SSRF y verificación anti Tool-Poisoning `29/10/6` (`make qa-ai-evals`).
+- `test/` (`api_test.feature`, `start-bdd-fixture.mjs`, `load-test.mjs`, `dast-audit.mjs`, `chaos-test.mjs`, `test_*.bats`) — Karate 2.1.4 BDD (`15/15`), Carga/Estrés (`100/100`), DAST OWASP activo (`14/14`), Caos (`5/5`) y `51` pruebas BATS (`test_publicar-mcp`, `test_smoke-npmjs-install`, `test_qa_compose_topology`, `test_docs_and_governance_parity`, `test_shell_completions`, `test_maintenance_scripts`, `test_security_scripts`).
 
 ---
 
-## Alcance de Mutación Stryker en Todo el Repositorio (72 Archivos, `MSI >= 80%`)
+## Alcance de Mutación Stryker en Todo el Repositorio (75 Archivos, `MSI >= 80%`)
 
-`stryker.config.json` muta el árbol completo `src/**/*.ts` (**72 archivos fuente**, excluyendo únicamente tipos declarativos, anotaciones estáticas, catálogo CIS estático y esquemas JSON estáticos, sin mutadores excluidos):
+`stryker.config.json` muta el árbol completo `src/**/*.ts` (**75 archivos fuente**, incluyendo `src/mcp/tools/annotations.ts` y `src/mcp/outputSchemas.ts`, excluyendo únicamente tipos declarativos y catálogo CIS estático, sin mutadores excluidos):
 
 - `vitest.stryker.config.ts` ejecuta con `pool: 'threads', isolate: false`, `coverageAnalysis: "perTest"`, `ignoreStatic: true`, `incremental: true` (`.agents/.cache/stryker/incremental.json`) y `thresholds.break: 80`.
-- Compuerta verificada en todo el repositorio: **`MSI >= 80%`** en los 72 archivos (`src/security/`, `src/mikrotik/`, `src/services/`, `src/mcp/`, `src/cli/`, `src/utils/`).
+- Compuerta verificada: **`MSI >= 80%`** sobre el árbol `src/` (`src/security/`, `src/mikrotik/`, `src/services/`, `src/mcp/`, `src/cli/`, `src/utils/`).
 
 ---
 
@@ -72,10 +75,11 @@ Todas las interacciones RouterOS v7 se validan herméticamente sin red externa m
 # Refresco AST Graphify y auditoría topológica (.agents/boundaries.json, 0 ciclos)
 make qa-graph
 
-# Validación offline completa (lint, format, unit perFile >=95%, bats, bdd, e2e, perf, dast, chaos, pack, gobernanza)
+# Validación offline completa (lint, format, unit perFile >=95%, ai-evals, bats, bdd, e2e, perf, dast, chaos, docker, pack, sbom, gobernanza)
 make qa-all
 
 # Capas individuales Enterprise
+make qa-ai-evals
 make qa-bats
 make qa-e2e
 make qa-bdd
@@ -87,13 +91,13 @@ make qa-docker
 make qa-sbom
 make sync-governance
 
-# Pruebas de mutación Stryker (72 archivos src/, MSI >= 80%)
+# Pruebas de mutación Stryker (75 archivos src/, MSI >= 80%)
 make qa-mutation
 
 # Auditoría de dependencias + Trivy IaC/secretos/CVE
 make qa-security
 
-# Certificación Enterprise completa (orquestador POSIX/Docker compartido; también invocado por .agents/scripts/certify_task_completion.sh)
+# Certificación Enterprise completa (orquestador POSIX/Docker compartido)
 make certify
 # O directamente sin GNU make:
 bash ./scripts/certify-11x.sh

@@ -6,6 +6,7 @@
 - **Spec-ID:** SPEC-V202-UPDATE-CHECK
 - **Status:** APPROVED
 - **Lifecycle:** IMPLEMENTED
+- **Released-in:** `v2.1.0` (historical filename `v202-*` preserved for traceability)
 - **Origin:** FORWARD
 - **Standard:** QA-11X v3.24 (Enterprise)
 - **Scope:** `src/security/ssrfGuard.ts`, `src/cli/updateCheck.ts`, `src/cli/doctor.ts`, `src/cli/upgrade.ts`, `tests/unit/updateCheck.test.ts`

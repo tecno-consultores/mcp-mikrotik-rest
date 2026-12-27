@@ -3,7 +3,7 @@ name: mikrotik-noc-operator
 description: Zero-trust NOC operator runbook for MikroTik RouterOS v7.13+ fleets via @sinfallas/mcp-mikrotik-rest HTTPS REST MCP server (29 tools: 25 RO + 4 Mut, 9/10 SOPs, 5/6 resources, 9 blueprints, 9 CLI commands, multi-step Safe Mode 60s).
 ---
 
-# MikroTik RouterOS v7 NOC Operator Skill (`@sinfallas/mcp-mikrotik-rest` v2.0.0)
+# MikroTik RouterOS v7 NOC Operator Skill (`@sinfallas/mcp-mikrotik-rest` v3.0.0)
 
 ## 1. Zero-Trust Operating Principles
 
@@ -28,7 +28,7 @@ description: Zero-trust NOC operator runbook for MikroTik RouterOS v7.13+ fleets
    - DDoS/CGNAT: `mikrotik_detect_traffic_anomalies` (`conntrack.utilization_pct` IPv4+IPv6 + `threshold_packets` / `threshold_pps`).
    - ISP services: `mikrotik_inspect_isp_services` (`ppp_bras`, `ipam_pools`, `qos_queues`, `switching_rogue_dhcp`, `sdwan_tunnels`, `wifi_rf`).
 8. **Universal Guarded Query & Schema Discovery:**
-   - Use `mikrotik_query_readonly` with `proplist`, `offset`, and `compact: true` (strips volatile live counters while enforcing all 5 security barriers: 35 denylisted paths, 35 verbs + 12 prefixes, 100-row cap across 11 high-cardinality tables, 28-substring `[REDACTED]`).
+   - Use `mikrotik_query_readonly` with `proplist`, `offset`, and `compact: true` (strips volatile live counters while enforcing all 5 security barriers: 41 denylisted paths, 44 verbs + 12 prefixes, 100-row cap across 11 high-cardinality tables with mandatory filters on `ip/route`, `ipv6/route`, `routing/route`, and `ip/firewall/connection`, 28-substring `[REDACTED]`).
    - Use `mikrotik_inspect_menu_schema` (`/rest/console/inspect` with per-router 1h TTL LRU cache + offline `7.13..7.25+` compatibility fallback on HTTP `403`) to verify exact RouterOS attribute names (`address` vs `available-from`, etc.) without exposing `/console` in generic queries.
 
 ## 3. Compliance, CVE, Signed Drift & Export Workflows
@@ -46,9 +46,9 @@ When mutations are authorized:
 1. **Inspect Blueprints & Plan First:** Read `mikrotik://mutation/blueprints` and call `mikrotik_plan_network_change` in one of 3 modes:
    - **Classic:** single `ros_path` + `http_method` (`PUT`/`PATCH`/`DELETE`/`POST`) + `payload`.
    - **Multi-Step (`1..10` ops):** ordered `steps[]` array with LIFO `:do { ... } on-error={}` rollback wrapping, idempotent nested `:if` + ascending multi-DELETE `place-before=*NEXT_ID` restoration on ordered firewall/routing/queue tables.
-   - **Typed Blueprints (9):** `firewall_address_list_entry`, `wireguard_peer_onboard`, `vlan_interface_provision`, `nat_port_forward`, `bgp_peer_admin_state`, `dhcp_static_lease`, `dns_static_record`, `ntp_client_hardening`, `remote_syslog_siem`.
-   - Every plan runs pre-flight `/rest/console/inspect` schema validation and accepts optional `verify_ping_target` (bounded `/rest/ping` check before disarming rollback).
-2. **CIS Auto-Remediation:** Run `mikrotik_plan_cis_remediation` (requires both `mikrotik:audit` and `mikrotik:mutate` scopes) to translate failed CIS controls (`1.04`, `1.05`, `1.06`, `1.09`, `1.10`, `1.14`, `1.15`, `1.16`, `2.10`, `3.03`, `3.10`, etc.) into version-aware (`7.13–7.23` vs `>= 7.24`) Safe Mode proposals while separating protected menus (`user`, `certificate`, `routerboard`, `ip/ssh`) into `manual_only_directives`.
+   - **Typed Blueprints (9):** `firewall_address_list_entry`, `wireguard_peer_onboard`, `vlan_interface_provision`, `nat_port_forward`, `bgp_peer_admin_state`, `dhcp_static_lease`, `dns_static_record`, `ntp_client_hardening`, `remote_syslog_siem` (multi-rule OR per topic with post-disarm prefix cleanup).
+   - Every plan runs pre-flight `/rest/console/inspect` schema validation, binds proposals to the planning `principal_id`, and accepts optional `verify_ping_target` (bounded `/rest/ping` check before disarming rollback).
+2. **CIS Auto-Remediation:** Run `mikrotik_plan_cis_remediation` (requires both `mikrotik:audit` and `mikrotik:mutate` scopes; pass explicit `management_cidr` for `CIS-1.06`) to translate failed CIS controls (`1.04`, `1.05`, `1.06`, `1.09`, `1.10`, `1.14`, `1.15`, `1.16`, `2.01..2.03`, `2.10`, `3.03`, `3.10`, etc.) into version-aware (`7.13–7.23` vs `>= 7.24`) Safe Mode proposals while separating protected menus (`user`, `certificate`, `routerboard`, `ip/ssh`) into `manual_only_directives`.
 3. **Human Review & Optional Dry-Run:** Present `before_state`, `planned_payload`, and `rollback_script_preview` to the human operator. Validate optionally via `mikrotik_apply_planned_change(..., dry_run=true)` without consuming the proposal.
 4. **Apply Safely:** Execute `mikrotik_apply_planned_change` (`safemode_seconds: 10..300`, default `60`). Arms router-clock `/system/scheduler` (`policy="read,write,policy,test"`), executes all steps (with active LIFO REST compensation on HTTP `4xx`), verifies `/rest/system/identity` + optional `verify_ping_target`, and disarms on success—or reports `SAFE_MODE_ALREADY_REVERTED` / `SAFE_MODE_ROLLBACK_TRIGGERED` on timeout/outage.
 5. **Targeted Operations:** Preview `mikrotik_reconnect_pppoe_session(..., confirm=false)` before `confirm=true`.

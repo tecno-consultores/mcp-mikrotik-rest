@@ -3,8 +3,7 @@
 # Copyright (C) 2026 Tecno Consultores
 #
 # Shared POSIX/Docker QA-11X Enterprise Certification Orchestrator (Rule Zero).
-# Requires zero GNU make on the host; invoked by both Makefile (`certify`)
-# and `.agents/scripts/certify_task_completion.sh`.
+# Requires zero GNU make on the host; invoked by Makefile (`certify`) or directly.
 
 LC_ALL=C
 set -euo pipefail

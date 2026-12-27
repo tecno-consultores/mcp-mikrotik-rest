@@ -24,7 +24,7 @@ function readRepoJson(relPath: string): Record<string, unknown> {
   return JSON.parse(readRepoFile(relPath)) as Record<string, unknown>;
 }
 
-describe('Documentation, Governance & Constants Parity (CONS-32, CONS-35, CONS-40)', () => {
+describe('Documentation, Governance & Constants Parity (CONS-32, CONS-35, CONS-40, REQ-314)', () => {
   it('aligns TOOLS_REFERENCE EN/ES strictly with MUTATION_TOOLS and TOOLSET_PROFILES', () => {
     const planCis = MUTATION_TOOLS.find((t) => t.name === 'mikrotik_plan_cis_remediation');
     const applyChange = MUTATION_TOOLS.find((t) => t.name === 'mikrotik_apply_planned_change');
@@ -111,8 +111,20 @@ describe('Documentation, Governance & Constants Parity (CONS-32, CONS-35, CONS-4
       expect(text).toContain('<= 2000ms');
       expect(text).not.toContain('< 200ms');
       expect(text).toContain('21');
-      expect(text).not.toContain('UDP/TCP syslog');
+      expect(text).toContain('75');
     }
+
+    // 1:1 H4 section parity between docs/TOOLS_REFERENCE.md and docs/TOOLS_REFERENCE.es.md
+    const countH4 = (rel: string): number =>
+      readRepoFile(rel)
+        .split('\n')
+        .filter((l) => /^#### /.test(l)).length;
+    expect(countH4('docs/TOOLS_REFERENCE.es.md')).toBe(countH4('docs/TOOLS_REFERENCE.md'));
+    expect(countH4('docs/TOOLS_REFERENCE.es.md')).toBe(29);
+
+    // MIKROTIK_ALLOW_SYMLINKS documented in server.json and .env.example
+    expect(readRepoFile('server.json')).toContain('MIKROTIK_ALLOW_SYMLINKS');
+    expect(readRepoFile('.env.example')).toContain('MIKROTIK_ALLOW_SYMLINKS');
 
     const agents = readRepoFile('AGENTS.md');
     expect(agents).toContain('Enterprise QA-11X');
