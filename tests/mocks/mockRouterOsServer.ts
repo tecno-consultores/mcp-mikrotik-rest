@@ -896,12 +896,12 @@ export class MockRouterOsServer {
       await new Promise<void>((resolve) => {
         const timer = setTimeout(resolve, forcedDelay);
         timer.unref();
-        req.once('close', () => {
+        res.once('close', () => {
           clearTimeout(timer);
           resolve();
         });
       });
-      if (req.destroyed || res.destroyed || res.writableEnded) {
+      if (res.destroyed || res.writableEnded) {
         return;
       }
     }

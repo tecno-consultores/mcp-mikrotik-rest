@@ -55,6 +55,30 @@ jobs:
           - 'Authorization: Bearer fake-bdd-fixture-bearer-token-0123456789abcdef'
         data: '{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}'
         responseCode: 200
+      - url: 'http://qa-bdd-sut:8080/mcp'
+        method: 'POST'
+        headers:
+          - 'Content-Type: application/json'
+          - 'Accept: application/json, text/event-stream'
+          - 'Authorization: Bearer fake-bdd-fixture-bearer-token-0123456789abcdef'
+        data: '{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"mikrotik_query_readonly","arguments":{"router_id":"bdd-edge","ros_path":"ip/address","limit":5}}}'
+        responseCode: 200
+      - url: 'http://qa-bdd-sut:8080/mcp'
+        method: 'POST'
+        headers:
+          - 'Content-Type: application/json'
+          - 'Accept: application/json, text/event-stream'
+          - 'Authorization: Bearer fake-bdd-fixture-bearer-token-0123456789abcdef'
+        data: '{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"mikrotik_search_docs","arguments":{"query":"bgp"}}}'
+        responseCode: 200
+      - url: 'http://qa-bdd-sut:8080/mcp'
+        method: 'POST'
+        headers:
+          - 'Content-Type: application/json'
+          - 'Accept: application/json, text/event-stream'
+          - 'Authorization: Bearer fake-bdd-fixture-bearer-token-0123456789abcdef'
+        data: '{"jsonrpc":"2.0","id":5,"method":"tools/call","params":{"name":"mikrotik_get_router_logs","arguments":{"router_id":"bdd-edge","limit":5,"severity_min":"info"}}}'
+        responseCode: 200
   - type: passiveScan-config
     parameters:
       maxAlertsPerRule: 10

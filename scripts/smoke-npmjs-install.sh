@@ -46,7 +46,7 @@ EOF
 esac
 
 PKG_TAG="${1:-latest}"
-NODE_IMAGE="sinfallas/base-node-ionic:26@sha256:4d5e0875682fc64f5063940093a24c422968662fe79a4555fb42fd4ecf1686a4"
+NODE_IMAGE="sinfallas/base-node-ionic:26@sha256:6f47c02a88b79e8123ee461b2098fedc553ab253df81e13f9bb9a21e5a6b2a77"
 QA_UID="$(id -u)"
 QA_GID="$(id -g)"
 

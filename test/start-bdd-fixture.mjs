@@ -117,6 +117,7 @@ async function main() {
     MIKROTIK_ROUTER_ID: 'bdd-edge',
     MIKROTIK_TLS_FINGERPRINT_SHA256: mockServer.fingerprintSha256,
     MIKROTIK_ENABLE_MUTATIONS: 'true',
+    MIKROTIK_OFFLINE: 'true',
     MCP_HTTP_HOST: '0.0.0.0',
     MCP_HTTP_PORT: String(PORT),
     MCP_HTTP_ALLOWED_HOSTS: 'qa-bdd-sut,127.0.0.1,localhost',

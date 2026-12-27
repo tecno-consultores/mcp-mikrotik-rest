@@ -71,7 +71,7 @@ export default tseslint.config(
     },
   },
   {
-    files: ['scripts/**/*.mjs', 'test/**/*.mjs', 'tests/**/*.mjs'],
+    files: ['scripts/**/*.mjs', 'test/**/*.mjs', 'tests/**/*.mjs', 'ai-evals/**/*.mjs'],
     ...tseslint.configs.disableTypeChecked,
     languageOptions: {
       globals: {
@@ -81,6 +81,7 @@ export default tseslint.config(
         console: 'readonly',
         document: 'readonly',
         fetch: 'readonly',
+        getComputedStyle: 'readonly',
         process: 'readonly',
         setTimeout: 'readonly',
         window: 'readonly',

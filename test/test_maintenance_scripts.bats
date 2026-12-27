@@ -83,3 +83,50 @@ EOF
   [ "${status}" -eq 1 ]
   [[ "${output}" == *"Unknown option"* ]]
 }
+
+@test "certify-11x.sh executes all 12 stages and honors --skip-mutation with stubbed docker" {
+  LOG_FILE="${TMP_DIR}/certify.log"
+  cat >"${FAKE_BIN}/docker" <<EOF
+#!/usr/bin/env bash
+printf 'docker %s\n' "\$*" >> "${LOG_FILE}"
+exit 0
+EOF
+  chmod +x "${FAKE_BIN}/docker"
+
+  # Create minimal stub scripts in FAKE_REPO so certify-11x.sh exercises orchestration end-to-end
+  mkdir -p "${FAKE_REPO}/scripts" "${FAKE_REPO}/reports"
+  for s in qa-docker-smoke.sh verificar-secretos.sh auditar-infra.sh generar-sbom-cyclonedx.sh; do
+    cat >"${FAKE_REPO}/scripts/${s}" <<EOF
+#!/usr/bin/env bash
+printf 'script %s\n' "${s}" >> "${LOG_FILE}"
+exit 0
+EOF
+    chmod +x "${FAKE_REPO}/scripts/${s}"
+  done
+
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${REPO_ROOT}/scripts/certify-11x.sh" --skip-mutation
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"run-offline-evals.mjs"* || "$(cat "${LOG_FILE}")" == *"run-offline-evals.mjs"* ]]
+  [[ "${output}" == *"SKIPPED (--skip-mutation)"* ]]
+  grep -Fq 'script qa-docker-smoke.sh' "${LOG_FILE}"
+  grep -Fq 'script generar-sbom-cyclonedx.sh' "${LOG_FILE}"
+  run grep -Fq 'test:mutation' "${LOG_FILE}"
+  [ "${status}" -ne 0 ]
+}
+
+@test "generar-sbom-cyclonedx.sh, qa-docker-smoke.sh, and live-chr-suite.mjs support --help and reject unknown flags" {
+  run bash "${REPO_ROOT}/scripts/generar-sbom-cyclonedx.sh" --help
+  [ "${status}" -eq 0 ]
+  run bash "${REPO_ROOT}/scripts/generar-sbom-cyclonedx.sh" --bogus-flag
+  [ "${status}" -eq 1 ]
+
+  run bash "${REPO_ROOT}/scripts/qa-docker-smoke.sh" --help
+  [ "${status}" -eq 0 ]
+  run bash "${REPO_ROOT}/scripts/qa-docker-smoke.sh" --bogus-flag
+  [ "${status}" -eq 1 ]
+
+  run node "${REPO_ROOT}/scripts/live-chr-suite.mjs" --help
+  [ "${status}" -eq 0 ]
+  run node "${REPO_ROOT}/scripts/live-chr-suite.mjs" --bogus-flag
+  [ "${status}" -eq 1 ]
+}

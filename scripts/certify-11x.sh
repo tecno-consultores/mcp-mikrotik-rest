@@ -76,34 +76,7 @@ compose_run() {
 }
 
 run_docker_smoke() {
-  local expected_ver
-  expected_ver="$(compose_run qa-runner node -p 'require("./package.json").version' | tr -d '\r\n')"
-  docker build -t mcp-mikrotik-rest:qa-smoke .
-  docker run --rm --restart=no --network none --read-only \
-    --tmpfs /tmp:size=32M,noexec,nosuid,nodev \
-    --security-opt=no-new-privileges:true --cap-drop=ALL \
-    mcp-mikrotik-rest:qa-smoke --version | grep -Fx "${expected_ver}"
-  docker run --rm --restart=no --network none --read-only \
-    --security-opt=no-new-privileges:true --cap-drop=ALL \
-    --entrypoint sh mcp-mikrotik-rest:qa-smoke -c 'test "$(id -u)" = "10001"'
-
-  SMOKE_CID="$(docker run -d --rm --network none --read-only \
-    --tmpfs /tmp:size=32M,noexec,nosuid,nodev \
-    --security-opt=no-new-privileges:true --cap-drop=ALL \
-    -e MIKROTIK_HOST="https://192.0.2.1" \
-    -e MIKROTIK_USERNAME="mcp-ro" \
-    -e MIKROTIK_PASSWORD="fake-docker-smoke-pass-012345" \
-    -e MIKROTIK_TLS_FINGERPRINT_SHA256="0000000000000000000000000000000000000000000000000000000000000000" \
-    -e MCP_HTTP_HOST="127.0.0.1" \
-    -e MCP_HTTP_PORT="3000" \
-    -e MCP_HTTP_BEARER_TOKEN="fake-docker-bearer-token-0123456789abcdef" \
-    -e MCP_HTTP_ALLOWED_CIDRS="127.0.0.1/32,::1/128" \
-    mcp-mikrotik-rest:qa-smoke serve --transport http --port 3000 --read-only)"
-
-  docker exec "${SMOKE_CID}" node -e '(async()=>{const u="http://127.0.0.1:3000/mcp";let ok=false;for(let i=0;i<30;i++){try{if((await fetch(u,{method:"POST",headers:{"content-type":"application/json"},body:"{}"})).status===401){ok=true;break;}}catch{}await new Promise(r=>setTimeout(r,150));}if(!ok){console.error("HTTP container never returned 401 on /mcp");process.exit(1);}const a=await fetch(u,{method:"POST",headers:{authorization:"Bearer fake-docker-bearer-token-0123456789abcdef","content-type":"application/json",accept:"application/json, text/event-stream"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/list",params:{}})});const t=await a.text();if(a.status!==200||!t.includes("mikrotik_get_router_health")){console.error("Authenticated /mcp probe failed:",a.status,t.slice(0,200));process.exit(1);}console.log("Docker live HTTP smoke OK (401 unauth + 200 tools/list + UID 10001 read-only)");})().catch(e=>{console.error(e);process.exit(1);})'
-  docker exec "${SMOKE_CID}" node -e 'fetch("http://127.0.0.1:3000/healthz",{method:"GET",signal:AbortSignal.timeout(3000)}).then(async r=>{const j=await r.json();process.exit(r.status===200&&j.status==="ok"?0:1);}).catch(()=>process.exit(1))'
-  docker rm -f "${SMOKE_CID}" >/dev/null 2>&1 || true
-  SMOKE_CID=""
+  bash ./scripts/qa-docker-smoke.sh
 }
 
 run_pack_smoke() {
@@ -165,23 +138,26 @@ run_mutation_gate() {
 
 echo "=== QA-11X Enterprise Certification Pipeline (Rule Zero Ephemeral Docker) ==="
 
-echo "[1/11] Build, Typecheck, ESLint, Prettier & Unit/Integration Suite (perFile >=95%)..."
+echo "[1/12] Build, Typecheck, ESLint, Prettier & Unit/Integration Suite (perFile >=95%)..."
 compose_run qa-runner sh -c 'pnpm run build && pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run test:unit'
 
-echo "[2/11] ShellCheck + BATS Suite..."
-docker image inspect mcp-mikrotik-rest-qa-bash:local >/dev/null 2>&1 || compose_qa build qa-bash
+echo "[2/12] Offline Promptfoo/MCP Policy AI Evals ($0 dist/ provider)..."
+compose_run qa-runner node ai-evals/run-offline-evals.mjs
+
+echo "[3/12] ShellCheck + BATS Suite..."
+compose_qa build qa-bash
 compose_run qa-bash
 
-echo "[3/11] Playwright Chromium + axe-core Widget E2E Suite..."
-docker image inspect mcp-mikrotik-rest-qa-e2e:local >/dev/null 2>&1 || compose_qa build qa-e2e
+echo "[4/12] Playwright Chromium + axe-core Widget E2E Suite..."
+compose_qa build qa-e2e
 compose_run qa-e2e
 
-echo "[4/11] Chaos, Active OWASP DAST & Load Performance Suites..."
+echo "[5/12] Chaos, Active OWASP DAST & Load Performance Suites..."
 compose_run qa-chaos
 compose_run qa-dast
 compose_run qa-perf
 
-echo "[5/11] Karate 2.1.4 API BDD Suite..."
+echo "[6/12] Karate 2.1.4 API BDD Suite..."
 COMPOSE_ACTIVE=1
 compose_qa up -d --wait qa-bdd-sut
 bdd_rc=0
@@ -192,16 +168,16 @@ if [ "${bdd_rc}" -ne 0 ]; then
   exit "${bdd_rc}"
 fi
 
-echo "[6/11] Authenticated OWASP ZAP DAST Gate..."
+echo "[7/12] Authenticated OWASP ZAP DAST Gate..."
 run_zap_gate
 
-echo "[7/11] Production Dockerfile Smoke Test (UID 10001 read-only + /healthz)..."
+echo "[8/12] Production Dockerfile Smoke Test (UID 10001 stdio/HTTP/HEALTHCHECK/internal HTTPS)..."
 run_docker_smoke
 
-echo "[8/11] Packaging & Isolated Tarball Smoke Test..."
+echo "[9/12] Packaging & Isolated Tarball Smoke Test..."
 run_pack_smoke
 
-echo "[9/11] Supply-Chain Security (pnpm audit, Secrets, Trivy IaC/CVE) & Offline CycloneDX 1.5 SBOM..."
+echo "[10/12] Supply-Chain Security (pnpm audit, Secrets, Trivy IaC/CVE) & Offline CycloneDX 1.5 SBOM..."
 docker run --rm --restart=no \
   --security-opt=no-new-privileges:true --cap-drop=ALL \
   -u "${QA_UID}:${QA_GID}" \
@@ -214,14 +190,14 @@ bash ./scripts/verificar-secretos.sh
 bash ./scripts/auditar-infra.sh
 bash ./scripts/generar-sbom-cyclonedx.sh
 
-echo "[10/11] 6-Manifest, CALM & Bilingual Governance Parity..."
+echo "[11/12] 6-Manifest, CALM & Bilingual Governance Parity..."
 compose_run qa-runner node scripts/verify-governance.mjs
 
 if [ "${SKIP_MUTATION}" -eq 0 ]; then
-  echo "[11/11] Full-Repo Stryker Mutation Testing (MSI >= 80%)..."
+  echo "[12/12] Full-Repo Stryker Mutation Testing (MSI >= 85%)..."
   run_mutation_gate
 else
-  echo "[11/11] Full-Repo Stryker Mutation Testing SKIPPED (--skip-mutation)."
+  echo "[12/12] Full-Repo Stryker Mutation Testing SKIPPED (--skip-mutation)."
 fi
 
 echo "=== QA-11X Enterprise Certification Pipeline PASSED ==="

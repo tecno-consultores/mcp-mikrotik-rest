@@ -7,7 +7,7 @@ Feature: MCP MikroTik REST v2.0.0 Streamable HTTP Contract, Safe Mode & Zero-Tru
     * def mcpHeaders = { Authorization: '#("Bearer " + bearerToken)', 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }
     * def nocHeaders = { Authorization: '#("Bearer " + nocToken)', 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' }
 
-  Scenario: GET /healthz returns 200 ok with OWASP security headers and rejects POST with 405
+  Scenario: GET and HEAD /healthz return 200 ok with OWASP security headers and reject POST with 405
     Given url baseUrl + '/healthz'
     When method get
     Then status 200
@@ -15,9 +15,14 @@ Feature: MCP MikroTik REST v2.0.0 Streamable HTTP Contract, Safe Mode & Zero-Tru
     And match header X-Content-Type-Options == 'nosniff'
 
     Given url baseUrl + '/healthz'
+    When method head
+    Then status 200
+    And match header X-Content-Type-Options == 'nosniff'
+
+    Given url baseUrl + '/healthz'
     When method post
     Then status 405
-    And match header Allow == 'GET'
+    And match header Allow == 'GET, HEAD'
 
   Scenario: Pre-auth CIDR allowlist returns 403, invalid Content-Type returns 415, and RPM burst returns 429 with Retry-After
     Given url baseUrl + '/mcp'
@@ -416,18 +421,21 @@ Feature: MCP MikroTik REST v2.0.0 Streamable HTTP Contract, Safe Mode & Zero-Tru
     And request { jsonrpc: '2.0', id: 20, method: 'resources/read', params: { uri: 'mikrotik://mutation/blueprints' } }
     When method post
     Then status 200
-    And match response.error != null
+    And match response.error.code == -32600
+    And match response.error.message == '#string'
 
     Given url baseUrl + '/mcp'
     And headers nocHeaders
     And request { jsonrpc: '2.0', id: 21, method: 'prompts/get', params: { name: 'sop_safe_change_plan_and_safemode', arguments: { router_id: 'bdd-edge', change_goal: 'blocked' } } }
     When method post
     Then status 200
-    And match response.error != null
+    And match response.error.code == -32600
+    And match response.error.message == '#string'
 
     Given url baseUrl + '/mcp'
     And headers nocHeaders
     And request { jsonrpc: '2.0', id: 22, method: 'tools/call', params: { name: 'mikrotik_plan_network_change', arguments: { router_id: 'bdd-edge', ros_path: 'ip/dns/set', http_method: 'POST', payload: { servers: '1.1.1.1' }, justification: 'should fail' } } }
     When method post
     Then status 200
-    And match response.error != null
+    And match response.error.code == -32600
+    And match response.error.message == '#string'

@@ -5,6 +5,7 @@ import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as https from 'node:https';
 import { createRequire } from 'node:module';
 import * as os from 'node:os';
@@ -354,6 +355,162 @@ async function generateLiveResourceWidgetStates() {
   }
 }
 
+function buildBidirectionalAndNoPoeTopologyHtml() {
+  return renderL2TopologyWidgetHtml(
+    {
+      scope: 'fleet',
+      router_count: 3,
+      nodes: [
+        {
+          router_id: 'r1',
+          identity: 'r1',
+          poe_supported: true,
+          edges: [
+            {
+              source_router_id: 'r1',
+              local_interface: 'ether1',
+              neighbor_identity: 'r2',
+              neighbor_address: '10.0.0.2',
+              neighbor_mac: '00:00:00:00:00:02',
+              neighbor_board: 'CHR',
+              poe_powered: true,
+              poe_power_w: 12.5,
+            },
+            {
+              source_router_id: 'r1',
+              local_interface: 'sfp1',
+              neighbor_identity: 'r3',
+              neighbor_address: '10.0.0.3',
+              neighbor_mac: '00:00:00:00:00:03',
+              neighbor_board: 'CHR',
+              poe_powered: false,
+              poe_power_w: null,
+            },
+          ],
+        },
+        {
+          router_id: 'r2',
+          identity: 'r2',
+          poe_supported: false,
+          edges: [
+            {
+              source_router_id: 'r2',
+              local_interface: 'ether2',
+              neighbor_identity: 'r1',
+              neighbor_address: '10.0.0.1',
+              neighbor_mac: '00:00:00:00:00:01',
+              neighbor_board: 'CHR',
+              poe_powered: false,
+              poe_power_w: null,
+            },
+          ],
+        },
+        {
+          router_id: 'r3',
+          identity: 'r3',
+          poe_supported: false,
+          edges: [
+            {
+              source_router_id: 'r3',
+              local_interface: 'ether3',
+              neighbor_identity: 'ext-non-poe',
+              neighbor_address: '10.0.0.99',
+              neighbor_mac: '00:00:00:00:00:99',
+              neighbor_board: 'Switch',
+              poe_powered: false,
+              poe_power_w: null,
+            },
+          ],
+        },
+      ],
+    },
+    { generatedAt: '2026-12-27T04:00:00.000Z' }
+  );
+}
+
+function buildExact50AndHealthyCisHtml(findingCount) {
+  const findings = Array.from({ length: findingCount }, (_, idx) => ({
+    id: `CIS-1.${String(idx + 1).padStart(2, '0')}`,
+    category: 'base',
+    title: `Boundary control ${idx + 1}`,
+    status: idx % 2 === 0 ? 'FAIL' : 'WARN',
+    reason: `Reason ${idx + 1}`,
+    remediation: `Fix ${idx + 1}`,
+    evidence: [],
+  }));
+  return renderCisScorecardWidgetHtml(
+    [
+      {
+        router_id: 'r-ok',
+        name: 'Router Healthy OK',
+        status: 'online',
+        report: {
+          router_id: 'r-ok',
+          profile: 'all',
+          routeros_version: '7.24.1',
+          is_chr: true,
+          score: 95,
+          summary: {
+            total: 36,
+            applicable: 36,
+            passed: 35,
+            warned: 1,
+            failed: 0,
+            fail_closed: 0,
+            exempt_or_na: 0,
+          },
+          findings: findingCount === 0 ? [] : findings,
+        },
+        certificates: {
+          available: true,
+          status: 'OK',
+          total: 1,
+          ok: 1,
+          warn: 0,
+          critical: 0,
+          expired: 0,
+          expiring_soon: 0,
+          soonest_expiry_days: 180,
+        },
+      },
+      {
+        router_id: 'r-warn',
+        name: 'Router Warning Score',
+        status: 'online',
+        report: {
+          router_id: 'r-warn',
+          profile: 'all',
+          routeros_version: '7.24.1',
+          is_chr: false,
+          score: 72,
+          summary: {
+            total: 36,
+            applicable: 36,
+            passed: 26,
+            warned: 4,
+            failed: 6,
+            fail_closed: 0,
+            exempt_or_na: 0,
+          },
+          findings: [],
+        },
+        certificates: {
+          available: false,
+          status: 'UNAVAILABLE',
+          total: 0,
+          ok: 0,
+          warn: 0,
+          critical: 0,
+          expired: 0,
+          expiring_soon: 0,
+          soonest_expiry_days: null,
+        },
+      },
+    ],
+    { generatedAt: '2026-12-27T04:00:00.000Z' }
+  );
+}
+
 function buildSchemaValidCisPaginatedHtml() {
   const findings65 = Array.from({ length: 65 }, (_, idx) => {
     const n = idx + 1;
@@ -501,13 +658,15 @@ async function verifyCisInteractions(page) {
     /^Showing 21 filtered WARN findings \(65 total\)\.$/
   );
 
-  // 3. Return to ALL -> toggle visible again, expand to 65, collapse back to 50
+  // 3. Return to ALL -> toggle visible again, expand to 65, collapse back to 50, verify aria-expanded
   await page.getByRole('button', { name: 'ALL', exact: true }).click();
   const toggleBtn = page.locator('button[data-toggle-all-findings]');
   assert.equal(await toggleBtn.isVisible(), true);
+  assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false');
   assert.equal(await page.locator('tbody[data-findings-body] tr:visible').count(), 50);
 
   await toggleBtn.click();
+  assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'true');
   assert.equal(await page.locator('tbody[data-findings-body] tr:visible').count(), 65);
   assert.equal(
     await page.locator('[data-pagination-text]').textContent(),
@@ -516,21 +675,191 @@ async function verifyCisInteractions(page) {
   assert.equal(await toggleBtn.textContent(), 'Show first 50 findings');
 
   await toggleBtn.click();
+  assert.equal(await toggleBtn.getAttribute('aria-expanded'), 'false');
   assert.equal(await page.locator('tbody[data-findings-body] tr:visible').count(), 50);
   assert.equal(
     await page.locator('[data-pagination-text]').textContent(),
     'Showing first 50 of 65 actionable findings.'
   );
 
-  // 4. <details> router drill-down toggles open via keyboard Enter
+  // 4. <details> router drill-down toggles open via keyboard Enter + post-interaction axe scan
   const firstDetails = page.locator('details').first();
   const firstSummary = firstDetails.locator('summary');
   assert.equal(await firstDetails.getAttribute('open'), null);
   await firstSummary.focus();
   await page.keyboard.press('Enter');
   assert.notEqual(await firstDetails.getAttribute('open'), null);
+  const postAxe = await new AxeBuilder({ page })
+    .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+    .analyze();
+  assert.equal(
+    postAxe.violations.length,
+    0,
+    `Post-interaction CIS axe violations: ${JSON.stringify(postAxe.violations.map((v) => v.id))}`
+  );
   await page.keyboard.press('Enter');
   assert.equal(await firstDetails.getAttribute('open'), null);
+}
+
+async function verifyBidirectionalAndEmptyFilterWave3(browser) {
+  const html = buildBidirectionalAndNoPoeTopologyHtml();
+  for (const [viewport, colorScheme] of [
+    [{ width: 360, height: 800 }, 'light'],
+    [{ width: 1280, height: 800 }, 'light'],
+    [{ width: 1280, height: 800 }, 'dark'],
+  ]) {
+    const context = await browser.newContext({ viewport, colorScheme });
+    const page = await context.newPage();
+    try {
+      await page.setContent(html, { waitUntil: 'load' });
+      // Light mode SVG canvas uses light --svg-bg (#f8fafc -> rgb(248, 250, 252))
+      if (colorScheme === 'light') {
+        const svgBg = await page.evaluate(
+          () => getComputedStyle(document.querySelector('svg')).backgroundColor
+        );
+        assert.equal(svgBg, 'rgb(248, 250, 252)', `Expected light SVG canvas, got ${svgBg}`);
+      }
+      // Curved <path> count = 3 (bidirectional r1<->r2 + sameRowSpan r1->r3) with non-overlapping labels
+      const geom = await page.evaluate(() => {
+        const paths = document.querySelectorAll('svg path').length;
+        const labels = Array.from(document.querySelectorAll('svg g[data-edge-poe] text')).map(
+          (el) => {
+            const b = el.getBoundingClientRect();
+            return {
+              text: el.textContent,
+              top: b.top,
+              bottom: b.bottom,
+              left: b.left,
+              right: b.right,
+            };
+          }
+        );
+        const r1r2 = labels.filter((l) => l.text === 'ether1 12.5W' || l.text === 'ether2');
+        const separated =
+          r1r2.length === 2 &&
+          (r1r2[0].bottom <= r1r2[1].top + 2 || r1r2[1].bottom <= r1r2[0].top + 2);
+        return { paths, separated, labels };
+      });
+      assert.equal(geom.paths, 3, `Expected 3 curved <path> edges, got ${geom.paths}`);
+      assert.equal(
+        geom.separated,
+        true,
+        `Bidirectional A<->B labels overlapped: ${JSON.stringify(geom.labels)}`
+      );
+
+      // Combined Router (r3, no PoE) + PoE Only filter -> 0 matching rows & explicit empty-filter row visible!
+      await page.locator('select[data-router-filter]').selectOption('r3');
+      await page.getByRole('button', { name: 'PoE Only' }).click();
+      assert.equal(await page.locator('tbody[data-edges-body] tr[data-poe]:visible').count(), 0);
+      assert.equal(
+        await page.locator('tbody[data-edges-body] tr[data-empty-filter-row]').isVisible(),
+        true
+      );
+      const postAxe = await new AxeBuilder({ page })
+        .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+        .analyze();
+      assert.equal(
+        postAxe.violations.length,
+        0,
+        `Post-filter (${viewport.width}px/${colorScheme}) axe violations: ${JSON.stringify(postAxe.violations.map((v) => v.id))}`
+      );
+    } finally {
+      await context.close();
+    }
+  }
+}
+
+async function verifyExact50BoundaryAndReferrerAndNegativeCsp(browser, liveTopologyHtml) {
+  // 1. Exact 50 findings -> NO toggle; 51 findings -> toggle present with aria-expanded
+  for (const count of [0, 50, 51]) {
+    const html = buildExact50AndHealthyCisHtml(count);
+    for (const colorScheme of ['dark', 'light']) {
+      const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 }, colorScheme });
+      const page = await ctx.newPage();
+      try {
+        await page.setContent(html, { waitUntil: 'load' });
+        const toggleCount = await page.locator('button[data-toggle-all-findings]').count();
+        assert.equal(
+          toggleCount,
+          count > 50 ? 1 : 0,
+          `Exact boundary count=${count}: unexpected toggle count ${toggleCount}`
+        );
+        const axe = await new AxeBuilder({ page })
+          .withTags(['wcag2a', 'wcag2aa', 'wcag21a', 'wcag21aa'])
+          .analyze();
+        assert.equal(
+          axe.violations.length,
+          0,
+          `Healthy/boundary count=${count} (${colorScheme}) axe violations: ${JSON.stringify(axe.violations.map((v) => v.id))}`
+        );
+      } finally {
+        await ctx.close();
+      }
+    }
+  }
+
+  // 2. Real HTTP document.referrer targetOrigin verification (parent http://127.0.0.1:<port> -> iframe /widget)
+  const srv = http.createServer((req, res) => {
+    if (req.url === '/widget') {
+      res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+      res.end(liveTopologyHtml);
+      return;
+    }
+    res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
+    res.end(
+      '<!DOCTYPE html><html><body><iframe id="w" src="/widget" style="width:1200px;height:700px;border:0"></iframe></body></html>'
+    );
+  });
+  await new Promise((resolve) => srv.listen(0, '127.0.0.1', resolve));
+  const port = srv.address().port;
+  const ctx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const page = await ctx.newPage();
+  try {
+    await page.goto(`http://127.0.0.1:${port}/parent`, { waitUntil: 'load' });
+    await page.evaluate(() => {
+      window.__refMsgs = [];
+      window.addEventListener('message', (ev) => {
+        window.__refMsgs.push({ origin: ev.origin, data: ev.data });
+      });
+    });
+    const frameLoc = page.frameLocator('#w');
+    const refText = await frameLoc.locator('body').evaluate(() => document.referrer);
+    assert.ok(
+      refText.startsWith(`http://127.0.0.1:${port}/`),
+      `Expected HTTP document.referrer, got ${refText}`
+    );
+    await frameLoc.locator('button[data-refresh-uri]').click();
+    await page.waitForFunction(() => window.__refMsgs.length >= 1, undefined, { timeout: 5000 });
+    const msgs = await page.evaluate(() => window.__refMsgs);
+    assert.equal(msgs[0].origin, `http://127.0.0.1:${port}`);
+    assert.deepEqual(msgs[0].data, { type: 'mcp-ui-refresh', uri: RESOURCE_URI_UI_TOPOLOGY });
+  } finally {
+    await ctx.close();
+    await new Promise((resolve) => srv.close(resolve));
+  }
+
+  // 3. Negative CSP test: injecting an unhashed inline <script> MUST be blocked by SHA-256 CSP
+  const cspCtx = await browser.newContext({ viewport: { width: 1280, height: 800 } });
+  const cspPage = await cspCtx.newPage();
+  const cspConsoleErrors = [];
+  cspPage.on('console', (msg) => {
+    if (msg.type() === 'error') cspConsoleErrors.push(msg.text());
+  });
+  try {
+    const poisonedHtml = liveTopologyHtml.replace(
+      '</body>',
+      '<script>window.__cspBypassExecuted=true;</script></body>'
+    );
+    await cspPage.setContent(poisonedHtml, { waitUntil: 'load' });
+    const bypassed = await cspPage.evaluate(() => window.__cspBypassExecuted);
+    assert.equal(bypassed, undefined, 'Unhashed inline script executed despite SHA-256 CSP!');
+    assert.ok(
+      cspConsoleErrors.some((e) => /Content Security Policy|CSP/i.test(e)),
+      `Expected CSP violation console error for unhashed script, got: ${JSON.stringify(cspConsoleErrors)}`
+    );
+  } finally {
+    await cspCtx.close();
+  }
 }
 
 async function verifyRefreshAndKeyboardFocus(page, widgetName) {
@@ -774,6 +1103,11 @@ async function main() {
     await verifySandboxedIframeDelivery(browser, liveTopologyHtml, RESOURCE_URI_UI_TOPOLOGY);
     await verifySandboxedIframeDelivery(browser, liveCisHtml, RESOURCE_URI_UI_CIS_SCORECARD);
     checks += 2;
+
+    // Wave 3 REQ-312 expansions: bidirectional A<->B curved edges, combined empty filter, light SVG, exact-50 boundary, .ok/.warn/OK/n/a/all-passed, referrer origin, negative CSP
+    await verifyBidirectionalAndEmptyFilterWave3(browser);
+    await verifyExact50BoundaryAndReferrerAndNegativeCsp(browser, liveTopologyHtml);
+    checks += 11;
 
     console.log(
       `PASS: uiWidgets.playwright.mjs certified ${checks} Chromium runs (real readMikrotikResource pipeline, XSS immunity, 0 CSP/console errors, 0 WCAG 2.1 AA violations, router filter + .edge-dimmed + WARN + expand/collapse pagination + <details> + keyboard nav + sandboxed iframe postMessage).`

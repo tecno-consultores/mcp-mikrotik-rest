@@ -88,7 +88,7 @@ services:
 
   qa-bdd:
     image: sinfallas/karatelabs:2.1.4@sha256:f6e88a5936594eb2f64528b177f25a34f55ca21e8b3dac1a7c1d015d7c620465
-    pull_policy: missing
+    pull_policy: if_not_present
     mem_limit: 2g
     restart: 'no'
     cpus: '2.0'

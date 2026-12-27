@@ -219,3 +219,110 @@ EOF
   [ "$status" -eq 1 ]
   [[ "$output" == *"NPM_REGISTRY must use https://"* ]]
 }
+
+setup_valid_publish_fixture() {
+  local dir="$1"
+  mkdir -p "${dir}/.claude-plugin" "${dir}/architecture" "${dir}/dist" "${dir}/src"
+  touch "${dir}/dist/cli.js"
+  cat >"${dir}/package.json" <<'EOF'
+{"name":"@sinfallas/mcp-mikrotik-rest","version":"3.0.0","mcpName":"io.github.tecno-consultores/mcp-mikrotik-rest"}
+EOF
+  cat >"${dir}/server.json" <<'EOF'
+{"name":"io.github.tecno-consultores/mcp-mikrotik-rest","version":"3.0.0","packages":[{"registryType":"npm","version":"3.0.0"}]}
+EOF
+  cat >"${dir}/.claude-plugin/plugin.json" <<'EOF'
+{"version":"3.0.0"}
+EOF
+  cat >"${dir}/.claude-plugin/marketplace.json" <<'EOF'
+{"plugins":[{"version":"3.0.0"}]}
+EOF
+  cat >"${dir}/gemini-extension.json" <<'EOF'
+{"version":"3.0.0"}
+EOF
+  cat >"${dir}/architecture/mcp-mikrotik-rest.calm.json" <<'EOF'
+{"metadata":[{"qa-11x":{"version":"3.0.0"}}]}
+EOF
+  printf '## [3.0.0]\n' >"${dir}/CHANGELOG.md"
+  printf '## [3.0.0]\n' >"${dir}/CHANGELOG.es.md"
+}
+
+@test "publicar-mcp.sh blocks missing CHANGELOG entry, dirty git working tree, forbidden tarball files, and REMOTE_EXISTS" {
+  FAKE_REPO="${TMP_DIR}/pub-checks"
+  setup_valid_publish_fixture "${FAKE_REPO}"
+  cat >"${FAKE_BIN}/docker" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "${FAKE_BIN}/docker"
+
+  # 1. Missing CHANGELOG entry
+  printf '## [2.0.0]\n' >"${FAKE_REPO}/CHANGELOG.md"
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${SCRIPT}" --dry-run
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"CHANGELOG.md does not contain an entry"* ]]
+  printf '## [3.0.0]\n' >"${FAKE_REPO}/CHANGELOG.md"
+
+  # 2. Dirty git working tree blocks live publish
+  git -C "${FAKE_REPO}" init -q
+  git -C "${FAKE_REPO}" config user.email "qa@example.invalid"
+  git -C "${FAKE_REPO}" config user.name "QA Bot"
+  git -C "${FAKE_REPO}" add .
+  git -C "${FAKE_REPO}" commit -q -m "init"
+  printf 'dirty\n' >"${FAKE_REPO}/dirty.txt"
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" NPM_TOKEN="npm_fake_live_token_0123456789abcdef" bash "${SCRIPT}" --skip-tests
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"uncommitted changes"* ]]
+  rm -f "${FAKE_REPO}/dirty.txt"
+
+  # 3. Forbidden files in pack --dry-run (src/ or *.map)
+  cat >"${FAKE_BIN}/docker" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *"pack --dry-run"* ]]; then
+  echo "dist/cli.js.map"
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "${FAKE_BIN}/docker"
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${SCRIPT}" --dry-run --skip-tests
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"Forbidden files"* ]]
+
+  # 4. REMOTE_EXISTS blocks republishing an already-live version
+  cat >"${FAKE_BIN}/docker" <<'EOF'
+#!/usr/bin/env bash
+if [[ "$*" == *"pack --dry-run"* ]]; then
+  echo "dist/cli.js"
+  exit 0
+fi
+if [[ "$*" == *"view"* ]]; then
+  echo "3.0.0"
+  exit 0
+fi
+exit 0
+EOF
+  chmod +x "${FAKE_BIN}/docker"
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" NPM_TOKEN="npm_fake_live_token_0123456789abcdef" bash "${SCRIPT}" --skip-tests
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"already published"* ]]
+}
+
+@test "publicar-mcp.sh --dry-run --registry validates server.json parity and runs mcp-publisher validation" {
+  FAKE_REPO="${TMP_DIR}/pub-reg"
+  setup_valid_publish_fixture "${FAKE_REPO}"
+  LOG_FILE="${TMP_DIR}/reg.log"
+  cat >"${FAKE_BIN}/docker" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${LOG_FILE}"
+if [[ "\$*" == *"pack --dry-run"* ]]; then
+  echo "dist/cli.js"
+fi
+exit 0
+EOF
+  chmod +x "${FAKE_BIN}/docker"
+
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${SCRIPT}" --dry-run --skip-tests --registry
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"DRY-RUN PASSED"* ]]
+  grep -Fq 'mcp-publisher validate' "${LOG_FILE}"
+}

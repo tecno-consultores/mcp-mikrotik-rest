@@ -20,6 +20,154 @@
     "/rest/system/identity": {
       "name": "lab-chr-edge-01"
     },
+    "/rest/system/routerboard": {
+      "routerboard": "false"
+    },
+    "/rest/system/health": [],
+    "/rest/system/resource/cpu": [
+      {
+        ".id": "*1",
+        "cpu": "cpu0",
+        "disk": "0",
+        "irq": "1",
+        "load": "3"
+      },
+      {
+        ".id": "*2",
+        "cpu": "cpu1",
+        "disk": "0",
+        "irq": "0",
+        "load": "2"
+      }
+    ],
+    "/rest/system/ntp/client": {
+      "enabled": "true",
+      "servers": "pool.ntp.org",
+      "status": "synchronized"
+    },
+    "/rest/user/settings": {
+      "minimum-categories": "3",
+      "minimum-password-length": "12"
+    },
+    "/rest/user": [
+      {
+        ".id": "*1",
+        "address": "",
+        "disabled": "true",
+        "group": "full",
+        "name": "admin"
+      },
+      {
+        ".id": "*2",
+        "address": "10.0.0.0/8",
+        "disabled": "false",
+        "group": "read",
+        "name": "mcp-ro"
+      }
+    ],
+    "/rest/ip/ssh": {
+      "allow-none-crypto": "false",
+      "forwarding-enabled": "no",
+      "strong-crypto": "true"
+    },
+    "/rest/ip/dns": {
+      "allow-remote-requests": "false",
+      "cache-size": "4096KiB",
+      "cache-used": "128KiB",
+      "servers": "1.1.1.1,9.9.9.9"
+    },
+    "/rest/ip/cloud": {
+      "ddns-enabled": "false",
+      "update-time": "false"
+    },
+    "/rest/ip/smb": {
+      "enabled": "false"
+    },
+    "/rest/ip/upnp": {
+      "enabled": "false"
+    },
+    "/rest/ip/proxy": {
+      "enabled": "false"
+    },
+    "/rest/ip/socks": {
+      "enabled": "false"
+    },
+    "/rest/ip/settings": {
+      "accept-redirects": "false",
+      "rp-filter": "strict",
+      "send-redirects": "false",
+      "tcp-syncookies": "true"
+    },
+    "/rest/ipv6/settings": {
+      "accept-redirects": "no"
+    },
+    "/rest/ip/neighbor/discovery-settings": {
+      "discover-interface-list": "MGMT"
+    },
+    "/rest/tool/bandwidth-server": {
+      "enabled": "false"
+    },
+    "/rest/tool/romon": {
+      "enabled": "false"
+    },
+    "/rest/tool/mac-server": {
+      "allowed-interface-list": "MGMT"
+    },
+    "/rest/tool/mac-server/mac-winbox": {
+      "allowed-interface-list": "MGMT"
+    },
+    "/rest/tool/mac-server/ping": {
+      "enabled": "false"
+    },
+    "/rest/snmp": {
+      "enabled": "false",
+      "trap-version": "3"
+    },
+    "/rest/certificate": [
+      {
+        ".id": "*1",
+        "common-name": "lab-chr-edge-01.example",
+        "expired": "false",
+        "expires-after": "180d",
+        "issuer": "CN=LabCA",
+        "key-size": "256",
+        "key-type": "ec",
+        "name": "rest-tls-cert",
+        "revoked": "false",
+        "trusted": "true"
+      }
+    ],
+    "/rest/system/logging/action": [
+      {
+        ".id": "*1",
+        "name": "siem",
+        "remote": "10.0.0.50",
+        "remote-log-format": "syslog",
+        "remote-port": "514",
+        "syslog-time-format": "bsd-syslog",
+        "target": "remote"
+      }
+    ],
+    "/rest/system/logging": [
+      {
+        ".id": "*1",
+        "action": "siem",
+        "disabled": "false",
+        "topics": "critical"
+      },
+      {
+        ".id": "*2",
+        "action": "siem",
+        "disabled": "false",
+        "topics": "error"
+      },
+      {
+        ".id": "*3",
+        "action": "siem",
+        "disabled": "false",
+        "topics": "account"
+      }
+    ],
     "/rest/ip/service": [
       {
         ".id": "*1",
@@ -52,6 +200,54 @@
         "port": "22"
       }
     ],
+    "/rest/ip/address": [
+      {
+        ".id": "*1",
+        "address": "10.0.0.1/24",
+        "disabled": "false",
+        "interface": "ether1"
+      }
+    ],
+    "/rest/interface": [
+      {
+        ".id": "*1",
+        "disabled": "false",
+        "l2mtu": "1580",
+        "link-downs": "0",
+        "mtu": "1500",
+        "name": "ether1",
+        "running": "true",
+        "rx-drop": "0",
+        "rx-error": "0",
+        "tx-drop": "0",
+        "tx-error": "0",
+        "type": "ether"
+      }
+    ],
+    "/rest/interface/ethernet": [
+      {
+        ".id": "*1",
+        "disabled": "false",
+        "l2mtu": "1580",
+        "mtu": "1500",
+        "name": "ether1",
+        "running": "true",
+        "rx-drop": "0",
+        "rx-fcs-error": "0",
+        "speed": "1Gbps",
+        "tx-drop": "0"
+      }
+    ],
+    "/rest/ip/firewall/raw": [
+      {
+        ".id": "*1",
+        "action": "drop",
+        "chain": "prerouting",
+        "comment": "Drop bogons ingress",
+        "disabled": "false",
+        "src-address-list": "bogons"
+      }
+    ],
     "/rest/ip/firewall/filter": [
       {
         ".id": "*A",
@@ -71,19 +267,60 @@
       },
       {
         ".id": "*C",
+        "action": "accept",
+        "chain": "input",
+        "comment": "allow MGMT rate-limited",
+        "disabled": "false",
+        "limit": "50,5:packet",
+        "src-address-list": "MGMT"
+      },
+      {
+        ".id": "*D",
         "action": "drop",
         "chain": "input",
-        "comment": "drop all not coming from LAN",
-        "disabled": "false",
-        "in-interface-list": "!LAN"
+        "comment": "default input drop",
+        "disabled": "false"
+      },
+      {
+        ".id": "*E",
+        "action": "drop",
+        "chain": "forward",
+        "comment": "defconf: drop invalid forward",
+        "connection-state": "invalid",
+        "disabled": "false"
       }
     ],
     "/rest/system/scheduler": [],
     "/rest/console/inspect": [
       {
-        "type": "completion",
+        "name": "address",
+        "node-type": "arg",
+        "type": "child"
+      },
+      {
+        "name": "certificate",
+        "node-type": "arg",
+        "type": "child"
+      },
+      {
+        "name": "disabled",
+        "node-type": "arg",
+        "type": "child"
+      },
+      {
+        "name": "port",
+        "node-type": "arg",
+        "type": "child"
+      },
+      {
+        "name": "tls-version",
+        "node-type": "arg",
+        "type": "child"
+      },
+      {
         "completion": "comment",
-        "text": "comment"
+        "text": "comment",
+        "type": "completion"
       }
     ]
   }

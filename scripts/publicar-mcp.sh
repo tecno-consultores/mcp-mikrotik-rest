@@ -234,39 +234,43 @@ run_docker_offline() {
 }
 
 echo "[Pre-Check] Verifying SemVer, mcpName, and governance parity across manifests..."
-# shellcheck disable=SC2016
-run_docker_offline node -e '
-  const fs = require("node:fs");
-  const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
-  const srv = JSON.parse(fs.readFileSync("server.json", "utf8"));
-  const plugin = JSON.parse(fs.readFileSync(".claude-plugin/plugin.json", "utf8"));
-  const market = JSON.parse(fs.readFileSync(".claude-plugin/marketplace.json", "utf8"));
-  const gemini = JSON.parse(fs.readFileSync("gemini-extension.json", "utf8"));
-  const calm = JSON.parse(fs.readFileSync("architecture/mcp-mikrotik-rest.calm.json", "utf8"));
-  if (!pkg.mcpName || pkg.mcpName !== srv.name) {
-    console.error("Mismatch between package.json#mcpName and server.json#name");
-    process.exit(1);
-  }
-  const versions = {
-    "server.json": srv.version,
-    ".claude-plugin/plugin.json": plugin.version,
-    ".claude-plugin/marketplace.json#plugins[0]": market.plugins?.[0]?.version,
-    "gemini-extension.json": gemini.version,
-    "architecture/mcp-mikrotik-rest.calm.json": calm.metadata?.[0]?.["qa-11x"]?.version
-  };
-  if (Array.isArray(srv.packages)) {
-    srv.packages.forEach((p, idx) => {
-      versions[`server.json#packages[${idx}](${p?.registryType ?? "unknown"})`] = p?.version;
-    });
-  }
-  for (const [label, ver] of Object.entries(versions)) {
-    if (ver !== pkg.version) {
-      console.error(`Version mismatch in ${label}: expected ${pkg.version}, found ${ver}`);
+if [ -f "${REPO_ROOT}/scripts/verify-governance.mjs" ]; then
+  run_docker_offline node scripts/verify-governance.mjs
+else
+  # shellcheck disable=SC2016
+  run_docker_offline node -e '
+    const fs = require("node:fs");
+    const pkg = JSON.parse(fs.readFileSync("package.json", "utf8"));
+    const srv = JSON.parse(fs.readFileSync("server.json", "utf8"));
+    const plugin = JSON.parse(fs.readFileSync(".claude-plugin/plugin.json", "utf8"));
+    const market = JSON.parse(fs.readFileSync(".claude-plugin/marketplace.json", "utf8"));
+    const gemini = JSON.parse(fs.readFileSync("gemini-extension.json", "utf8"));
+    const calm = JSON.parse(fs.readFileSync("architecture/mcp-mikrotik-rest.calm.json", "utf8"));
+    if (!pkg.mcpName || pkg.mcpName !== srv.name) {
+      console.error("Mismatch between package.json#mcpName and server.json#name");
       process.exit(1);
     }
-  }
-  console.log(`Manifest parity verified for ${pkg.name}@${pkg.version} (${pkg.mcpName}).`);
-'
+    const versions = {
+      "server.json": srv.version,
+      ".claude-plugin/plugin.json": plugin.version,
+      ".claude-plugin/marketplace.json#plugins[0]": market.plugins?.[0]?.version,
+      "gemini-extension.json": gemini.version,
+      "architecture/mcp-mikrotik-rest.calm.json": calm.metadata?.[0]?.["qa-11x"]?.version
+    };
+    if (Array.isArray(srv.packages)) {
+      srv.packages.forEach((p, idx) => {
+        versions[`server.json#packages[${idx}](${p?.registryType ?? "unknown"})`] = p?.version;
+      });
+    }
+    for (const [label, ver] of Object.entries(versions)) {
+      if (ver !== pkg.version) {
+        console.error(`Version mismatch in ${label}: expected ${pkg.version}, found ${ver}`);
+        process.exit(1);
+      }
+    }
+    console.log(`Manifest parity verified for ${pkg.name}@${pkg.version} (${pkg.mcpName}).`);
+  '
+fi
 
 for cl in CHANGELOG.md CHANGELOG.es.md; do
   if [ -f "${REPO_ROOT}/${cl}" ] && ! grep -qF "## [${PKG_VERSION}]" "${REPO_ROOT}/${cl}"; then

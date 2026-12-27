@@ -11,7 +11,6 @@
     "src/**/*.ts",
     "!src/**/*.d.ts",
     "!src/**/types.ts",
-    "!src/mcp/tools/annotations.ts",
     "!src/services/cis/catalog.ts",
     "!src/**/*.{unit,spec,test}.*"
   ],

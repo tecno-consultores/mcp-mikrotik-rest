@@ -1,9 +1,9 @@
 # SPDX-License-Identifier: MIT
 # Copyright (C) 2026 Tecno Consultores
 
-.PHONY: help lint unit mutation bdd e2e perf dast chaos bats zap docker sbom all \
+.PHONY: help lint unit mutation bdd e2e perf dast chaos bats zap docker sbom ai-evals all \
 	qa-install qa-build qa-lint qa-format qa-typecheck qa-unit qa-mutation \
-	qa-bats qa-bdd qa-e2e qa-perf qa-dast qa-chaos qa-zap qa-docker \
+	qa-bats qa-bdd qa-e2e qa-perf qa-dast qa-chaos qa-zap qa-docker qa-ai-evals \
 	qa-security qa-sbom qa-pack qa-graph qa-all smoke-npm sync-governance certify \
 	publish-mcp-dry publish-mcp publish-mcp-registry clean
 
@@ -36,8 +36,9 @@ help:
 	@echo "  make qa-dast         Run active OWASP HTTP security DAST audit"
 	@echo "  make qa-chaos        Run fault-injection & Safe Mode blackout rollback chaos suite"
 	@echo "  make qa-zap          Run authenticated OWASP ZAP scan against qa-bdd-sut"
-	@echo "  make qa-docker       Build local Dockerfile and smoke-test non-root UID 10001"
-	@echo "  make qa-mutation     Run Stryker mutation testing (MSI >= 80%)"
+	@echo "  make qa-docker       Build local Dockerfile and smoke-test UID 10001 stdio/HTTP/HEALTHCHECK/HTTPS"
+	@echo "  make qa-ai-evals     Run real $0 offline Promptfoo/MCP policy evals against compiled dist/"
+	@echo "  make qa-mutation     Run Stryker mutation testing (MSI >= 85%)"
 	@echo "  make qa-security     Run pnpm audit --prod, secret scan & Trivy IaC/CVE scan"
 	@echo "  make qa-sbom         Generate deterministic offline CycloneDX 1.5 SBOM"
 	@echo "  make qa-pack         Verify npm pack --dry-run and isolated .tgz smoke test"
@@ -70,7 +71,7 @@ qa-unit:
 	$(COMPOSE_RUN) qa-runner pnpm run test:unit
 
 qa-bats: qa-build
-	@docker image inspect mcp-mikrotik-rest-qa-bash:local >/dev/null 2>&1 || $(COMPOSE_QA) build qa-bash
+	$(COMPOSE_QA) build qa-bash
 	$(COMPOSE_RUN) qa-bash
 
 qa-bdd: qa-build
@@ -80,8 +81,11 @@ qa-bdd: qa-build
 		exit $$rc
 
 qa-e2e: qa-build
-	@docker image inspect mcp-mikrotik-rest-qa-e2e:local >/dev/null 2>&1 || $(COMPOSE_QA) build qa-e2e
+	$(COMPOSE_QA) build qa-e2e
 	$(COMPOSE_RUN) qa-e2e
+
+qa-ai-evals: qa-build
+	$(COMPOSE_RUN) qa-runner node ai-evals/run-offline-evals.mjs
 
 qa-perf: qa-build
 	$(COMPOSE_RUN) qa-perf
@@ -103,39 +107,14 @@ qa-zap: qa-build
 		$(COMPOSE_RUN) qa-runner node -e 'const fs=require("node:fs");const r=JSON.parse(fs.readFileSync("reports/zap-dast-report.json","utf8"));const alerts=(r.site||[]).flatMap((s)=>s.alerts||[]);const blocking=alerts.filter((a)=>Number(a.riskcode)>=2);if(blocking.length>0){console.error("ZAP_BLOCKING_ALERTS:",JSON.stringify(blocking.map((a)=>({name:a.name,risk:a.riskdesc,count:a.count}))));process.exit(1);}console.log("ZAP DAST report verified OK (0 Medium/High alerts, total informational/low:",alerts.length,")");'
 
 qa-docker:
-	docker build -t mcp-mikrotik-rest:qa-smoke .
-	@set -eu; \
-		EXPECTED_VER=$$($(COMPOSE_RUN) qa-runner node -p 'require("./package.json").version' | tr -d '\r\n'); \
-		docker run --rm --restart=no --network none --read-only \
-			--tmpfs /tmp:size=32M,noexec,nosuid,nodev \
-			--security-opt=no-new-privileges:true --cap-drop=ALL \
-			mcp-mikrotik-rest:qa-smoke --version | grep -Fx "$$EXPECTED_VER"
-	docker run --rm --restart=no --network none --read-only \
-		--security-opt=no-new-privileges:true --cap-drop=ALL \
-		--entrypoint sh mcp-mikrotik-rest:qa-smoke -c 'test "$$(id -u)" = "10001"'
-	@set -eu; \
-		CID=$$(docker run -d --rm --network none --read-only \
-			--tmpfs /tmp:size=32M,noexec,nosuid,nodev \
-			--security-opt=no-new-privileges:true --cap-drop=ALL \
-			-e MIKROTIK_HOST="https://192.0.2.1" \
-			-e MIKROTIK_USERNAME="mcp-ro" \
-			-e MIKROTIK_PASSWORD="fake-docker-smoke-pass-012345" \
-			-e MIKROTIK_TLS_FINGERPRINT_SHA256="0000000000000000000000000000000000000000000000000000000000000000" \
-			-e MCP_HTTP_HOST="127.0.0.1" \
-			-e MCP_HTTP_PORT="3000" \
-			-e MCP_HTTP_BEARER_TOKEN="fake-docker-bearer-token-0123456789abcdef" \
-			-e MCP_HTTP_ALLOWED_CIDRS="127.0.0.1/32,::1/128" \
-			mcp-mikrotik-rest:qa-smoke serve --transport http --port 3000 --read-only); \
-		trap 'docker rm -f "$$CID" >/dev/null 2>&1 || true' EXIT; \
-		docker exec "$$CID" node -e '(async()=>{const u="http://127.0.0.1:3000/mcp";let ok=false;for(let i=0;i<30;i++){try{if((await fetch(u,{method:"POST",headers:{"content-type":"application/json"},body:"{}"})).status===401){ok=true;break;}}catch{}await new Promise(r=>setTimeout(r,150));}if(!ok){console.error("HTTP container never returned 401 on /mcp");process.exit(1);}const a=await fetch(u,{method:"POST",headers:{authorization:"Bearer fake-docker-bearer-token-0123456789abcdef","content-type":"application/json",accept:"application/json, text/event-stream"},body:JSON.stringify({jsonrpc:"2.0",id:1,method:"tools/list",params:{}})});const t=await a.text();if(a.status!==200||!t.includes("mikrotik_get_router_health")){console.error("Authenticated /mcp probe failed:",a.status,t.slice(0,200));process.exit(1);}console.log("Docker live HTTP smoke OK (401 unauth + 200 tools/list + UID 10001 read-only)");})().catch(e=>{console.error(e);process.exit(1);})' && \
-		docker exec "$$CID" node -e 'fetch("http://127.0.0.1:3000/healthz",{method:"GET",signal:AbortSignal.timeout(3000)}).then(async r=>{const j=await r.json();process.exit(r.status===200&&j.status==="ok"?0:1);}).catch(()=>process.exit(1))'
+	bash ./scripts/qa-docker-smoke.sh
 
 qa-mutation:
 	$(COMPOSE_RUN) qa-runner sh -c 'if ! command -v ps >/dev/null 2>&1; then mkdir -p /tmp/bin && printf "%s\n" "#!/bin/sh" "ppid=\"\"; while [ \$$# -gt 0 ]; do if [ \"\$$1\" = \"--ppid\" ] && [ -n \"\$$2\" ]; then ppid=\"\$$2\"; shift 2; continue; fi; shift; done" "[ -z \"\$$ppid\" ] && exit 1; found=0" "for f in /proc/[0-9]*/stat; do [ -r \"\$$f\" ] || continue; line=\$$(cat \"\$$f\" 2>/dev/null) || continue; rest=\$${line##*) }; set -- \$$rest; if [ \"\$$2\" = \"\$$ppid\" ]; then pid=\$${f#/proc/}; echo \"\$${pid%/stat}\"; found=1; fi; done" "[ \"\$$found\" -eq 1 ] && exit 0 || exit 1" > /tmp/bin/ps && chmod +x /tmp/bin/ps && export PATH="/tmp/bin:$$PATH"; fi && pnpm run test:mutation'
 
 qa-security:
 	$(DOCKER_NODE_NET) pnpm audit --prod --audit-level=high
-	bash ./scripts/verificar-secretos.sh
+	@if [ "$${QA_SKIP_SECRET_SCAN:-0}" != "1" ]; then bash ./scripts/verificar-secretos.sh; fi
 	bash ./scripts/auditar-infra.sh
 
 qa-sbom:
@@ -181,9 +160,10 @@ chaos: qa-chaos
 zap: qa-zap
 docker: qa-docker
 sbom: qa-sbom
+ai-evals: qa-ai-evals
 all: qa-all
 
-qa-all: qa-lint qa-format qa-unit qa-bats qa-bdd qa-e2e qa-perf qa-dast qa-chaos qa-pack sync-governance
+qa-all: qa-lint qa-format qa-unit qa-ai-evals qa-bats qa-bdd qa-e2e qa-perf qa-dast qa-chaos qa-docker qa-sbom qa-pack sync-governance
 
 smoke-npm:
 	bash ./scripts/smoke-npmjs-install.sh

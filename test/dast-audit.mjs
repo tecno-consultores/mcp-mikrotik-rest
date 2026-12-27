@@ -123,7 +123,8 @@ async function runSlowlorisProbe(token) {
       });
     });
     assert(
-      rawResp.elapsed < 2500 &&
+      rawResp.elapsed >= 150 &&
+        rawResp.elapsed < 2500 &&
         !rawResp.buf.includes('200 OK') &&
         (rawResp.buf.includes('504') || rawResp.buf.includes('408') || rawResp.buf === ''),
       `Slowloris probe did not terminate cleanly in time: ${JSON.stringify(rawResp)}`

@@ -1614,7 +1614,7 @@ export async function startStatelessHttpMcpServer(
       const drainTimer = setTimeout(() => {
         httpServer.closeAllConnections();
         resolve();
-      }, 1_500);
+      }, 4_500);
       drainTimer.unref();
       httpServer.close(() => {
         clearTimeout(drainTimer);

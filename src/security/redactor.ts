@@ -47,7 +47,7 @@ export interface RedactOptions {
   readonly allowlistKeys?: ReadonlySet<string>;
 }
 
-const BOUNDED_SECRET_TOKEN_RE = /(?:^|_)(?:cak|cookie|set_cookie)(?:$|_)/;
+const BOUNDED_SECRET_TOKEN_RE = /(?:^|_)(?:cak|cookie|set_cookie|pass|passwd)(?:$|_)/;
 const PEM_PRIVATE_KEY_RE =
   /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]{0,16384}?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/g;
 const COOKIE_HEADER_RE = /\b((?:set-)?cookie\s*[:=]\s*)[^\r\n]{1,4096}/gi;

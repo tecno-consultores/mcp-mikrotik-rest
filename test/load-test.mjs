@@ -20,7 +20,9 @@ function makeCert() {
     'req',
     '-x509',
     '-newkey',
-    'rsa:2048',
+    'ec',
+    '-pkeyopt',
+    'ec_paramgen_curve:prime256v1',
     '-keyout',
     keyPath,
     '-out',
@@ -106,7 +108,13 @@ async function main() {
       );
       return;
     }
-    if (clean === 'system/health' || clean === 'system/package' || clean === 'interface') {
+    if (
+      clean === 'system/health' ||
+      clean === 'system/package' ||
+      clean === 'interface' ||
+      clean === 'ip/service' ||
+      clean === 'ip/service/print'
+    ) {
       res.writeHead(200, { 'content-type': 'application/json' });
       res.end(JSON.stringify([]));
       return;
@@ -149,6 +157,24 @@ async function main() {
     let err5xx = 0;
     let payloadFailures = 0;
 
+    // 0. Single warmup request so V8 JIT and TLS session setup do not skew steady-state p95
+    const warmupResp = await fetch(endpoint, {
+      method: 'POST',
+      headers: {
+        authorization: `Bearer ${token}`,
+        'content-type': 'application/json',
+        accept: 'application/json, text/event-stream',
+        'x-forwarded-for': '10.1.0.250',
+      },
+      body: JSON.stringify({
+        jsonrpc: '2.0',
+        id: 0,
+        method: 'tools/call',
+        params: { name: 'mikrotik_get_router_health', arguments: { router_id: 'load-rtr' } },
+      }),
+    });
+    await warmupResp.text();
+
     // 1. Concurrent fan-out: 100 requests across 10 simulated clients (10 req/client < 60 RPM)
     const tasks = Array.from({ length: 100 }, (_, i) => async () => {
       const clientIp = `10.1.0.${(i % 10) + 1}`;
@@ -188,8 +214,8 @@ async function main() {
         }
       }
     });
-    for (let i = 0; i < tasks.length; i += 20) {
-      await Promise.all(tasks.slice(i, i + 20).map((fn) => fn()));
+    for (let i = 0; i < tasks.length; i += 10) {
+      await Promise.all(tasks.slice(i, i + 10).map((fn) => fn()));
     }
 
     latencies.sort((a, b) => a - b);

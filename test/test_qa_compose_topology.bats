@@ -73,15 +73,71 @@ setup() {
   [[ "${prepush_block}" == *"verificar-secretos.sh"* ]]
 }
 
-@test "zap.yaml injects authenticated Bearer header, enforces onFail: error alert gates, and targets /healthz, /mcp and RFC 9728 metadata" {
+@test "zap.yaml injects authenticated Bearer header, seeds parameterized tools/call probes, enforces onFail: error alert gates, and targets /healthz, /mcp and RFC 9728 metadata" {
   grep -Fq 'replacer' "${ZAP_FILE}"
   grep -Fq 'Authorization' "${ZAP_FILE}"
   grep -Fq 'Bearer fake-bdd-fixture-bearer-token-0123456789abcdef' "${ZAP_FILE}"
   grep -Fq '/healthz' "${ZAP_FILE}"
   grep -Fq '/.well-known/oauth-protected-resource' "${ZAP_FILE}"
+  grep -Fq 'mikrotik_query_readonly' "${ZAP_FILE}"
+  grep -Fq 'mikrotik_search_docs' "${ZAP_FILE}"
+  grep -Fq 'mikrotik_get_router_logs' "${ZAP_FILE}"
   grep -Fq 'activeScan' "${ZAP_FILE}"
   grep -Fq 'type: alert' "${ZAP_FILE}"
   grep -Fq 'onFail: error' "${ZAP_FILE}"
+}
+
+@test "docker-compose.qa.yml parses cleanly and all pinned Node 26 digests match across Dockerfile, Compose, Makefile, and scripts" {
+  run node -e '
+    const fs = require("node:fs");
+    const path = require("node:path");
+    const root = process.argv[1];
+    const compose = fs.readFileSync(path.join(root, "docker-compose.qa.yml"), "utf8");
+    if (!compose.includes("services:") || !compose.includes("qa_bdd_internal:")) {
+      console.error("Invalid docker-compose.qa.yml structure");
+      process.exit(1);
+    }
+    if (compose.includes("pull_policy: missing")) {
+      console.error("qa-bdd must use pull_policy: if_not_present, not missing");
+      process.exit(1);
+    }
+    const files = [
+      "Dockerfile",
+      "docker-compose.qa.yml",
+      "Makefile",
+      "scripts/certify-11x.sh",
+      "scripts/publicar-mcp.sh",
+      "scripts/smoke-npmjs-install.sh",
+      "scripts/qa-docker-smoke.sh",
+    ];
+    const digests = new Set();
+    const re = /sinfallas\/base-node-ionic:26@sha256:([0-9a-f]{64})/g;
+    for (const rel of files) {
+      const text = fs.readFileSync(path.join(root, rel), "utf8");
+      const matches = [...text.matchAll(re)].map((m) => m[1]);
+      if (matches.length === 0) {
+        console.error("Missing pinned Node 26 digest in", rel);
+        process.exit(1);
+      }
+      for (const d of matches) digests.add(d);
+    }
+    if (digests.size !== 1) {
+      console.error("Drifted Node 26 digests across repo:", [...digests]);
+      process.exit(1);
+    }
+  ' "${REPO_ROOT}"
+  [ "$status" -eq 0 ]
+}
+
+@test "Makefile qa-all includes qa-ai-evals, qa-docker, and qa-sbom, and Promptfoo uses real offline provider (not echo)" {
+  local qa_all_line
+  qa_all_line="$(grep -E '^qa-all:' "${MAKEFILE}")"
+  [[ "${qa_all_line}" == *"qa-ai-evals"* ]]
+  [[ "${qa_all_line}" == *"qa-docker"* ]]
+  [[ "${qa_all_line}" == *"qa-sbom"* ]]
+  run grep -E '^[[:space:]]*-[[:space:]]+id:[[:space:]]*echo' "${REPO_ROOT}/ai-evals/promptfooconfig.yaml"
+  [ "$status" -ne 0 ]
+  grep -Fq 'mcpOfflineProvider.mjs' "${REPO_ROOT}/ai-evals/promptfooconfig.yaml"
 }
 
 @test "Makefile recipes are GNU Make and POSIX dash safe (no backslash-newline inside single-quoted node -e and no set -o pipefail)" {

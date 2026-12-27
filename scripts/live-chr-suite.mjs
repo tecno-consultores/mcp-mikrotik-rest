@@ -42,10 +42,16 @@ function parseCliArgs(argv) {
   let includeExternal = true;
   let selfTestMock = false;
   for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--csv' && argv[i + 1]) {
+    const arg = argv[i];
+    if (arg === '-h' || arg === '--help') {
+      console.log(
+        'Usage: node scripts/live-chr-suite.mjs [--csv <path>] [--write-routers <ids>] [--offline-external] [--self-test-mock] [--help]'
+      );
+      process.exit(0);
+    } else if (arg === '--csv' && argv[i + 1]) {
       csvPath = argv[i + 1];
       i += 1;
-    } else if (argv[i] === '--write-routers' && argv[i + 1]) {
+    } else if (arg === '--write-routers' && argv[i + 1]) {
       writeRouters = new Set(
         argv[i + 1]
           .split(',')
@@ -53,11 +59,14 @@ function parseCliArgs(argv) {
           .filter(Boolean)
       );
       i += 1;
-    } else if (argv[i] === '--offline-external') {
+    } else if (arg === '--offline-external') {
       includeExternal = false;
-    } else if (argv[i] === '--self-test-mock') {
+    } else if (arg === '--self-test-mock') {
       selfTestMock = true;
       includeExternal = false;
+    } else {
+      console.error(`ERROR: Unknown option: ${arg}`);
+      process.exit(1);
     }
   }
   return { csvPath: path.resolve(csvPath), writeRouters, includeExternal, selfTestMock };

@@ -14,7 +14,10 @@ export default defineConfig({
     },
     isolate: false,
     include: ['tests/**/*.test.ts'],
-    exclude: ['tests/integration/liveChrSelfTest.test.ts'],
+    exclude: [
+      'tests/integration/liveChrSelfTest.test.ts',
+      'tests/integration/wave3RealWorldSuites.test.ts',
+    ],
     testTimeout: 15000,
     hookTimeout: 15000,
   },

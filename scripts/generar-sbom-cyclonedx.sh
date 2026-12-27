@@ -5,9 +5,29 @@
 # Deterministic offline CycloneDX 1.5 JSON SBOM generator (Rule Zero Docker).
 # Reads package.json + pnpm-lock.yaml with zero network calls and writes reports/sbom.cdx.json.
 
+LC_ALL=C
 set -euo pipefail
 
-ROOT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+if [[ "${EUID}" -eq 0 ]] && [ ! -f /.dockerenv ]; then
+  echo "ERROR: Do not run this script as root on the host." >&2
+  exit 1
+fi
+
+while [ "$#" -gt 0 ]; do
+  case "$1" in
+    -h | --help)
+      echo "Usage: ./scripts/generar-sbom-cyclonedx.sh [--help]"
+      echo "Generates a deterministic offline CycloneDX 1.5 JSON SBOM in reports/sbom.cdx.json."
+      exit 0
+      ;;
+    *)
+      echo "ERROR: Unknown option: $1" >&2
+      exit 1
+      ;;
+  esac
+done
+
+ROOT_DIR="${MCP_MIKROTIK_REPO_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
 OUT_FILE="${SBOM_OUT_FILE:-${ROOT_DIR}/reports/sbom.cdx.json}"
 
 read -r -d '' GENERATOR_JS <<'EOF' || true

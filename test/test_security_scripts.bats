@@ -92,3 +92,38 @@ init_temp_git_repo() {
   [ "$status" -eq 1 ]
   [[ "$output" == *"Unknown"* ]]
 }
+
+@test "verificar-secretos.sh enforces SEG-01 0600 permissions on untracked .env BEFORE invoking docker" {
+  init_temp_git_repo
+  printf 'NPM_TOKEN=fake-untracked-secret-01234567\n' >"${FAKE_REPO}/.env"
+  chmod 644 "${FAKE_REPO}/.env"
+
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${VERIFICAR_SCRIPT}"
+  [ "$status" -eq 1 ]
+  [[ "$output" == *"chmod 0600 required"* ]]
+  [[ "$output" != *"DOCKER_WAS_INVOKED"* ]]
+}
+
+@test "verificar-secretos.sh and auditar-infra.sh --offline pass with 0600 .env and invoke offline non-root Trivy" {
+  init_temp_git_repo
+  printf 'NPM_TOKEN=fake-untracked-secret-01234567\n' >"${FAKE_REPO}/.env"
+  chmod 600 "${FAKE_REPO}/.env"
+
+  LOG_FILE="${TMP_DIR}/trivy-docker.log"
+  cat >"${FAKE_BIN}/docker" <<EOF
+#!/usr/bin/env bash
+printf '%s\n' "\$*" >> "${LOG_FILE}"
+exit 0
+EOF
+  chmod +x "${FAKE_BIN}/docker"
+
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${VERIFICAR_SCRIPT}"
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"Secret scan clean"* ]]
+
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${AUDITAR_SCRIPT}" --offline
+  [ "$status" -eq 0 ]
+  [[ "$output" == *"PASSED"* ]]
+  grep -Fq -- '--network none' "${LOG_FILE}"
+  grep -Fq -- '--cap-drop=ALL' "${LOG_FILE}"
+}
