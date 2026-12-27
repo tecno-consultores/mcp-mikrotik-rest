@@ -19,6 +19,10 @@ export interface Logger {
   debug(message: string, meta?: Record<string, unknown>): void;
 }
 
+function safeJsonReplacer(_key: string, value: unknown): unknown {
+  return typeof value === 'bigint' ? value.toString() : value;
+}
+
 export function createStderrLogger(
   level: LogLevel = 'info',
   writer: (chunk: string) => void = (chunk) => {
@@ -37,7 +41,7 @@ export function createStderrLogger(
       msg: message,
       ...(meta ? { meta } : {}),
     };
-    writer(`${JSON.stringify(redactSecrets(payload))}\n`);
+    writer(`${JSON.stringify(redactSecrets(payload), safeJsonReplacer)}\n`);
   }
 
   return {

@@ -352,6 +352,7 @@ describe('Task 5: HTTP Transport Security, RFC 9728, OIDC, Batch Limits, Chunked
     const k8sEnv: NodeJS.ProcessEnv = {
       MIKROTIK_INVENTORY_FILE: linkInv,
       MIKROTIK_SKIP_PERMS_CHECK: 'true',
+      MIKROTIK_ALLOW_SYMLINKS: 'true',
       K8S_ROUTER_PASS: mock.password,
       K8S_OPS_TOKEN: 'fake-k8s-ops-token-0123456789abcdef',
       MCP_HTTP_SCOPED_TOKENS_FILE: linkTokens,
@@ -366,6 +367,7 @@ describe('Task 5: HTTP Transport Security, RFC 9728, OIDC, Batch Limits, Chunked
     const auth = new HttpRequestAuthenticator({
       scopedTokensFile: linkTokens,
       skipPermsCheck: true,
+      allowSymlinks: true,
       env: k8sEnv,
     });
     const principal = auth.authenticate('Bearer fake-k8s-ops-token-0123456789abcdef');

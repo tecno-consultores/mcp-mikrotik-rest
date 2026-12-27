@@ -307,6 +307,14 @@ describe('CLI Lifecycle Subcommands & QA-CLI-TTY-01', () => {
     });
     expect(un.exitCode).toBe(0);
     expect(fs.existsSync(invPath)).toBe(true);
+    // --client cursor preserves shared workspace skill; --scope workspace removes it
+    expect(fs.existsSync(path.join(cwd, '.agents', 'skills', SKILL_FOLDER_NAME))).toBe(true);
+    const unWs = runUninstallCli(['--scope', 'workspace'], {
+      homeDir: home,
+      cwd,
+      platform: 'linux',
+    });
+    expect(unWs.exitCode).toBe(0);
     expect(fs.existsSync(path.join(cwd, '.agents', 'skills', SKILL_FOLDER_NAME))).toBe(false);
     const cursorAfter = JSON.parse(fs.readFileSync(path.join(home, '.cursor', 'mcp.json'), 'utf8'));
     expect(cursorAfter.mcpServers[MCP_SERVER_KEY]).toBeUndefined();

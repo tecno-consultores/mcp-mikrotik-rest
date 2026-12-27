@@ -111,7 +111,11 @@ function expandZshFlagSpecs(flag: CliFlagSpec): string[] {
 function buildZshSubcommandCase(spec: CliSubcommandSpec): string[] {
   const pattern = [spec.name, ...spec.aliases].join('|');
   if (spec.name === 'completion') {
-    return [`    ${pattern})`, `      _values 'shell' ${SUPPORTED_SHELLS.join(' ')}`, '      ;;'];
+    return [
+      `    ${pattern})`,
+      `      _values 'shell' ${SUPPORTED_SHELLS.join(' ')} --help -h`,
+      '      ;;',
+    ];
   }
   const argLines = spec.flags.flatMap(expandZshFlagSpecs).map((a) => `        ${a}`);
   return [
@@ -123,11 +127,19 @@ function buildZshSubcommandCase(spec: CliSubcommandSpec): string[] {
 }
 
 function buildZshSubcommandListLines(): string[] {
-  return CLI_COMMAND_CATALOG.flatMap((c) => {
-    const primary = `    '${c.name}:${escapeZshDesc(c.summary)}'`;
-    const aliases = c.aliases.map((a) => `    '${a}:Alias for ${c.name}'`);
-    return [primary, ...aliases];
-  });
+  return [
+    ...CLI_COMMAND_CATALOG.flatMap((c) => {
+      const primary = `    '${c.name}:${escapeZshDesc(c.summary)}'`;
+      const aliases = c.aliases.map((a) => `    '${a}:Alias for ${c.name}'`);
+      return [primary, ...aliases];
+    }),
+    "    '--help:Show top-level usage help'",
+    "    '-h:Show top-level usage help'",
+    "    '--version:Show package version'",
+    "    '-v:Show package version'",
+    "    '--stdio:Start MCP server over stdio'",
+    "    '--read-only:Force read-only mode'",
+  ];
 }
 
 function buildZshCompletion(): string {
@@ -195,6 +207,10 @@ function buildFishCompletion(): string {
   const lines = [
     `# fish completion for ${CLI_BIN_NAME}`,
     `complete -c ${CLI_BIN_NAME} -f`,
+    `complete -c ${CLI_BIN_NAME} -n '__fish_use_subcommand' -l 'help' -s 'h' -d 'Show usage help'`,
+    `complete -c ${CLI_BIN_NAME} -n '__fish_use_subcommand' -l 'version' -s 'v' -d 'Show package version'`,
+    `complete -c ${CLI_BIN_NAME} -n '__fish_use_subcommand' -l 'stdio' -d 'Start MCP server over stdio'`,
+    `complete -c ${CLI_BIN_NAME} -n '__fish_use_subcommand' -l 'read-only' -d 'Force read-only mode'`,
     ...CLI_COMMAND_CATALOG.flatMap(buildFishSubcommandLines),
   ];
   return `${lines.join('\n')}\n`;

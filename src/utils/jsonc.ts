@@ -109,7 +109,8 @@ function stripTrailingCommasOutsideStrings(raw: string): string {
 }
 
 export function stripJsoncComments(raw: string): string {
-  return stripTrailingCommasOutsideStrings(stripCommentsOnly(raw));
+  const withoutBom = raw.startsWith('\uFEFF') ? raw.slice(1) : raw;
+  return stripTrailingCommasOutsideStrings(stripCommentsOnly(withoutBom));
 }
 
 function isPlainRecord(val: unknown): val is Record<string, unknown> {

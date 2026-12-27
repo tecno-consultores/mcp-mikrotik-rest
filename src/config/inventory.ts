@@ -57,7 +57,11 @@ const INVENTORY_ENTRY_SCHEMA = z
     name: z.string().min(1).max(128),
     host: z.string().min(1),
     port: z.number().int().min(1).max(65535).optional(),
-    username: z.string().min(1).max(128),
+    username: z
+      .string()
+      .min(1)
+      .max(128)
+      .refine((v) => !v.includes(':'), 'Username must not contain ":" (RFC 7617 Basic Auth)'),
     password_env: z.string().regex(ENV_VAR_NAME_REGEX, 'Invalid password_env variable name'),
     role: z.enum(ROUTER_ROLES).default('CORP'),
     tags: z.array(z.string().min(1).max(64)).default([]),
@@ -77,10 +81,14 @@ const INVENTORY_FILE_SCHEMA = z
 
 type ParsedInventoryEntry = z.infer<typeof INVENTORY_ENTRY_SCHEMA>;
 
-function readSecureInventoryText(filePath: string, skipPermsCheck: boolean): string {
+function readSecureInventoryText(
+  filePath: string,
+  skipPermsCheck: boolean,
+  allowSymlinks: boolean
+): string {
   return readFileSecureBufferSync(filePath, {
     label: 'inventory',
-    allowSymlinks: skipPermsCheck,
+    allowSymlinks,
     forbiddenModeMask: 0o077,
     skipPermsCheck,
     makeError: (message) => new ConfigValidationError(message),
@@ -89,10 +97,11 @@ function readSecureInventoryText(filePath: string, skipPermsCheck: boolean): str
 
 function parseInventoryContent(filePath: string, rawText: string): unknown {
   const ext = path.extname(filePath).toLowerCase();
-  if (ext === '.json') {
-    return JSON.parse(rawText);
+  try {
+    return ext === '.json' ? (JSON.parse(rawText) as unknown) : (parseYaml(rawText) as unknown);
+  } catch {
+    throw new ConfigValidationError(`Failed to parse inventory file '${filePath}'.`);
   }
-  return parseYaml(rawText);
 }
 
 function hasPlaintextPasswordKey(item: unknown): boolean {
@@ -221,10 +230,10 @@ function assembleFleetRouters(
 
 function loadFleetEntries(
   filePath: string,
-  skipPermsCheck: boolean,
+  opts: { readonly skipPermsCheck: boolean; readonly allowSymlinks: boolean },
   env: NodeJS.ProcessEnv
 ): { readonly routers: RouterMetadata[]; readonly credentials: Map<string, RouterCredentials> } {
-  const rawText = readSecureInventoryText(filePath, skipPermsCheck);
+  const rawText = readSecureInventoryText(filePath, opts.skipPermsCheck, opts.allowSymlinks);
   const rawData = parseInventoryContent(filePath, rawText);
   checkForPlaintextPasswordField(rawData);
   const parsed = INVENTORY_FILE_SCHEMA.safeParse(rawData);
@@ -251,6 +260,11 @@ function assertSingleCredentialsPresent(username: string, password: string): voi
   if (!username || !password || password.includes('\0')) {
     throw new ConfigValidationError(
       'Single-router mode requires MIKROTIK_HOST, MIKROTIK_USERNAME, and MIKROTIK_PASSWORD.'
+    );
+  }
+  if (username.includes(':')) {
+    throw new ConfigValidationError(
+      'MIKROTIK_USERNAME must not contain ":" (forbidden by RFC 7617 Basic Auth).'
     );
   }
 }
@@ -425,7 +439,14 @@ export function loadFleetInventory(
 ): FleetInventory {
   if (runtimeConfig.inventoryFile !== undefined) {
     notifyInventoryPrecedence(env, logger);
-    const loaded = loadFleetEntries(runtimeConfig.inventoryFile, runtimeConfig.skipPermsCheck, env);
+    const loaded = loadFleetEntries(
+      runtimeConfig.inventoryFile,
+      {
+        skipPermsCheck: runtimeConfig.skipPermsCheck,
+        allowSymlinks: runtimeConfig.allowSymlinks,
+      },
+      env
+    );
     return new FleetInventory(runtimeConfig, loaded.routers, loaded.credentials, 'fleet_file');
   }
   const single = loadSingleRouterFromEnv(env, runtimeConfig.enableMutations);

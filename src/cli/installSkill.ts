@@ -6,7 +6,12 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { expandLeadingTilde } from '../config/env.js';
 import { readEmbeddedSkillMarkdown } from '../mcp/resources.js';
-import { assertNoSymlinkSegments, isPathInsideRoot } from '../utils/pathGuard.js';
+import {
+  assertNoSymlinkSegments,
+  isPathInsideRoot,
+  resolveSafeRootDir,
+  writeFileAtomic0600Sync,
+} from '../utils/pathGuard.js';
 import { PACKAGE_VERSION } from '../utils/version.js';
 import {
   formatCliErrorOutput,
@@ -103,6 +108,9 @@ function parseInstallSkillArgs(args: readonly string[]): ParsedInstallArgs {
 
 function hasAutoTargetMarkerDir(homeDir: string, name: string, relDir: string): boolean {
   if (fs.existsSync(path.join(homeDir, path.dirname(relDir)))) {
+    return true;
+  }
+  if (name === 'opencode' && fs.existsSync(path.join(homeDir, '.opencode'))) {
     return true;
   }
   return name === 'antigravity' && fs.existsSync(path.join(homeDir, '.gemini', 'antigravity'));
@@ -207,6 +215,31 @@ function resolveInstallDestinations(
   return [{ target: 'custom', rootDir: path.resolve(cwd, expanded) }];
 }
 
+export function validateSkillTarget(target: string, homeDir: string, cwd: string): void {
+  resolveInstallDestinations(target, homeDir, cwd);
+}
+
+function cleanupLegacyAntigravitySkill(
+  dest: { target: string; rootDir: string },
+  homeDir: string,
+  dryRun: boolean
+): void {
+  if (dryRun || dest.target !== 'antigravity') {
+    return;
+  }
+  const canonicalRoot = path.join(homeDir, ANTIGRAVITY_CANONICAL_SKILL_REL_DIR);
+  const legacyDir = path.join(
+    homeDir,
+    GLOBAL_SKILL_TARGET_REL_DIRS.antigravity!,
+    SKILL_FOLDER_NAME
+  );
+  if (path.resolve(dest.rootDir) !== path.resolve(canonicalRoot) || !fs.existsSync(legacyDir)) {
+    return;
+  }
+  assertNoSymlinkSegments(homeDir, legacyDir);
+  fs.rmSync(legacyDir, { recursive: true, force: true });
+}
+
 function installSkillToDestination(
   dest: { target: string; rootDir: string },
   skillContent: string,
@@ -222,8 +255,10 @@ function installSkillToDestination(
     return { target: dest.target, skill_path: skillPath, stamp_path: stampPath, status: 'dry-run' };
   }
   fs.mkdirSync(skillDir, { recursive: true, mode: 0o755 });
-  fs.writeFileSync(skillPath, skillContent, 'utf8');
-  fs.writeFileSync(stampPath, `${PACKAGE_VERSION}\n`, 'utf8');
+  assertNoSymlinkSegments(baseBoundary, skillPath);
+  assertNoSymlinkSegments(baseBoundary, stampPath);
+  writeFileAtomic0600Sync(skillPath, skillContent);
+  writeFileAtomic0600Sync(stampPath, `${PACKAGE_VERSION}\n`);
   return { target: dest.target, skill_path: skillPath, stamp_path: stampPath, status: 'installed' };
 }
 
@@ -244,14 +279,16 @@ function executeInstallSkill(
   args: readonly string[],
   deps: { readonly homeDir?: string; readonly cwd?: string }
 ): CliCommandOutput {
-  const homeDir = deps.homeDir ?? os.homedir();
-  const cwd = deps.cwd ?? process.cwd();
+  const homeDir = resolveSafeRootDir(deps.homeDir ?? os.homedir());
+  const cwd = resolveSafeRootDir(deps.cwd ?? process.cwd());
   const parsed = parseInstallSkillArgs(args);
   const skillContent = readEmbeddedSkillMarkdown();
   const dests = resolveInstallDestinations(parsed.target, homeDir, cwd);
   const items = dests.map((dest) => {
     const boundary = isPathInsideRoot(homeDir, dest.rootDir) ? homeDir : path.dirname(dest.rootDir);
-    return installSkillToDestination(dest, skillContent, parsed.dryRun, boundary);
+    const item = installSkillToDestination(dest, skillContent, parsed.dryRun, boundary);
+    cleanupLegacyAntigravitySkill(dest, homeDir, parsed.dryRun);
+    return item;
   });
   return { exitCode: 0, output: formatInstallOutput(items, parsed.dryRun, parsed.json) };
 }

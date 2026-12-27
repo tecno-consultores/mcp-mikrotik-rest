@@ -71,7 +71,7 @@ describe('Documentation, Governance & Constants Parity (CONS-32, CONS-35, CONS-4
 
   it('aligns SECURITY, SAFE_MODE_AND_SECURITY and ADR-0002 with live security constants', () => {
     expect(FORBIDDEN_SECRET_FLAGS.length).toBe(13);
-    expect(DENYLISTED_READONLY_PATHS.length).toBe(35);
+    expect(DENYLISTED_READONLY_PATHS.length).toBe(41);
     expect(DESTRUCTIVE_MUTATION_DENYLIST.length).toBe(24);
     expect(FORBIDDEN_SCRIPT_PAYLOAD_ATTRS.size).toBe(14);
     expect(OTLP_ALLOWED_ATTRIBUTE_KEYS.size).toBe(21);
@@ -79,7 +79,7 @@ describe('Documentation, Governance & Constants Parity (CONS-32, CONS-35, CONS-4
     for (const secPath of ['SECURITY.md', 'SECURITY.es.md']) {
       const text = readRepoFile(secPath);
       expect(text).toContain('**13**');
-      expect(text).toContain('**35**');
+      expect(text).toContain('**41**');
       expect(text).toContain('**24**');
       expect(text).toContain('**21');
       expect(text).toContain('10..300');
@@ -90,7 +90,7 @@ describe('Documentation, Governance & Constants Parity (CONS-32, CONS-35, CONS-4
 
     for (const smPath of ['docs/SAFE_MODE_AND_SECURITY.md', 'docs/SAFE_MODE_AND_SECURITY.es.md']) {
       const text = readRepoFile(smPath);
-      expect(text).toContain('35');
+      expect(text).toContain('41');
       expect(text).toContain('24');
       expect(text).toContain('**21**');
       expect(text).toContain('10..300');

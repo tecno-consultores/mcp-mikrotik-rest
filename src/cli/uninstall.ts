@@ -10,6 +10,7 @@ import { parseJsoncObject } from '../utils/jsonc.js';
 import {
   assertNoSymlinkSegments,
   copyFileAtomic0600Sync,
+  resolveSafeRootDir,
   writeFileAtomic0600Sync,
 } from '../utils/pathGuard.js';
 import {
@@ -209,13 +210,17 @@ function collectGlobalSkillsToRemove(
     .filter((item): item is UninstallItem => item !== null);
 }
 
+function shouldRemoveWorkspaceSkill(parsed: ParsedUninstallArgs): boolean {
+  return parsed.scope === 'workspace' || (parsed.scope !== 'global' && parsed.client === 'all');
+}
+
 function removeSkillsForScope(
   parsed: ParsedUninstallArgs,
   homeDir: string,
   cwd: string
 ): UninstallItem[] {
   const items: UninstallItem[] = [];
-  if (parsed.scope !== 'global') {
+  if (shouldRemoveWorkspaceSkill(parsed)) {
     const wsItem = removeSkillDirIfPresent(
       path.join(cwd, '.agents', 'skills', SKILL_FOLDER_NAME),
       cwd,
@@ -281,16 +286,28 @@ function cleanJsonConfigFile(
   return writeCleanedConfig(filePath, `${JSON.stringify(obj, null, 2)}\n`, homeDir, opts);
 }
 
+function readTomlTextSafe(filePath: string, homeDir: string): string | null {
+  assertNoSymlinkSegments(homeDir, filePath);
+  if (!fs.existsSync(filePath)) {
+    return null;
+  }
+  try {
+    return fs.readFileSync(filePath, 'utf8');
+  } catch {
+    return null;
+  }
+}
+
 function cleanTomlConfigFile(
   filePath: string,
   homeDir: string,
   opts: { dryRun: boolean; noBackup: boolean }
 ): UninstallItem | null {
-  assertNoSymlinkSegments(homeDir, filePath);
-  if (!fs.existsSync(filePath)) {
+  const raw = readTomlTextSafe(filePath, homeDir);
+  if (raw === null) {
     return null;
   }
-  const stripped = stripCodexTomlSection(fs.readFileSync(filePath, 'utf8'));
+  const stripped = stripCodexTomlSection(raw);
   return stripped.changed ? writeCleanedConfig(filePath, stripped.content, homeDir, opts) : null;
 }
 
@@ -459,8 +476,8 @@ function executeUninstall(
   args: readonly string[],
   deps: { readonly homeDir?: string; readonly cwd?: string; readonly platform?: NodeJS.Platform }
 ): CliCommandOutput {
-  const homeDir = deps.homeDir ?? os.homedir();
-  const cwd = deps.cwd ?? process.cwd();
+  const homeDir = resolveSafeRootDir(deps.homeDir ?? os.homedir());
+  const cwd = resolveSafeRootDir(deps.cwd ?? process.cwd());
   const platform = deps.platform ?? process.platform;
   const parsed = parseUninstallArgs(args);
   assertValidUninstallClient(parsed.client, platform);

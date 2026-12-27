@@ -53,9 +53,10 @@ afterEach(async () => {
 describe('Wave 5 Real-World Integration Contracts (/healthz, CLIENT_DISCONNECTED, TLS SNI, HTTP SIGTERM & 5 MCP tools)', () => {
   it('serves lightweight unauthenticated GET /healthz outside audit log & rate limiter, even when loopback is excluded from MCP_HTTP_ALLOWED_CIDRS', async () => {
     expect(evaluateHealthzRequest('GET', '127.0.0.1').status).toBe(200);
+    expect(evaluateHealthzRequest('HEAD', '127.0.0.1').status).toBe(200);
     expect(evaluateHealthzRequest('POST', '127.0.0.1')).toMatchObject({
       status: 405,
-      headers: { Allow: 'GET' },
+      headers: { Allow: 'GET, HEAD' },
     });
     expect(evaluateHealthzRequest(undefined, '127.0.0.1').status).toBe(405);
     expect(evaluateHealthzRequest('GET', '198.51.100.44').status).toBe(403);
@@ -98,7 +99,7 @@ describe('Wave 5 Real-World Integration Contracts (/healthz, CLIENT_DISCONNECTED
     }
     const badMethod = await fetch(`http://127.0.0.1:${srv.port}/healthz`, { method: 'POST' });
     expect(badMethod.status).toBe(405);
-    expect(badMethod.headers.get('allow')).toBe('GET');
+    expect(badMethod.headers.get('allow')).toBe('GET, HEAD');
 
     await srv.close();
     expect(fs.existsSync(auditPath)).toBe(false);

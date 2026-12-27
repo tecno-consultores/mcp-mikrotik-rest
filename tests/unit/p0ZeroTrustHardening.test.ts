@@ -197,7 +197,7 @@ describe('Task 3: P0 Zero-Trust security, IPv6 %zone CIDR, redactor precision & 
       expect(pppSc.configured_secrets_count).toBe(2);
       expect(Array.isArray(pppSc.configured_secrets)).toBe(true);
       expect(pppSc.configured_secrets).toHaveLength(2);
-      expect(pppSc.configured_secrets[0]?.password).toBe(REDACTED_VALUE);
+      expect(pppSc.configured_secrets[0]?.password).toBeUndefined();
       expect(JSON.stringify(pppRes)).not.toContain('fake-pppoe-password-0001');
 
       // 2. RW mode without MIKROTIK_BASELINES_DIR rejects output_file with EXPORT_DIR_NOT_CONFIGURED

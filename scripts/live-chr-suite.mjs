@@ -1174,9 +1174,21 @@ async function main() {
             limit: 10,
           });
           suite.assert(addrs.ok && addrs.data.total_returned > 0, 'ip/address query failed');
+          const unfilteredRoutes = await callTool(roClient, 'mikrotik_query_readonly', {
+            router_id: primaryRoId,
+            ros_path: 'ip/route',
+            limit: 5,
+          });
+          const unfilteredErrText = `${unfilteredRoutes.error ?? ''} ${unfilteredRoutes.text ?? ''} ${JSON.stringify(unfilteredRoutes.data ?? '')}`;
+          suite.assert(
+            !unfilteredRoutes.ok &&
+              unfilteredErrText.includes("requires at least one entry in 'filters'"),
+            `ip/route unfiltered query must fail closed with filters required, got: ${unfilteredErrText}`
+          );
           const routes = await callTool(roClient, 'mikrotik_query_readonly', {
             router_id: primaryRoId,
             ros_path: 'ip/route',
+            filters: { active: 'true' },
             limit: 5,
           });
           suite.assert(
@@ -2419,10 +2431,11 @@ async function main() {
           'RFC 5737 blackhole /ip/route anti-OOM query, PUT/PATCH/DELETE & live rollback on r5',
           async () => {
             try {
-              // 1) Anti-OOM high-cardinality table cap on ip/route
+              // 1) Anti-OOM high-cardinality table cap on ip/route (with mandatory filter)
               const capped = await callTool(rwClient, 'mikrotik_query_readonly', {
                 router_id: r5Id,
                 ros_path: 'ip/route',
+                filters: { active: 'true' },
                 limit: 5,
               });
               suite.assert(

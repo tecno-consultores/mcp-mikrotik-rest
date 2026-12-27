@@ -326,8 +326,11 @@ describe('Task 6: RouterOS v7 Domain Fidelity (Normalizers, Probes, L1/QSFP, Hig
 
     const { inv, client } = makeSingleClient(mock);
 
-    // ip/route without filters succeeds and auto-injects .proplist
-    await executeReadonlyQuery(client, { ros_path: 'ip/route' });
+    // ip/route without filters fails closed (REQ-304); with filters auto-injects .proplist
+    await expect(executeReadonlyQuery(client, { ros_path: 'ip/route' })).rejects.toMatchObject({
+      code: 'HIGH_CARDINALITY_FILTERS_REQUIRED',
+    });
+    await executeReadonlyQuery(client, { ros_path: 'ip/route', filters: { active: 'true' } });
     const routeReq = mock.requests.find((r) => r.path === 'ip/route/print');
     const routeProplist = (routeReq?.body as Record<string, unknown> | undefined)?.['.proplist'];
     expect(Array.isArray(routeProplist)).toBe(true);

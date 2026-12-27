@@ -116,14 +116,14 @@ export function parseServeArgs(args: readonly string[]): ParsedServeArgs {
   return state;
 }
 
-function installShutdownHooks(cleanup: () => Promise<void>): void {
+function installShutdownHooks(cleanup: () => Promise<void>): () => void {
   let shuttingDown = false;
   const onSignal = (): void => {
     if (shuttingDown) {
       return;
     }
     shuttingDown = true;
-    const forceTimer = setTimeout(() => process.exit(0), 2_000);
+    const forceTimer = setTimeout(() => process.exit(0), 6_000);
     forceTimer.unref();
     void cleanup()
       .catch(() => undefined)
@@ -134,6 +134,7 @@ function installShutdownHooks(cleanup: () => Promise<void>): void {
   };
   process.once('SIGINT', onSignal);
   process.once('SIGTERM', onSignal);
+  return onSignal;
 }
 
 function assertConsistentServeFlags(parsed: ParsedServeArgs): void {
@@ -147,10 +148,11 @@ function assertConsistentServeFlags(parsed: ParsedServeArgs): void {
 
 async function launchServeTransport(
   parsed: ParsedServeArgs,
-  bundle: ReturnType<typeof createMikrotikRuntimeBundle>
+  bundle: ReturnType<typeof createMikrotikRuntimeBundle>,
+  env: NodeJS.ProcessEnv
 ): Promise<void> {
   if (parsed.transport === 'http') {
-    const httpSrv = await startStatelessHttpMcpServer(bundle, parsed.port);
+    const httpSrv = await startStatelessHttpMcpServer(bundle, parsed.port, env);
     installShutdownHooks(async () => {
       await httpSrv.close();
       await bundle.close();
@@ -158,12 +160,12 @@ async function launchServeTransport(
     return;
   }
   const mcpSrv = await startStdioMcpServer(bundle);
-  installShutdownHooks(async () => {
+  const triggerShutdown = installShutdownHooks(async () => {
     await mcpSrv.close();
     await bundle.close();
   });
   process.stdin.once('end', () => {
-    void Promise.allSettled([mcpSrv.close(), bundle.close()]);
+    triggerShutdown();
   });
 }
 
@@ -187,7 +189,12 @@ async function executeServeCommand(
   });
   const logger = createStderrLogger(cfg.logLevel);
   const bundle = createMikrotikRuntimeBundle(loadFleetInventory(cfg, env, logger), { logger });
-  await launchServeTransport(parsed, bundle);
+  try {
+    await launchServeTransport(parsed, bundle, env);
+  } catch (err) {
+    await bundle.close().catch(() => undefined);
+    throw err;
+  }
   return null;
 }
 
@@ -229,15 +236,14 @@ async function dispatchSubcommand(
     'init-inventory': () => runInitInventoryCli(rest),
     'install-skill': () => runInstallSkillCli(rest),
     'mcp-config': () => runMcpConfigCli(rest),
-    upgrade: () => runUpgradeCli(rest),
+    upgrade: () => runUpgradeCli(rest, { env }),
     uninstall: () => runUninstallCli(rest),
     completion: () => runCompletionCli(rest),
     doctor: () => runDoctorCli(rest, { env }),
     'export-compliance': () => runExportComplianceCli(rest, { env }),
     serve: () => runServeCommand(rest, env, isTTY),
   };
-  const handler = handlers[spec.name] ?? (() => runServeCommand(rest, env, isTTY));
-  return handler();
+  return handlers[spec.name]!();
 }
 
 function isMetaHelpTrigger(args: readonly string[], isTTY: boolean): boolean {

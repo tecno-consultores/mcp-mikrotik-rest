@@ -7,8 +7,13 @@ import * as path from 'node:path';
 import { parseOfflineEnvFlag } from '../config/env.js';
 import { redactErrorMessage } from '../security/redactor.js';
 import type { DnsLookupAllFn } from '../security/ssrfGuard.js';
-import { assertNoSymlinkSegments, assertParentSegmentsNoSymlink } from '../utils/pathGuard.js';
-import { CLI_BIN_NAME, PACKAGE_NAME } from '../utils/version.js';
+import {
+  assertNoSymlinkSegments,
+  assertParentSegmentsNoSymlink,
+  isPathInsideRoot,
+  resolveSafeRootDir,
+} from '../utils/pathGuard.js';
+import { CLI_BIN_NAME, getPackageRootDir, PACKAGE_NAME } from '../utils/version.js';
 import {
   formatCliErrorOutput,
   formatUnknownOptionError,
@@ -17,7 +22,7 @@ import {
   type CliCommandOutput,
 } from './argHelpers.js';
 import { renderSubcommandHelpText } from './commandCatalog.js';
-import { runInstallSkillCli } from './installSkill.js';
+import { runInstallSkillCli, validateSkillTarget } from './installSkill.js';
 import {
   probeNpmUpdateCheck,
   toLegacyLatestVersionString,
@@ -152,25 +157,48 @@ function resolveNpxRoot(homeDir: string, customCache?: string): string {
   return path.join(homeDir, '.npm', '_npx');
 }
 
-export function findStaleNpxCacheTargets(homeDir: string, customCache?: string): string[] {
+function safeRealpathOrResolve(targetPath: string): string {
+  try {
+    return fs.realpathSync(targetPath);
+  } catch {
+    return path.resolve(targetPath);
+  }
+}
+
+function isActiveRunningPackageTarget(targetPath: string, activePkgRoot: string): boolean {
+  const realTarget = safeRealpathOrResolve(targetPath);
+  return isPathInsideRoot(realTarget, activePkgRoot);
+}
+
+export function findStaleNpxCacheTargets(
+  homeDir: string,
+  customCache?: string,
+  activePkgRoot: string = getPackageRootDir()
+): string[] {
   const npxRoot = resolveNpxRoot(homeDir, customCache);
   if (!fs.existsSync(npxRoot)) {
     return [];
   }
+  const realActiveRoot = safeRealpathOrResolve(activePkgRoot);
   const targets: string[] = [];
   for (const dirent of fs.readdirSync(npxRoot, { withFileTypes: true })) {
     if (!dirent.isDirectory()) {
       continue;
     }
-    collectTargetsForHashDir(npxRoot, dirent.name, targets);
+    collectTargetsForHashDir(npxRoot, dirent.name, targets, realActiveRoot);
   }
   return targets;
 }
 
-function collectTargetsForHashDir(npxRoot: string, hashDirName: string, targets: string[]): void {
+function collectTargetsForHashDir(
+  npxRoot: string,
+  hashDirName: string,
+  targets: string[],
+  realActiveRoot: string
+): void {
   const hashDirPath = path.join(npxRoot, hashDirName);
   const pkgDir = path.join(hashDirPath, 'node_modules', ...PACKAGE_NAME.split('/'));
-  if (!fs.existsSync(pkgDir)) {
+  if (!fs.existsSync(pkgDir) || isActiveRunningPackageTarget(pkgDir, realActiveRoot)) {
     return;
   }
   if (isExclusivePackageNpxHash(hashDirPath)) {
@@ -227,6 +255,7 @@ export interface UpgradeCliDeps {
   readonly dnsLookupFn?: DnsLookupAllFn;
   readonly currentVersion?: string;
   readonly fetchLatestVersionFn?: () => Promise<string>;
+  readonly activePackageRoot?: string;
 }
 
 async function resolveUpgradeUpdateCheck(
@@ -244,17 +273,32 @@ async function resolveUpgradeUpdateCheck(
   });
 }
 
+function resolveUpgradeDirs(deps: UpgradeCliDeps): {
+  readonly homeDir: string;
+  readonly cwd: string;
+  readonly env: NodeJS.ProcessEnv;
+  readonly activePackageRoot: string;
+} {
+  return {
+    homeDir: resolveSafeRootDir(deps.homeDir ?? os.homedir()),
+    cwd: resolveSafeRootDir(deps.cwd ?? process.cwd()),
+    env: deps.env ?? process.env,
+    activePackageRoot: deps.activePackageRoot ?? getPackageRootDir(),
+  };
+}
+
 async function executeUpgrade(
   args: readonly string[],
   deps: UpgradeCliDeps
 ): Promise<CliCommandOutput> {
-  const homeDir = deps.homeDir ?? os.homedir();
-  const cwd = deps.cwd ?? process.cwd();
-  const env = deps.env ?? process.env;
+  const { homeDir, cwd, env, activePackageRoot } = resolveUpgradeDirs(deps);
   const customCache = resolveEffectiveNpmCache(deps);
   const parsed = parseUpgradeArgs(args, env);
+  if (!parsed.cacheOnly) {
+    validateSkillTarget(parsed.target, homeDir, cwd);
+  }
   const npxRoot = resolveNpxRoot(homeDir, customCache);
-  const targeted = findStaleNpxCacheTargets(homeDir, customCache);
+  const targeted = findStaleNpxCacheTargets(homeDir, customCache, activePackageRoot);
   const removed = pruneTargets(targeted, npxRoot, parsed.dryRun);
   const updateCheck = await resolveUpgradeUpdateCheck(parsed.offline, deps);
   const skillRes = syncSkillsForUpgrade(parsed, { homeDir, cwd });
@@ -306,6 +350,14 @@ function syncSkillsForUpgrade(
   return { synced: true };
 }
 
+function formatUpgradeCommandLines(
+  updateAvailable: boolean,
+  updateCheck: UpdateCheckResult | undefined
+): readonly string[] {
+  const upgradeCmd = updateCheck?.upgrade_command;
+  return updateAvailable && upgradeCmd ? [`  Upgrade Command: ${upgradeCmd}`] : [];
+}
+
 function formatUpgradeOutput(
   report: {
     readonly dry_run: boolean;
@@ -314,6 +366,7 @@ function formatUpgradeOutput(
     readonly current_version: string;
     readonly latest_version: string;
     readonly update_available: boolean;
+    readonly update_check?: UpdateCheckResult;
     readonly targeted_paths: readonly string[];
     readonly removed_paths: readonly string[];
     readonly skills_synced: boolean;
@@ -328,6 +381,7 @@ function formatUpgradeOutput(
   const lines = [
     `[upgrade | ${mode}] current=${report.current_version} latest=${report.latest_version} update_available=${report.update_available} cache_targets=${report.targeted_paths.length} removed=${report.removed_paths.length} cache_only=${report.cache_only} skills_synced=${report.skills_synced}`,
     ...report.targeted_paths.map((p) => `  - ${p}`),
+    ...formatUpgradeCommandLines(report.update_available, report.update_check),
     `  Notice: ${report.reload_notice}`,
   ];
   return `${lines.join('\n')}\n`;

@@ -38,8 +38,8 @@ import { getRouterLogs } from '../../src/services/diagnostics/logs.js';
 import { MockRouterOsServer } from '../mocks/mockRouterOsServer.js';
 
 describe('Adversarial Security Suite', () => {
-  it('blocks all 35 denylisted read-only paths, subpaths, triple-encoding, and NFKC tricks', () => {
-    expect(DENYLISTED_READONLY_PATHS).toHaveLength(35);
+  it('blocks all 41 denylisted read-only paths, subpaths, triple-encoding, and NFKC tricks', () => {
+    expect(DENYLISTED_READONLY_PATHS).toHaveLength(41);
     for (const blocked of DENYLISTED_READONLY_PATHS) {
       expect(() => assertReadonlyPathAllowed(blocked)).toThrow(ReadonlyGuardError);
       expect(() => assertReadonlyPathAllowed(`${blocked}/print`)).toThrow(ReadonlyGuardError);
@@ -68,8 +68,8 @@ describe('Adversarial Security Suite', () => {
     expect(assertReadonlyPathAllowed('/ip/address/')).toBe('ip/address');
   });
 
-  it('blocks all 35 mutating verbs and 12 mutating prefixes in readonlyGuard', () => {
-    expect(MUTATING_EXACT_VERBS.size).toBe(35);
+  it('blocks all 44 mutating verbs and 12 mutating prefixes in readonlyGuard', () => {
+    expect(MUTATING_EXACT_VERBS.size).toBe(44);
     expect(MUTATING_VERB_PREFIXES).toHaveLength(12);
     for (const verb of MUTATING_EXACT_VERBS) {
       expect(() => assertReadonlyPathAllowed(`ip/address/${verb}`)).toThrow(ReadonlyGuardError);

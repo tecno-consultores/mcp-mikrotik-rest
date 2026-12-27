@@ -62,7 +62,8 @@ export async function dispatchToolCall(
   if (!spec) {
     throw new McpError(ErrorCode.MethodNotFound, `Unknown MCP tool '${toolName}'.`);
   }
-  if (spec.category === 'mutation' && !ctx.inventory.runtimeConfig.enableMutations) {
+  const cfg = ctx.inventory.runtimeConfig;
+  if (spec.category === 'mutation' && (!cfg.enableMutations || cfg.readOnlyMode)) {
     throw new McpError(
       ErrorCode.InvalidRequest,
       `Mutation tool '${toolName}' is disabled (MIKROTIK_ENABLE_MUTATIONS=false or --read-only).`

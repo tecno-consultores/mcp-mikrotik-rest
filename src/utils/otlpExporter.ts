@@ -6,7 +6,7 @@ import * as crypto from 'node:crypto';
 import * as dns from 'node:dns';
 import * as net from 'node:net';
 import { fetch as undiciFetch } from 'undici';
-import { isBlockedNonPublicIp, stripIpv6Brackets } from '../security/ipCidr.js';
+import { isBlockedNonPublicIp, isPublicRoutableIp, stripIpv6Brackets } from '../security/ipCidr.js';
 import { createPinnedDnsAgent, type ResolvedIpRecord } from '../security/ssrfGuard.js';
 import {
   hasControlCharacters,
@@ -343,12 +343,33 @@ function resolveSpanName(rawName: string): string {
   return cleanName.length > 0 ? cleanName : 'mcp.span';
 }
 
-function resolveSpanTraceLinks(input: OtlpSpanInput): {
+function resolveInheritedParentSpanId(
+  activeCtx: OtlpTraceContext | undefined,
+  explicitSpanId: string | undefined
+): string | undefined {
+  return explicitSpanId !== undefined ? undefined : activeCtx?.spanId;
+}
+
+function resolveParentCandidate(
+  input: OtlpSpanInput,
+  activeCtx: OtlpTraceContext | undefined,
+  explicitSpanId: string | undefined
+): string | undefined {
+  const candidate = input.parentSpanId ?? resolveInheritedParentSpanId(activeCtx, explicitSpanId);
+  return explicitSpanId !== undefined && candidate === explicitSpanId ? undefined : candidate;
+}
+
+function resolveSpanTraceLinks(
+  input: OtlpSpanInput,
+  explicitSpanId?: string
+): {
   readonly traceId: string;
   readonly parentSpanId?: string;
 } {
   const activeCtx = getActiveOtlpTraceContext();
-  const parentSpanId = resolveOptionalParentSpanId(input.parentSpanId ?? activeCtx?.spanId);
+  const parentSpanId = resolveOptionalParentSpanId(
+    resolveParentCandidate(input, activeCtx, explicitSpanId)
+  );
   return {
     traceId: resolveTraceId(input.traceId ?? activeCtx?.traceId),
     ...optionalProp('parentSpanId', parentSpanId),
@@ -356,7 +377,7 @@ function resolveSpanTraceLinks(input: OtlpSpanInput): {
 }
 
 function buildRecordedSpan(input: OtlpSpanInput, explicitSpanId?: string): RecordedOtlpSpan {
-  const links = resolveSpanTraceLinks(input);
+  const links = resolveSpanTraceLinks(input, explicitSpanId);
   return {
     ...links,
     spanId: resolveSpanId(explicitSpanId),
@@ -456,10 +477,16 @@ async function resolveSafeOtlpIps(
   }
   const lookup = dnsLookupFn ?? defaultOtlpDnsLookup;
   const records = await lookup(bare).catch(() => []);
-  if (records.length === 0 || records.some((r) => isBlockedNonPublicIp(r.address))) {
+  if (records.length === 0 || records.some((r) => !isPublicRoutableIp(r.address))) {
     return null;
   }
   return records.map((r) => ({ address: r.address, family: net.isIPv6(r.address) ? 6 : 4 }));
+}
+
+function createPinnedOtlpAgent(
+  pinnedRecords: readonly ResolvedIpRecord[]
+): ReturnType<typeof createPinnedDnsAgent> | undefined {
+  return pinnedRecords.length > 0 ? createPinnedDnsAgent(pinnedRecords) : undefined;
 }
 
 async function sendOtlpHttpRequest(
@@ -468,13 +495,12 @@ async function sendOtlpHttpRequest(
     readonly body: string;
     readonly headers: Readonly<Record<string, string>>;
     readonly fetchFn: typeof fetch;
-    readonly hasCustomFetch: boolean;
   },
   signal: AbortSignal,
-  pinnedRecords: readonly ResolvedIpRecord[]
+  agent: ReturnType<typeof createPinnedDnsAgent> | undefined
 ): Promise<Response> {
   const headers = { ...params.headers, 'content-type': 'application/json' };
-  if (params.hasCustomFetch || pinnedRecords.length === 0) {
+  if (agent === undefined) {
     return params.fetchFn(params.endpoint, {
       method: 'POST',
       redirect: 'error',
@@ -483,19 +509,14 @@ async function sendOtlpHttpRequest(
       body: params.body,
     });
   }
-  const agent = createPinnedDnsAgent(pinnedRecords);
-  try {
-    return await undiciFetch(params.endpoint, {
-      method: 'POST',
-      redirect: 'error',
-      signal,
-      headers,
-      body: params.body,
-      dispatcher: agent,
-    });
-  } finally {
-    await agent.close().catch(() => undefined);
-  }
+  return undiciFetch(params.endpoint, {
+    method: 'POST',
+    redirect: 'error',
+    signal,
+    headers,
+    body: params.body,
+    dispatcher: agent,
+  });
 }
 
 async function postOtlpBatch(params: {
@@ -517,14 +538,17 @@ async function postOtlpBatch(params: {
   }
   const controller = new AbortController();
   const timer = setTimeout(() => controller.abort(), params.timeoutMs);
+  timer.unref();
+  const agent = params.hasCustomFetch ? undefined : createPinnedOtlpAgent(pinnedRecords);
   try {
-    const response = await sendOtlpHttpRequest(params, controller.signal, pinnedRecords);
+    const response = await sendOtlpHttpRequest(params, controller.signal, agent);
     if (response.body) {
       await response.body.cancel().catch(() => undefined);
     }
     return response.ok;
   } finally {
     clearTimeout(timer);
+    await agent?.close().catch(() => undefined);
   }
 }
 
@@ -579,6 +603,7 @@ export class OtlpSpanRecorder {
   private droppedSpans = 0;
   private exportFailures = 0;
   private lastWarnMs = 0;
+  private closed = false;
 
   constructor(options: OtlpRecorderOptions = {}) {
     this.endpoint = resolveOptionalEndpoint(options.endpoint);
@@ -612,7 +637,7 @@ export class OtlpSpanRecorder {
   }
 
   recordSpan(input: OtlpSpanInput, explicitSpanId?: string): RecordedOtlpSpan | null {
-    if (!this.enabled) {
+    if (!this.enabled || this.closed) {
       return null;
     }
     const span = buildRecordedSpan(input, explicitSpanId);
@@ -679,7 +704,7 @@ export class OtlpSpanRecorder {
     kind: OtlpSpanKind = 'internal',
     parentOverride?: OtlpTraceContext | null
   ): ActiveOtlpSpan {
-    if (!this.enabled) {
+    if (!this.enabled || this.closed) {
       return { runInContext: (fn) => fn(), end: () => null };
     }
     const links = this.resolveStartLinks(parentOverride);
@@ -766,12 +791,16 @@ export class OtlpSpanRecorder {
   }
 
   async shutdown(): Promise<void> {
+    this.closed = true;
     this.stopFlushTimer();
     if (this.inFlightFlush !== null) {
       await this.inFlightFlush;
     }
     await this.drainRemainingBatches();
-    this.queue.length = 0;
+    if (this.queue.length > 0) {
+      this.droppedSpans += this.queue.length;
+      this.queue.length = 0;
+    }
   }
 
   getStats(): OtlpRecorderStats {

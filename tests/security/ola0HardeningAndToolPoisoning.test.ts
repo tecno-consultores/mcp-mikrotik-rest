@@ -220,14 +220,14 @@ describe('Ola 0 Hardening & Mode 1 ($0) MCP Security (REQ-201..REQ-206)', () => 
     }
   });
 
-  it('SEG-18 Mode 1 ($0): all MCP tools, prompts, and resources are free of Tool Poisoning (REQ-205)', async () => {
+  it('SEG-18 Mode 1 ($0): all MCP tools, prompts, and resources are free of Tool Poisoning (REQ-205, REQ-306)', async () => {
     const rawEnv: NodeJS.ProcessEnv = {
       MIKROTIK_HOST: 'https://198.51.100.10',
       MIKROTIK_USERNAME: 'mcp',
       MIKROTIK_PASSWORD: 'FakeTestOnlyPassword123!',
       MIKROTIK_ROUTER_ID: 'edge-01',
       MIKROTIK_TLS_FINGERPRINT_SHA256: 'a'.repeat(64),
-      MIKROTIK_ALLOW_MUTATIONS: 'true',
+      MIKROTIK_ENABLE_MUTATIONS: 'true',
     };
     const env = parseRuntimeEnv(rawEnv);
     const fleet = loadFleetInventory(env, rawEnv);
@@ -239,7 +239,7 @@ describe('Ola 0 Hardening & Mode 1 ($0) MCP Security (REQ-201..REQ-206)', () => 
 
     try {
       const { tools } = await client.listTools();
-      expect(tools.length).toBeGreaterThanOrEqual(25);
+      expect(tools).toHaveLength(29);
       for (const tool of tools) {
         const text = `${tool.description ?? ''}\n${JSON.stringify(tool.inputSchema)}`;
         for (const pat of POISON_PATTERNS) {
@@ -248,14 +248,14 @@ describe('Ola 0 Hardening & Mode 1 ($0) MCP Security (REQ-201..REQ-206)', () => 
         expect(tool.outputSchema).toBeDefined();
       }
       const { prompts } = await client.listPrompts();
-      expect(prompts.length).toBeGreaterThanOrEqual(9);
+      expect(prompts).toHaveLength(10);
       for (const p of prompts) {
         for (const pat of POISON_PATTERNS) {
           expect(pat.test(p.description ?? ''), `${p.name} matched ${String(pat)}`).toBe(false);
         }
       }
       const { resources } = await client.listResources();
-      expect(resources.length).toBeGreaterThanOrEqual(5);
+      expect(resources).toHaveLength(6);
       for (const r of resources) {
         for (const pat of POISON_PATTERNS) {
           expect(pat.test(r.description ?? ''), `${r.uri} matched ${String(pat)}`).toBe(false);

@@ -5,7 +5,7 @@ import * as dns from 'node:dns';
 import { createRequire } from 'node:module';
 import * as net from 'node:net';
 import { Agent, fetch as undiciFetch } from 'undici';
-import { isBlockedNonPublicIp } from './ipCidr.js';
+import { isPublicRoutableIp } from './ipCidr.js';
 import { hasControlCharacters } from './redactor.js';
 
 const requirePkg = createRequire(import.meta.url);
@@ -99,7 +99,8 @@ function assertSafeHttpsHost(parsed: URL, allowedHost: string): void {
 function buildDocsCandidateUrl(docPathOrUrl: string): string {
   const trimmed = docPathOrUrl.trim();
   assertCleanInput(trimmed);
-  if (trimmed.startsWith('http://') || trimmed.startsWith('https://')) {
+  const lower = trimmed.toLowerCase();
+  if (lower.startsWith('http://') || lower.startsWith('https://')) {
     return trimmed;
   }
   let cleanRel = trimmed;
@@ -142,8 +143,10 @@ export function assertAllowedDocsUrl(docPathOrUrl: string): URL {
 }
 
 export function assertAllowedLlmsUrl(rawUrl: string = MIKROTIK_LLMS_TXT_URL): URL {
-  assertCleanInput(rawUrl);
-  const parsed = parseUrlOrThrow(rawUrl, 'llms.txt URL');
+  const candidate = rawUrl.trim();
+  assertCleanInput(candidate);
+  assertNoTraversal(extractRawPathBeforeNormalization(candidate));
+  const parsed = parseUrlOrThrow(candidate, 'llms.txt URL');
   assertSafeHttpsHost(parsed, 'manual.mikrotik.com');
   if (parsed.pathname !== '/llms.txt' || parsed.search !== '' || parsed.hash !== '') {
     throw new SsrfGuardError('Only /llms.txt is permitted on manual.mikrotik.com index fetch.');
@@ -152,8 +155,10 @@ export function assertAllowedLlmsUrl(rawUrl: string = MIKROTIK_LLMS_TXT_URL): UR
 }
 
 export function assertAllowedNvdUrl(rawUrl: string): URL {
-  assertCleanInput(rawUrl);
-  const parsed = parseUrlOrThrow(rawUrl, 'NIST NVD URL');
+  const candidate = rawUrl.trim();
+  assertCleanInput(candidate);
+  assertNoTraversal(extractRawPathBeforeNormalization(candidate));
+  const parsed = parseUrlOrThrow(candidate, 'NIST NVD URL');
   assertSafeHttpsHost(parsed, 'services.nvd.nist.gov');
   assertNoTraversal(parsed.pathname);
   if (parsed.pathname !== '/rest/json/cves/2.0') {
@@ -211,7 +216,7 @@ function shouldSkipDnsLookup(options: SafeExternalFetchOptions): boolean {
 }
 
 function hasBlockedResolvedRecord(records: readonly { readonly address: string }[]): boolean {
-  return records.length === 0 || records.some((r) => isBlockedNonPublicIp(r.address));
+  return records.length === 0 || records.some((r) => !isPublicRoutableIp(r.address));
 }
 
 export interface ResolvedIpRecord {
@@ -246,7 +251,7 @@ export function createPinnedLookup(
   records: readonly ResolvedIpRecord[]
 ): (
   hostname: string,
-  options: { all?: boolean } | number | undefined,
+  options: { all?: boolean } | number | null | undefined,
   callback: (
     err: NodeJS.ErrnoException | null,
     address: string | readonly ResolvedIpRecord[],
@@ -259,7 +264,7 @@ export function createPinnedLookup(
       cb(new Error('No pinned DNS records available'), '');
       return;
     }
-    if (typeof opts === 'object' && opts.all === true) {
+    if (typeof opts === 'object' && opts !== null && opts.all === true) {
       cb(null, [...records]);
       return;
     }
@@ -361,29 +366,33 @@ function buildFetchInit(options: SafeExternalFetchOptions, signal: AbortSignal):
   };
 }
 
+function createOptionalPinnedAgent(
+  options: SafeExternalFetchOptions,
+  records: readonly ResolvedIpRecord[]
+): Agent | undefined {
+  return options.fetchFn === undefined && records.length > 0
+    ? createPinnedDnsAgent(records)
+    : undefined;
+}
+
 async function performPinnedOrCustomFetch(
   url: URL,
   options: SafeExternalFetchOptions,
   signal: AbortSignal,
-  records: readonly ResolvedIpRecord[]
+  agent: Agent | undefined
 ): Promise<Response> {
   const init = buildFetchInit(options, signal);
-  if (options.fetchFn !== undefined || records.length === 0) {
+  if (agent === undefined) {
     const fetchImpl = options.fetchFn ?? fetch;
     return fetchImpl(url.toString(), init);
   }
-  const agent = createPinnedDnsAgent(records);
-  try {
-    return await undiciFetch(url.toString(), {
-      method: 'GET',
-      redirect: options.allowedRedirectValidator ? 'manual' : 'error',
-      signal,
-      headers: init.headers as Record<string, string>,
-      dispatcher: agent,
-    });
-  } finally {
-    await agent.close().catch(() => undefined);
-  }
+  return undiciFetch(url.toString(), {
+    method: 'GET',
+    redirect: options.allowedRedirectValidator ? 'manual' : 'error',
+    signal,
+    headers: init.headers as Record<string, string>,
+    dispatcher: agent,
+  });
 }
 
 async function executeExternalRequest(
@@ -393,23 +402,30 @@ async function executeExternalRequest(
   redirectsLeft: number
 ): Promise<{ readonly status: number; readonly body: string }> {
   const records = await resolvePublicDnsRecords(url, options);
-  const response = await performPinnedOrCustomFetch(url, options, controller.signal, records);
-  const nextUrl = resolveNextRedirectUrl(response, url, options, redirectsLeft);
-  if (nextUrl) {
-    await response.body?.cancel().catch(() => undefined);
-    return executeExternalRequest(
-      nextUrl,
-      buildRedirectOptions(options),
-      controller,
-      redirectsLeft - 1
-    );
+  const agent = createOptionalPinnedAgent(options, records);
+  let nextUrl: URL | null = null;
+  try {
+    const response = await performPinnedOrCustomFetch(url, options, controller.signal, agent);
+    nextUrl = resolveNextRedirectUrl(response, url, options, redirectsLeft);
+    if (nextUrl) {
+      await response.body?.cancel().catch(() => undefined);
+    } else {
+      const body = await readBoundedText(
+        response,
+        options.maxBytes ?? DEFAULT_EXTERNAL_MAX_BYTES,
+        controller
+      );
+      return { status: response.status, body };
+    }
+  } finally {
+    await agent?.close().catch(() => undefined);
   }
-  const body = await readBoundedText(
-    response,
-    options.maxBytes ?? DEFAULT_EXTERNAL_MAX_BYTES,
-    controller
+  return executeExternalRequest(
+    nextUrl,
+    buildRedirectOptions(options),
+    controller,
+    redirectsLeft - 1
   );
-  return { status: response.status, body };
 }
 
 export async function safeExternalFetch(

@@ -2,8 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import * as os from 'node:os';
-import * as path from 'node:path';
-import { ROUTER_ID_REGEX, parseRuntimeEnv } from '../config/env.js';
+import { ROUTER_ID_REGEX, expandLeadingTilde, parseRuntimeEnv } from '../config/env.js';
 import { loadFleetInventory } from '../config/inventory.js';
 import { auditCertificatesForCompliance } from '../mcp/tools/security.js';
 import { MikrotikClientRegistry } from '../mikrotik/client.js';
@@ -221,23 +220,15 @@ function resolveHomeDirectory(env: NodeJS.ProcessEnv): string {
   return env.HOME ?? env.USERPROFILE ?? os.homedir();
 }
 
-function expandLeadingTilde(filePath: string, env: NodeJS.ProcessEnv): string {
-  if (filePath === '~') {
-    return resolveHomeDirectory(env);
-  }
-  if (filePath.startsWith('~/') || filePath.startsWith('~\\')) {
-    return path.join(resolveHomeDirectory(env), filePath.slice(2));
-  }
-  return filePath;
-}
-
 function buildCliExportOptions(
   parsed: ParsedExportComplianceArgs,
   env: NodeJS.ProcessEnv,
   fetchFn?: typeof fetch
 ): Parameters<typeof exportFleetCompliance>[2] {
   const expandedOutput =
-    parsed.output !== undefined ? expandLeadingTilde(parsed.output, env) : undefined;
+    parsed.output !== undefined
+      ? expandLeadingTilde(parsed.output, resolveHomeDirectory(env))
+      : undefined;
   return {
     format: parsed.format,
     cis_profile: parsed.profile,
@@ -256,6 +247,14 @@ async function executeExportCompliance(
   const parsed = parseExportComplianceArgs(args);
   const env = deps.env ?? process.env;
   const inventory = loadFleetInventory(parseRuntimeEnv(env), env);
+  if (parsed.failOnCritical && inventory.sourceMode === 'empty') {
+    return {
+      exitCode: 1,
+      output:
+        'Error [export-compliance]: Empty router inventory under --fail-on-critical; configure MIKROTIK_INVENTORY_FILE or MIKROTIK_HOST.\n',
+      isError: true,
+    };
+  }
   const clients = new MikrotikClientRegistry(inventory);
   try {
     const result = await exportFleetCompliance(

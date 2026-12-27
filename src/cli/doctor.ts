@@ -333,7 +333,8 @@ async function checkCisPolicyReady(
 
 async function checkDocsReachability(
   offline: boolean,
-  fetchFn?: typeof fetch
+  fetchFn?: typeof fetch,
+  dnsLookupFn?: DnsLookupAllFn
 ): Promise<boolean | 'skipped_offline'> {
   if (offline) {
     return 'skipped_offline';
@@ -341,8 +342,9 @@ async function checkDocsReachability(
   try {
     const res = await safeExternalFetch(assertAllowedLlmsUrl(MIKROTIK_LLMS_TXT_URL), {
       timeoutMs: 5_000,
-      maxBytes: 256 * 1024,
+      maxBytes: 1024 * 1024,
       ...(fetchFn ? { fetchFn } : {}),
+      ...(dnsLookupFn ? { dnsLookupFn } : {}),
     });
     return res.status === 200;
   } catch {
@@ -442,9 +444,17 @@ function formatDoctorText(report: DoctorReport): string {
   return `${lines.join('\n')}\n`;
 }
 
-function countStaleNpxCachesSafe(homeDir: string, env: NodeJS.ProcessEnv): number {
+function countStaleNpxCachesSafe(
+  homeDir: string,
+  env: NodeJS.ProcessEnv,
+  hasExplicitEnv: boolean,
+  hasExplicitHome: boolean
+): number {
   try {
-    const customCache = env.npm_config_cache ?? env.NPM_CONFIG_CACHE;
+    const customCache =
+      !hasExplicitEnv && hasExplicitHome
+        ? undefined
+        : (env.npm_config_cache ?? env.NPM_CONFIG_CACHE);
     return findStaleNpxCacheTargets(homeDir, customCache).length;
   } catch {
     return 0;
@@ -466,6 +476,8 @@ interface ResolvedDoctorDeps {
   readonly homeDir: string;
   readonly cwd: string;
   readonly platform: NodeJS.Platform;
+  readonly hasExplicitEnv: boolean;
+  readonly hasExplicitHome: boolean;
   readonly fetchFn?: typeof fetch;
   readonly dnsLookupFn?: DnsLookupAllFn;
   readonly currentVersion?: string;
@@ -487,13 +499,13 @@ async function buildDoctorReport(
   const loaded = tryLoadInventory(deps.env);
   const [routers, docsReachable, updateCheck] = await Promise.all([
     probeDoctorRouters(loaded.inventory),
-    checkDocsReachability(opts.offline, deps.fetchFn),
+    checkDocsReachability(opts.offline, deps.fetchFn, deps.dnsLookupFn),
     probeNpmUpdateCheck(buildUpdateProbeOptions(opts.offline, deps)),
   ]);
   return {
     package: PACKAGE_NAME,
     mcp_registry_name: MCP_REGISTRY_NAME,
-    version: PACKAGE_VERSION,
+    version: deps.currentVersion ?? PACKAGE_VERSION,
     binary_origin: detectBinaryOrigin(),
     offline: opts.offline,
     strict: opts.strict,
@@ -502,7 +514,12 @@ async function buildDoctorReport(
     ...(loaded.error ? { inventory_error: loaded.error } : {}),
     routers,
     docs_reachable: docsReachable,
-    npx_cache_entries: countStaleNpxCachesSafe(deps.homeDir, deps.env),
+    npx_cache_entries: countStaleNpxCachesSafe(
+      deps.homeDir,
+      deps.env,
+      deps.hasExplicitEnv,
+      deps.hasExplicitHome
+    ),
     ide_configs: inspectIdeConfigs(deps.homeDir, deps.platform),
     skill_stamps: inspectSkillStamps(deps.homeDir, deps.cwd),
     npmjs_latest: toLegacyLatestVersionString(updateCheck),
@@ -556,6 +573,8 @@ function resolveDoctorPaths(deps: {
 function resolveDoctorDeps(deps: DoctorCliDeps): ResolvedDoctorDeps {
   return {
     env: deps.env ?? process.env,
+    hasExplicitEnv: deps.env !== undefined,
+    hasExplicitHome: deps.homeDir !== undefined,
     ...resolveDoctorPaths(deps),
     ...(deps.fetchFn !== undefined ? { fetchFn: deps.fetchFn } : {}),
     ...(deps.dnsLookupFn !== undefined ? { dnsLookupFn: deps.dnsLookupFn } : {}),

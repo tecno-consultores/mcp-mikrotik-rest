@@ -234,6 +234,8 @@ describe('Mutation Hardening: redactor.ts & ssrfGuard.ts', () => {
     expect([...BGP_COMMUNITY_ALLOWLIST].sort((a, b) => a.localeCompare(b))).toEqual([
       'bgp_communities',
       'bgp_community',
+      'bgp_ext_communities',
+      'bgp_large_communities',
       'communities',
       'ext_communities',
       'large_communities',
@@ -432,9 +434,10 @@ describe('Mutation Hardening: httpAuth.ts', () => {
     const exact32 = 'a'.repeat(32);
     const short31 = 'a'.repeat(31);
     const auth32 = new HttpRequestAuthenticator({ bearerToken: exact32 });
-    const auth31 = new HttpRequestAuthenticator({ bearerToken: short31 });
+    expect(() => new HttpRequestAuthenticator({ bearerToken: short31 })).toThrow(
+      /at least 32 characters/
+    );
     expect(auth32.authenticate(`Bearer ${exact32}`)?.principalId).toBe('legacy-bearer-admin');
-    expect(auth31.authenticate(`Bearer ${short31}`)).toBeNull();
     expect(auth32.authenticate(`Token ${exact32}`)).toBeNull();
   });
 
@@ -580,13 +583,18 @@ describe('Mutation Hardening: normalizers.ts & readonlyGuard.ts', () => {
     });
     expect(assertReadonlyPathAllowed('  /ip/address/  ')).toBe('ip/address');
 
-    expect(evaluateHighCardinalityPolicy('ip/route', {}, 10)).toMatchObject({
+    expectErrorDetails(() => evaluateHighCardinalityPolicy('ip/route', {}, 10), {
+      name: 'ReadonlyGuardError',
+      code: 'HIGH_CARDINALITY_FILTERS_REQUIRED',
+      msgContains: "High-cardinality table 'ip/route' requires at least one entry in 'filters'",
+    });
+    expect(evaluateHighCardinalityPolicy('ip/arp', {}, 10)).toMatchObject({
       highCardinality: true,
       effectiveLimit: 10,
       hasFilters: false,
     });
     expect(
-      evaluateHighCardinalityPolicy('ip/route', {}, 10).defaultProplist?.length
+      evaluateHighCardinalityPolicy('ip/route', { dst: '0.0.0.0/0' }, 5).defaultProplist?.length
     ).toBeGreaterThan(0);
     expect(evaluateHighCardinalityPolicy('ip/route', { dst: '0.0.0.0/0' }, 5)).toMatchObject({
       highCardinality: true,

@@ -46,6 +46,7 @@ export interface HttpAuthenticatorOptions {
   readonly jwtAudience?: string;
   readonly defaultToolsetProfile?: ToolsetProfileName;
   readonly skipPermsCheck?: boolean;
+  readonly allowSymlinks?: boolean;
   readonly env?: NodeJS.ProcessEnv;
   readonly platform?: NodeJS.Platform;
 }
@@ -147,12 +148,13 @@ function readRbacFileText(
     readonly label: string;
     readonly forbiddenModeMask: number;
     readonly skipPermsCheck: boolean;
+    readonly allowSymlinks?: boolean;
     readonly platform?: NodeJS.Platform;
   }
 ): string {
   return readFileSecureBufferSync(filePath, {
     label: options.label,
-    allowSymlinks: options.skipPermsCheck,
+    allowSymlinks: options.allowSymlinks ?? false,
     forbiddenModeMask: options.forbiddenModeMask,
     skipPermsCheck: options.skipPermsCheck,
     ...(options.platform !== undefined ? { platform: options.platform } : {}),
@@ -214,13 +216,33 @@ function toCleanOptionalSet(
   return new Set(values.map((item) => assertCleanValue(item, label)));
 }
 
-function resolveScopedEntryRoleAndScopes(entry: ParsedScopedTokenEntry): {
+function resolveExplicitScopedRoleAndScopes(
+  declaredRole: OperatorRole | undefined,
+  declaredScopes: readonly McpScope[],
+  principalId: string
+): {
+  readonly role: OperatorRole;
+  readonly scopes: ReadonlySet<McpScope>;
+} {
+  const scopes = new Set<McpScope>(declaredScopes);
+  const role = declaredRole ?? inferRoleFromScopes(scopes);
+  if (declaredRole !== undefined && !isRoleConsistentWithScopes(declaredRole, scopes)) {
+    throw new RbacConfigError(
+      `Principal '${principalId}' role '${declaredRole}' is inconsistent with declared scopes.`
+    );
+  }
+  return { role, scopes };
+}
+
+function resolveScopedEntryRoleAndScopes(
+  entry: ParsedScopedTokenEntry,
+  principalId: string
+): {
   readonly role: OperatorRole;
   readonly scopes: ReadonlySet<McpScope>;
 } {
   if (entry.scopes !== undefined) {
-    const scopes = new Set<McpScope>(entry.scopes);
-    return { role: entry.role ?? inferRoleFromScopes(scopes), scopes };
+    return resolveExplicitScopedRoleAndScopes(entry.role, entry.scopes, principalId);
   }
   const role: OperatorRole = entry.role ?? 'viewer';
   return { role, scopes: new Set<McpScope>(ROLE_DEFAULT_SCOPES[role]) };
@@ -233,7 +255,7 @@ function buildLoadedScopedEntry(
 ): LoadedScopedEntry {
   const principalId = assertCleanValue(entry.principal_id, 'principal_id');
   const rawCredential = resolveEnvCredential(entry.token_env, principalId, env);
-  const { role, scopes } = resolveScopedEntryRoleAndScopes(entry);
+  const { role, scopes } = resolveScopedEntryRoleAndScopes(entry, principalId);
   const allowedRoles = toCleanOptionalSet(entry.allowed_roles, `${principalId}.allowed_roles`);
   const allowedTags = toCleanOptionalSet(entry.allowed_tags, `${principalId}.allowed_tags`);
   return {
@@ -251,6 +273,7 @@ function loadScopedEntries(
   filePath: string,
   options: {
     readonly skipPermsCheck: boolean;
+    readonly allowSymlinks: boolean;
     readonly env: NodeJS.ProcessEnv;
     readonly platform: NodeJS.Platform;
     readonly defaultToolsetProfile: ToolsetProfileName;
@@ -260,6 +283,7 @@ function loadScopedEntries(
     label: 'Scoped tokens',
     forbiddenModeMask: 0o077,
     skipPermsCheck: options.skipPermsCheck,
+    allowSymlinks: options.allowSymlinks,
     platform: options.platform,
   });
   const rawData = parseTokensFileContent(filePath, rawText);
@@ -275,6 +299,16 @@ function loadScopedEntries(
   );
 }
 
+function resolveScopedFileFlags(options: HttpAuthenticatorOptions): {
+  readonly skipPermsCheck: boolean;
+  readonly allowSymlinks: boolean;
+} {
+  return {
+    skipPermsCheck: options.skipPermsCheck ?? false,
+    allowSymlinks: options.allowSymlinks ?? false,
+  };
+}
+
 function loadOptionalScopedEntries(
   options: HttpAuthenticatorOptions,
   defaultToolsetProfile: ToolsetProfileName
@@ -283,7 +317,7 @@ function loadOptionalScopedEntries(
     return [];
   }
   return loadScopedEntries(options.scopedTokensFile, {
-    skipPermsCheck: options.skipPermsCheck ?? false,
+    ...resolveScopedFileFlags(options),
     env: options.env ?? process.env,
     platform: options.platform ?? process.platform,
     defaultToolsetProfile,
@@ -352,6 +386,7 @@ function loadJwtVerifier(
     readonly issuer?: string;
     readonly audience?: string;
     readonly skipPermsCheck: boolean;
+    readonly allowSymlinks: boolean;
     readonly platform?: NodeJS.Platform;
   }
 ): LoadedJwtVerifier {
@@ -361,6 +396,7 @@ function loadJwtVerifier(
     label: 'JWT public key',
     forbiddenModeMask: 0o022,
     skipPermsCheck: options.skipPermsCheck,
+    allowSymlinks: options.allowSymlinks,
     ...(options.platform !== undefined ? { platform: options.platform } : {}),
   });
   const publicKey = parsePublicKeyPem(pemText, pubkeyPath);
@@ -376,6 +412,7 @@ function loadOptionalJwtVerifier(options: HttpAuthenticatorOptions): LoadedJwtVe
     ...optionalProp('issuer', options.jwtIssuer),
     ...optionalProp('audience', options.jwtAudience),
     skipPermsCheck: options.skipPermsCheck ?? false,
+    allowSymlinks: options.allowSymlinks ?? false,
     ...(options.platform !== undefined ? { platform: options.platform } : {}),
   });
 }
@@ -563,14 +600,7 @@ function inferRoleFromScopes(scopes: ReadonlySet<McpScope>): OperatorRole {
 
 function isRoleConsistentWithScopes(role: OperatorRole, scopes: ReadonlySet<McpScope>): boolean {
   const required = ROLE_DEFAULT_SCOPES[role];
-  const hasAllRequired = required.every((scope) => scopes.has(scope));
-  if (!hasAllRequired) {
-    return false;
-  }
-  if (role === 'viewer' && (scopes.has('mikrotik:mutate') || scopes.has('mikrotik:audit'))) {
-    return false;
-  }
-  return true;
+  return scopes.size === required.length && required.every((scope) => scopes.has(scope));
 }
 
 function resolveValidatedJwtRole(
@@ -803,8 +833,13 @@ export function isRouterVisibleToPrincipal(
 }
 
 function resolveLegacyBearerDigest(rawCred: string | undefined): Buffer | null {
-  if (!rawCred || rawCred.length < MIN_BEARER_LENGTH || hasControlCharacters(rawCred)) {
+  if (rawCred === undefined || rawCred === '') {
     return null;
+  }
+  if (hasControlCharacters(rawCred) || rawCred.length < MIN_BEARER_LENGTH) {
+    throw new RbacConfigError(
+      `Legacy HTTP bearer token must be at least ${MIN_BEARER_LENGTH} characters without control characters.`
+    );
   }
   return sha256Digest(rawCred);
 }

@@ -93,7 +93,7 @@ describe('security/rbac scoped tokens file', () => {
         '    role: secops',
         '  - principal_id: carol.ops',
         '    token_env: CAROL_TOKEN',
-        '    role: operator',
+        '    role: admin',
         '    scopes: [mikrotik:read, mikrotik:audit, mikrotik:mutate]',
       ].join('\n'),
       0o600
@@ -436,11 +436,10 @@ describe('security/rbac local ES256/RS256 JWT verification & RFC 9728', () => {
     const emptyAuth = new HttpRequestAuthenticator();
     expect(emptyAuth.isConfigured).toBe(false);
     expect(emptyAuth.getOAuthProtectedResourceMetadata('https://mcp.isp.example/mcp')).toBeNull();
-    const shortLegacyAuth = new HttpRequestAuthenticator({ bearerToken: 'short' });
-    expect(shortLegacyAuth.hasLegacyBearer).toBe(false);
-    expect(shortLegacyAuth.isConfigured).toBe(false);
-    const ctrlLegacyAuth = new HttpRequestAuthenticator({ bearerToken: `${'K'.repeat(32)}\n` });
-    expect(ctrlLegacyAuth.hasLegacyBearer).toBe(false);
+    expect(() => new HttpRequestAuthenticator({ bearerToken: 'short' })).toThrow(RbacConfigError);
+    expect(() => new HttpRequestAuthenticator({ bearerToken: `${'K'.repeat(32)}\n` })).toThrow(
+      RbacConfigError
+    );
   });
 
   it('rejects alg:none, HS256, alg/key mismatch, skew violations, and malformed claims', () => {

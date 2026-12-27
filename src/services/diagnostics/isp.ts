@@ -12,13 +12,63 @@ export const ISP_METADATA_ALLOWLIST: ReadonlySet<string> = new Set([
 export type IspServiceScope =
   'ppp_bras' | 'ipam_pools' | 'qos_queues' | 'switching_rogue_dhcp' | 'sdwan_tunnels' | 'wifi_rf';
 
+const PPP_ACTIVE_PROPLIST: readonly string[] = Object.freeze([
+  '.id',
+  'name',
+  'service',
+  'caller-id',
+  'address',
+  'uptime',
+  'encoding',
+  'session-id',
+  'limit-bytes-in',
+  'limit-bytes-out',
+]);
+
+const PPP_SECRET_SAFE_PROPLIST: readonly string[] = Object.freeze([
+  '.id',
+  'name',
+  'service',
+  'profile',
+  'local-address',
+  'remote-address',
+  'routes',
+  'caller-id',
+  'limit-bytes-in',
+  'limit-bytes-out',
+  'disabled',
+  'comment',
+  'last-logged-out',
+]);
+
+const DHCP_LEASE_PROPLIST: readonly string[] = Object.freeze([
+  '.id',
+  'address',
+  'mac-address',
+  'client-id',
+  'server',
+  'status',
+  'host-name',
+  'expires-after',
+  'dynamic',
+  'disabled',
+  'blocked',
+  'comment',
+]);
+
 async function inspectPppBras(
   client: MikrotikRestClient,
   limit: number
 ): Promise<Record<string, unknown>> {
   const [active, secrets] = await Promise.all([
-    client.print<Record<string, unknown>>('ppp/active'),
-    client.print<Record<string, unknown>>('ppp/secret'),
+    client.print<Record<string, unknown>>('ppp/active', {
+      proplist: PPP_ACTIVE_PROPLIST,
+      timeoutTier: 'diagnostic',
+    }),
+    client.print<Record<string, unknown>>('ppp/secret', {
+      proplist: PPP_SECRET_SAFE_PROPLIST,
+      timeoutTier: 'diagnostic',
+    }),
   ]);
   return {
     active_sessions_count: active.length,
@@ -35,7 +85,10 @@ async function inspectIpamPools(
   const [pools, poolUsed, leases, dhcpServers, dhcpNetworks] = await Promise.all([
     client.print<Record<string, unknown>>('ip/pool'),
     safePrintOptional(client, 'ip/pool/used'),
-    client.print<Record<string, unknown>>('ip/dhcp-server/lease'),
+    client.print<Record<string, unknown>>('ip/dhcp-server/lease', {
+      proplist: DHCP_LEASE_PROPLIST,
+      timeoutTier: 'diagnostic',
+    }),
     safePrintOptional(client, 'ip/dhcp-server'),
     safePrintOptional(client, 'ip/dhcp-server/network'),
   ]);
@@ -98,9 +151,9 @@ async function inspectSdwanTunnels(
   limit: number
 ): Promise<Record<string, unknown>> {
   const [wireguard, wgPeers, ipsecPeers] = await Promise.all([
-    client.print<Record<string, unknown>>('interface/wireguard'),
+    safePrintOptional(client, 'interface/wireguard'),
     safePrintOptional(client, 'interface/wireguard/peers'),
-    client.print<Record<string, unknown>>('ip/ipsec/active-peers'),
+    safePrintOptional(client, 'ip/ipsec/active-peers'),
   ]);
   return {
     wireguard_interfaces: redactSecrets(wireguard.slice(0, limit)),
@@ -137,6 +190,17 @@ async function inspectWifiRf(
     client.getHardwareOptional<Record<string, unknown>[]>('interface/wifi/registration-table'),
   ]);
   if (!wifi.supported && !capsman.supported) {
+    const legacyWifi =
+      await client.getHardwareOptional<Record<string, unknown>[]>('interface/wireless');
+    if (legacyWifi.supported) {
+      return {
+        supported: true,
+        interfaces: optionalListSlice(legacyWifi, limit),
+        capsman: null,
+        remote_caps: [],
+        registration_table: [],
+      };
+    }
     return {
       supported: false,
       reason: wifi.reason,

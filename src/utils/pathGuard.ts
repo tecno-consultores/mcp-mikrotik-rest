@@ -23,6 +23,16 @@ export {
   writeFileAtomic0600Sync,
 };
 
+export function resolveSafeRootDir(rootDir: string): string {
+  assertNoNullByte(rootDir);
+  const resolved = path.resolve(rootDir);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
 export function assertParentSegmentsNoSymlink(rootDir: string, targetPath: string): void {
   assertNoNullByte(rootDir);
   assertNoNullByte(targetPath);
@@ -30,6 +40,10 @@ export function assertParentSegmentsNoSymlink(rootDir: string, targetPath: strin
   const resolvedTarget = path.resolve(targetPath);
   if (!isPathInsideRoot(resolvedRoot, resolvedTarget)) {
     throw new PathGuardError(`Path '${targetPath}' escapes root '${rootDir}'.`);
+  }
+  if (resolvedTarget === resolvedRoot) {
+    assertNoSymlinkSegments(resolvedRoot, resolvedRoot);
+    return;
   }
   const parentDir = path.dirname(resolvedTarget);
   if (isPathInsideRoot(resolvedRoot, parentDir)) {

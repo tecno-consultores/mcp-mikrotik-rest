@@ -82,15 +82,20 @@ export interface SecureReadOptions {
   readonly makeError: (message: string) => Error;
 }
 
+function resolveSecureOpenFlags(allowSymlinks: boolean): number {
+  const noFollow = !allowSymlinks && fs.constants.O_NOFOLLOW ? fs.constants.O_NOFOLLOW : 0;
+  const nonBlock = fs.constants.O_NONBLOCK ?? 0;
+  return fs.constants.O_RDONLY | noFollow | nonBlock;
+}
+
 function openFileNoFollow(
   filePath: string,
   allowSymlinks: boolean,
   label: string,
   makeError: (message: string) => Error
 ): number {
-  const noFollow = !allowSymlinks && fs.constants.O_NOFOLLOW ? fs.constants.O_NOFOLLOW : 0;
   try {
-    return fs.openSync(filePath, fs.constants.O_RDONLY | noFollow);
+    return fs.openSync(filePath, resolveSecureOpenFlags(allowSymlinks));
   } catch (err) {
     const code = (err as NodeJS.ErrnoException).code;
     if (code === 'ELOOP') {

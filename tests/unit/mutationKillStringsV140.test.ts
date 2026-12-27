@@ -357,7 +357,7 @@ describe('Mutation kill pass: shell completion scripts & error handling', () => 
       "  if (( CURRENT == 2 )); then\n    _describe 'command' subcommands\n    return\n  fi\n"
     );
     expect(zsh.output).toContain('  case "${words[2]}" in\n');
-    expect(zsh.output).toContain("      _values 'shell' bash zsh fish\n");
+    expect(zsh.output).toContain("      _values 'shell' bash zsh fish --help -h\n");
     expect(zsh.output).toContain('      _arguments \\\n');
     expect(zsh.output).toContain(
       '(( $+functions[compdef] )) && compdef _mcp_mikrotik_rest mcp-mikrotik-rest\n'
@@ -371,7 +371,8 @@ describe('Mutation kill pass: shell completion scripts & error handling', () => 
     expect(fish.output).toContain("__fish_use_subcommand' -a 'serve' -d '");
     expect(fish.output).toContain("Alias for mcp-config'");
     expect(fish.output).toContain("__fish_seen_subcommand_from completion' -a 'bash zsh fish'");
-    expect(fish.output).toContain(" -s 'c' -r ");
+    expect(fish.output).toContain(" -s 'o' -r ");
+    expect(fish.output).toContain(" -s 'c' -x -a '");
     expect(fish.output).toContain(" -s 'h'");
     expect(fish.output.endsWith('\n')).toBe(true);
 

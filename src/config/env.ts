@@ -203,6 +203,7 @@ export interface RuntimeEnvConfig {
   readonly toolsetProfile: ToolsetProfileName;
   readonly inventoryFile?: string;
   readonly skipPermsCheck: boolean;
+  readonly allowSymlinks: boolean;
   readonly baselinesDir?: string;
   readonly baselinePubkeyPath?: string;
   readonly nvdApiKey?: string;
@@ -258,12 +259,12 @@ const HEADER_NAME_RE = /^[A-Za-z0-9-]+$/;
 function parseOtlpHeaderPair(rawPair: string): readonly [string, string] {
   const eqIdx = rawPair.indexOf('=');
   if (eqIdx <= 0) {
-    throw new ConfigValidationError(`Invalid MCP_OTLP_HEADERS entry '${rawPair}'; expected k=v.`);
+    throw new ConfigValidationError('Invalid MCP_OTLP_HEADERS entry; expected key=value.');
   }
   const key = rawPair.slice(0, eqIdx).trim().toLowerCase();
   const value = rawPair.slice(eqIdx + 1).trim();
   if (!HEADER_NAME_RE.test(key) || value.length === 0) {
-    throw new ConfigValidationError(`Invalid MCP_OTLP_HEADERS key/value in '${rawPair}'.`);
+    throw new ConfigValidationError('Invalid MCP_OTLP_HEADERS header name or empty value.');
   }
   return [key, value];
 }
@@ -362,10 +363,12 @@ function parsePositiveInt(raw: string | undefined, defaultValue: number, name: s
 }
 
 function parseOptionalClean(raw: string | undefined, name: string): string | undefined {
-  if (raw === undefined || raw.trim() === '') {
+  if (raw === undefined) {
     return undefined;
   }
-  return assertNoControlChars(raw.trim(), name);
+  assertNoControlChars(raw, name);
+  const trimmed = raw.trim();
+  return trimmed === '' ? undefined : trimmed;
 }
 
 export function expandLeadingTilde(rawPath: string, homeDir: string = os.homedir()): string {
@@ -375,9 +378,17 @@ export function expandLeadingTilde(rawPath: string, homeDir: string = os.homedir
   return rawPath;
 }
 
-function parseOptionalPath(raw: string | undefined, name: string): string | undefined {
+function resolveEnvHomeDir(env: NodeJS.ProcessEnv): string {
+  return env.HOME || env.USERPROFILE || os.homedir();
+}
+
+function parseOptionalPath(
+  raw: string | undefined,
+  name: string,
+  env: NodeJS.ProcessEnv = process.env
+): string | undefined {
   const cleaned = parseOptionalClean(raw, name);
-  return cleaned !== undefined ? expandLeadingTilde(cleaned) : undefined;
+  return cleaned !== undefined ? expandLeadingTilde(cleaned, resolveEnvHomeDir(env)) : undefined;
 }
 
 function optionalProp<K extends string, V>(key: K, value: V | undefined): Partial<Record<K, V>> {
@@ -395,11 +406,11 @@ function parseHttpAuthFields(env: NodeJS.ProcessEnv): HttpAuthEnvFields {
   return {
     ...optionalProp(
       'scopedTokensFile',
-      parseOptionalPath(env.MCP_HTTP_SCOPED_TOKENS_FILE, 'MCP_HTTP_SCOPED_TOKENS_FILE')
+      parseOptionalPath(env.MCP_HTTP_SCOPED_TOKENS_FILE, 'MCP_HTTP_SCOPED_TOKENS_FILE', env)
     ),
     ...optionalProp(
       'jwtPubkeyPath',
-      parseOptionalPath(env.MCP_HTTP_JWT_PUBKEY_PATH, 'MCP_HTTP_JWT_PUBKEY_PATH')
+      parseOptionalPath(env.MCP_HTTP_JWT_PUBKEY_PATH, 'MCP_HTTP_JWT_PUBKEY_PATH', env)
     ),
     ...optionalProp(
       'jwtIssuer',
@@ -432,7 +443,11 @@ function parseHttpConfig(
     env.MCP_HTTP_TRUSTED_PROXY_CIDRS,
     'MCP_HTTP_TRUSTED_PROXY_CIDRS'
   );
-  const auditLogPath = parseOptionalPath(env.MCP_HTTP_AUDIT_LOG_PATH, 'MCP_HTTP_AUDIT_LOG_PATH');
+  const auditLogPath = parseOptionalPath(
+    env.MCP_HTTP_AUDIT_LOG_PATH,
+    'MCP_HTTP_AUDIT_LOG_PATH',
+    env
+  );
   return {
     host,
     port,
@@ -480,20 +495,25 @@ export function parseRuntimeEnv(
     toolsetProfile: parseToolsetProfile(env.MIKROTIK_TOOLSET_PROFILE),
     ...optionalProp(
       'inventoryFile',
-      parseOptionalPath(env.MIKROTIK_INVENTORY_FILE, 'MIKROTIK_INVENTORY_FILE')
+      parseOptionalPath(env.MIKROTIK_INVENTORY_FILE, 'MIKROTIK_INVENTORY_FILE', env)
     ),
     skipPermsCheck: parseStrictEnvBoolean(
       env.MIKROTIK_SKIP_PERMS_CHECK,
       false,
       'MIKROTIK_SKIP_PERMS_CHECK'
     ),
+    allowSymlinks: parseStrictEnvBoolean(
+      env.MIKROTIK_ALLOW_SYMLINKS,
+      false,
+      'MIKROTIK_ALLOW_SYMLINKS'
+    ),
     ...optionalProp(
       'baselinesDir',
-      parseOptionalPath(env.MIKROTIK_BASELINES_DIR, 'MIKROTIK_BASELINES_DIR')
+      parseOptionalPath(env.MIKROTIK_BASELINES_DIR, 'MIKROTIK_BASELINES_DIR', env)
     ),
     ...optionalProp(
       'baselinePubkeyPath',
-      parseOptionalPath(env.MIKROTIK_BASELINE_PUBKEY_PATH, 'MIKROTIK_BASELINE_PUBKEY_PATH')
+      parseOptionalPath(env.MIKROTIK_BASELINE_PUBKEY_PATH, 'MIKROTIK_BASELINE_PUBKEY_PATH', env)
     ),
     ...optionalProp('nvdApiKey', parseOptionalClean(env.NVD_API_KEY, 'NVD_API_KEY')),
     logLevel: parseLogLevel(env.LOG_LEVEL),

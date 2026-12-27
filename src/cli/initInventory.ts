@@ -6,7 +6,13 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { stringify as stringifyYaml } from 'yaml';
 import { expandLeadingTilde } from '../config/env.js';
-import { assertNoSymlinkSegments, isPathInsideRoot } from '../utils/pathGuard.js';
+import {
+  assertNoSymlinkSegments,
+  isPathInsideRoot,
+  resolveSafeRootDir,
+  writeFileAtomic0600Sync,
+} from '../utils/pathGuard.js';
+import { hasControlCharacters } from '../security/redactor.js';
 import {
   formatCliErrorOutput,
   formatUnknownOptionError,
@@ -80,7 +86,11 @@ function serializeInventoryTemplate(filePath: string): string {
 }
 
 function resolveTargetOutputPath(rawPath: string, homeDir: string, cwd: string): string {
-  const expanded = expandLeadingTilde(rawPath, homeDir);
+  const trimmed = rawPath.trim();
+  if (trimmed.length === 0 || hasControlCharacters(rawPath)) {
+    throw new Error('Invalid --output path: must be a non-empty path without control characters.');
+  }
+  const expanded = expandLeadingTilde(trimmed, homeDir);
   return path.resolve(cwd, expanded);
 }
 
@@ -88,8 +98,8 @@ function executeInitInventory(
   args: readonly string[],
   deps: { readonly homeDir?: string; readonly cwd?: string }
 ): CliCommandOutput {
-  const homeDir = deps.homeDir ?? os.homedir();
-  const cwd = deps.cwd ?? process.cwd();
+  const homeDir = resolveSafeRootDir(deps.homeDir ?? os.homedir());
+  const cwd = resolveSafeRootDir(deps.cwd ?? process.cwd());
   const parsed = parseInitArgs(args, homeDir);
   const fullPath = resolveTargetOutputPath(parsed.outputPath, homeDir, cwd);
   const boundary = isPathInsideRoot(homeDir, fullPath) ? homeDir : cwd;
@@ -127,11 +137,7 @@ function writeInventoryTemplateFile(
       isError: true,
     };
   }
-  fs.writeFileSync(fullPath, serializeInventoryTemplate(fullPath), {
-    encoding: 'utf8',
-    mode: 0o600,
-  });
-  fs.chmodSync(fullPath, 0o600);
+  writeFileAtomic0600Sync(fullPath, serializeInventoryTemplate(fullPath));
   return {
     exitCode: 0,
     output: `Created 0600 inventory template at ${fullPath} (using password_env & allow_writes: false).\n`,

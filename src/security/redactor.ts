@@ -36,6 +36,8 @@ export const SECRET_KEY_SUBSTRINGS: readonly string[] = Object.freeze([
 export const BGP_COMMUNITY_ALLOWLIST: ReadonlySet<string> = new Set([
   'bgp_community',
   'bgp_communities',
+  'bgp_ext_communities',
+  'bgp_large_communities',
   'communities',
   'ext_communities',
   'large_communities',
@@ -49,7 +51,7 @@ const BOUNDED_SECRET_TOKEN_RE = /(?:^|_)(?:cak|cookie|set_cookie)(?:$|_)/;
 const PEM_PRIVATE_KEY_RE =
   /-----BEGIN [A-Z0-9 ]{0,40}PRIVATE KEY-----[\s\S]{0,16384}?-----END [A-Z0-9 ]{0,40}PRIVATE KEY-----/g;
 const COOKIE_HEADER_RE = /\b((?:set-)?cookie\s*[:=]\s*)[^\r\n]{1,4096}/gi;
-const URL_CREDS_RE = /([a-z][a-z0-9+.-]{0,15}:\/\/[^/\s:@]{0,128}:)[^/\s]{1,512}@/gi;
+const URL_CREDS_RE = /([a-z][a-z0-9+.-]{0,15}:\/\/[^/\s:@]{0,128}:)[^\s/?#"']{1,512}@/gi;
 const BEARER_RE = /\b(Bearer)\s+[^\s"',;]+/gi;
 const BASIC_RE = /\b(Basic)\s+[a-z0-9+/]+=*/gi;
 const AUTH_SCHEME_KV_RE = /\b(authorization\s*[:=]\s*)(?:Bearer|Basic|Token|ApiKey|Digest)\s+\S+/gi;

@@ -1,7 +1,11 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
-import { hasControlCharacters, redactSecrets } from '../security/redactor.js';
+import {
+  BGP_COMMUNITY_ALLOWLIST,
+  hasControlCharacters,
+  redactSecrets,
+} from '../security/redactor.js';
 
 export const DENYLISTED_READONLY_PATHS: readonly string[] = Object.freeze([
   'user',
@@ -10,7 +14,13 @@ export const DENYLISTED_READONLY_PATHS: readonly string[] = Object.freeze([
   'snmp/community',
   'container/envs',
   'ip/ipsec/key',
+  'ip/ipsec/identity',
   'ip/ipsec/installed-sa',
+  'ppp/secret',
+  'radius',
+  'ip/hotspot/user',
+  'interface/wifi/security',
+  'interface/wireless/security-profiles',
   'system/script',
   'system/scheduler',
   'system/license',
@@ -77,6 +87,15 @@ export const MUTATING_EXACT_VERBS: ReadonlySet<string> = new Set([
   'format-drive',
   'wg-import',
   'show-client-config',
+  'move',
+  'unset',
+  'delete',
+  'create',
+  'restore',
+  'power-cycle',
+  'blink',
+  'comment',
+  'wol',
 ]);
 
 export const MUTATING_VERB_PREFIXES: readonly string[] = Object.freeze([
@@ -109,6 +128,8 @@ export const HIGH_CARDINALITY_TABLES: ReadonlySet<string> = new Set([
 ]);
 
 export const FILTER_REQUIRED_HIGH_CARDINALITY_TABLES: ReadonlySet<string> = new Set([
+  'ip/route',
+  'ipv6/route',
   'routing/route',
   'ip/firewall/connection',
 ]);
@@ -383,7 +404,7 @@ export function applyRowCapAndRedact<T>(
 ): { readonly items: T[]; readonly totalReturned: number; readonly truncated: boolean } {
   const truncated = rows.length > effectiveLimit;
   const sliced = truncated ? rows.slice(0, effectiveLimit) : [...rows];
-  const redacted = redactSecrets(sliced);
+  const redacted = redactSecrets(sliced, { allowlistKeys: BGP_COMMUNITY_ALLOWLIST });
   return { items: redacted, totalReturned: redacted.length, truncated };
 }
 

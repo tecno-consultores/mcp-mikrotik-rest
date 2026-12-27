@@ -8,8 +8,19 @@ const HEX_GROUP_RE = /^[0-9a-f]{1,4}$/i;
 const SAFE_ZONE_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 const IPV4_MAPPED_PREFIX_MASK = 0xffffn << 32n;
 const IPV4_MAPPED_HIGH_MASK = ~0xffffffffn;
+const IPV4_COMPAT_HIGH_MASK = ~0xffffffffn;
+const IPV4_TRANSLATED_PREFIX = 0xffffn << 48n;
 const NAT64_WELL_KNOWN_PREFIX = 0x0064ff9bn << 96n;
 const NAT64_HIGH_MASK = ~0xffffffffn;
+const NAT64_LOCAL_MASK = ((1n << 48n) - 1n) << 80n;
+const NAT64_LOCAL_NET = 0x0064ff9b0001n << 80n;
+const DISCARD_ONLY_NET = 0x0100000000000000n << 64n;
+const TEREDO_MASK = 0xffffffffn << 96n;
+const TEREDO_NET = 0x20010000n << 96n;
+const SIX_TO_FOUR_MASK = 0xffffn << 112n;
+const SIX_TO_FOUR_NET = 0x2002n << 112n;
+const SITE_LOCAL_MASK = 0xffc0n << 112n;
+const SITE_LOCAL_NET = 0xfec0n << 112n;
 const FE80_LINK_LOCAL_MASK = 0xffc0n << 112n;
 const FE80_LINK_LOCAL_NET = 0xfe80n << 112n;
 const FC00_ULA_MASK = 0xfe00n << 112n;
@@ -79,7 +90,7 @@ function expandIpv6Groups(ip: string): string[] | null {
   }
   const right = splitColonGroups(halves[1]);
   const missing = 8 - (left.length + right.length);
-  return missing >= 0 ? [...left, ...Array<string>(missing).fill('0'), ...right] : null;
+  return missing >= 1 ? [...left, ...Array<string>(missing).fill('0'), ...right] : null;
 }
 
 export function parseIpv6ToBigIntSafe(ip: string): bigint | null {
@@ -302,8 +313,26 @@ function isReservedIpv6Prefix(v6: bigint): boolean {
   );
 }
 
+function isSpecialIpv6PrefixA(v6: bigint): boolean {
+  const high96 = v6 & IPV4_COMPAT_HIGH_MASK;
+  return (
+    high96 === 0n ||
+    high96 === IPV4_TRANSLATED_PREFIX ||
+    (v6 & NAT64_LOCAL_MASK) === NAT64_LOCAL_NET
+  );
+}
+
+function isSpecialIpv6PrefixB(v6: bigint): boolean {
+  return (
+    (v6 & IPV6_SLASH64_MASK) === DISCARD_ONLY_NET ||
+    (v6 & TEREDO_MASK) === TEREDO_NET ||
+    (v6 & SIX_TO_FOUR_MASK) === SIX_TO_FOUR_NET ||
+    (v6 & SITE_LOCAL_MASK) === SITE_LOCAL_NET
+  );
+}
+
 function isBlockedIpv6BigInt(v6: bigint): boolean {
-  if (v6 === 0n || v6 === 1n) {
+  if (isSpecialIpv6PrefixA(v6) || isSpecialIpv6PrefixB(v6)) {
     return true;
   }
   if (isNat64BigInt(v6)) {
@@ -354,4 +383,17 @@ export function isBlockedNonPublicIp(raw: string): boolean {
   return parsed.family === 4
     ? isPrivateOrReservedIpv4BigInt(parsed.value)
     : isBlockedIpv6BigInt(parsed.value);
+}
+
+export function isPublicRoutableIp(raw: string): boolean {
+  if (isLocalhostHostname(raw)) {
+    return false;
+  }
+  const parsed = parseClientIpForCidr(stripIpv6Brackets(raw.trim()));
+  if (!parsed) {
+    return false;
+  }
+  return parsed.family === 4
+    ? !isPrivateOrReservedIpv4BigInt(parsed.value)
+    : !isBlockedIpv6BigInt(parsed.value);
 }

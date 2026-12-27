@@ -7,6 +7,7 @@ import * as net from 'node:net';
 import * as tls from 'node:tls';
 import { Pool, type buildConnector, type Dispatcher } from 'undici';
 import type { FleetInventory, RouterMetadata } from '../config/inventory.js';
+import { stripIpv6Brackets } from '../security/ipCidr.js';
 import { hasControlCharacters, redactErrorMessage } from '../security/redactor.js';
 import { ResponseTooLargeError } from '../security/ssrfGuard.js';
 import { readFileSecureBufferSync } from '../security/symlinkGuard.js';
@@ -130,25 +131,26 @@ export function verifyPinnedFingerprint(
     return false;
   }
   const actual = normalizeCertFingerprint(actualFingerprint256);
-  if (actual.length !== 64 || expectedSha256.length !== 64) {
+  const expected = normalizeCertFingerprint(expectedSha256);
+  if (actual.length !== 64 || expected.length !== 64) {
     return false;
   }
-  return crypto.timingSafeEqual(Buffer.from(actual, 'utf8'), Buffer.from(expectedSha256, 'utf8'));
+  return crypto.timingSafeEqual(Buffer.from(actual, 'utf8'), Buffer.from(expected, 'utf8'));
 }
 
 function loadCaPem(
   caCertPath: string | undefined,
   routerId: string,
-  skipPermsCheck: boolean
+  opts: { readonly skipPermsCheck: boolean; readonly allowSymlinks: boolean }
 ): Buffer | undefined {
   if (!caCertPath) {
     return undefined;
   }
   return readFileSecureBufferSync(caCertPath, {
     label: 'CA certificate',
-    allowSymlinks: skipPermsCheck,
+    allowSymlinks: opts.allowSymlinks,
     forbiddenModeMask: 0o022,
-    skipPermsCheck,
+    skipPermsCheck: opts.skipPermsCheck,
     makeError: (message) =>
       new MikrotikRestError({
         code: 'CA_CERT_INVALID',
@@ -170,7 +172,7 @@ function resolveTlsServername(
   servername: string | undefined,
   hostname: string
 ): string | undefined {
-  const candidate = servername || hostname;
+  const candidate = stripIpv6Brackets(servername || hostname);
   return net.isIP(candidate) === 0 ? candidate : undefined;
 }
 
@@ -187,7 +189,7 @@ function buildPinnedTlsOptions(
   const expectedPin = router.tls_fingerprint_sha256!;
   const sni = resolveTlsServername(opts.servername, opts.hostname);
   return {
-    host: opts.hostname,
+    host: stripIpv6Brackets(opts.hostname),
     port: Number(opts.port || 443),
     minVersion: 'TLSv1.2',
     timeout: TIMEOUT_CONNECT_MS,
@@ -273,11 +275,11 @@ function resolvePoolConnectOption(
 
 function createRouterPool(
   router: RouterMetadata,
-  logger?: Logger,
-  connectTimeoutMs: number = TIMEOUT_CONNECT_MS,
-  skipPermsCheck: boolean = false
+  logger: Logger | undefined,
+  connectTimeoutMs: number,
+  tlsFsOpts: { readonly skipPermsCheck: boolean; readonly allowSymlinks: boolean }
 ): Pool {
-  const caBuffer = loadCaPem(router.ca_cert_path, router.router_id, skipPermsCheck);
+  const caBuffer = loadCaPem(router.ca_cert_path, router.router_id, tlsFsOpts);
   return new Pool(router.origin, {
     connections: POOL_MAX_CONNECTIONS,
     connectTimeout: connectTimeoutMs,
@@ -350,11 +352,80 @@ function isInsufficientPolicyDetail(detail: string): boolean {
   return lower.includes('not allowed (9)') || lower.includes('not enough permissions');
 }
 
+const WRAPPED_AUTH_HTTP_RE = /\bHTTP\s*(401|403)\b/i;
+
+function isValidHttpStatusCode(value: unknown): value is number {
+  return typeof value === 'number' && Number.isInteger(value) && value >= 100 && value <= 599;
+}
+
+function readNumericStatusProperty(err: unknown): number | undefined {
+  const rec = err as { status?: unknown; statusCode?: unknown } | null;
+  if (isValidHttpStatusCode(rec?.status)) {
+    return rec.status;
+  }
+  return isValidHttpStatusCode(rec?.statusCode) ? rec.statusCode : undefined;
+}
+
+function extractWrappedHttpStatus(err: unknown, message: string): number | undefined {
+  const numeric = readNumericStatusProperty(err);
+  if (numeric !== undefined) {
+    return numeric;
+  }
+  const match = WRAPPED_AUTH_HTTP_RE.exec(message);
+  return match ? Number(match[1]) : undefined;
+}
+
+function readNonEmptyStringCode(err: unknown): string | undefined {
+  const rawCode = (err as { code?: unknown } | null)?.code;
+  return typeof rawCode === 'string' && rawCode.length > 0 ? rawCode : undefined;
+}
+
+function resolveTransportErrorCode(
+  err: unknown,
+  status: number | undefined,
+  message: string
+): string {
+  if (status === 401 || status === 403) {
+    return classifyHttpErrorCode(status, message);
+  }
+  return readNonEmptyStringCode(err) ?? 'TRANSPORT_ERROR';
+}
+
 function classifyHttpErrorCode(status: number, detail: string): string {
   if (status === 403 || (status === 500 && isInsufficientPolicyDetail(detail))) {
     return 'INSUFFICIENT_POLICY';
   }
   return 'ROUTEROS_HTTP_ERROR';
+}
+
+export function mapClientTransportError(err: unknown, routerId: string): MikrotikRestError {
+  if (err instanceof MikrotikRestError) {
+    return err;
+  }
+  const message = redactErrorMessage(err);
+  const status = extractWrappedHttpStatus(err, message);
+  const code = resolveTransportErrorCode(err, status, message);
+  return new MikrotikRestError({
+    code,
+    ...(status !== undefined ? { status } : {}),
+    message,
+    routerId,
+  });
+}
+
+function normalizeCallerAbortReason(reason: unknown, routerId: string): unknown {
+  if (reason instanceof MikrotikRestError) {
+    return reason;
+  }
+  const rawCode = (reason as { code?: unknown } | null)?.code;
+  if (typeof rawCode === 'string' && rawCode.length > 0) {
+    return reason;
+  }
+  return new MikrotikRestError({
+    code: 'CLIENT_DISCONNECTED',
+    message: `RouterOS REST request aborted by caller for router '${routerId}'.`,
+    routerId,
+  });
 }
 
 function createRequestAbortScope(
@@ -369,7 +440,8 @@ function createRequestAbortScope(
     routerId,
   });
   const timer = setTimeout(() => controller.abort(timeoutErr), timeoutMs);
-  const onCallerAbort = (): void => controller.abort(callerSignal?.reason ?? new Error('Aborted'));
+  const onCallerAbort = (): void =>
+    controller.abort(normalizeCallerAbortReason(callerSignal?.reason, routerId));
   if (callerSignal?.aborted) {
     onCallerAbort();
   } else {
@@ -433,6 +505,7 @@ export interface ClientTimeoutOverrides {
   readonly circuitBreaker?: RouterCircuitBreakerOptions | RouterCircuitBreaker;
   readonly otlpRecorder?: OtlpSpanRecorder;
   readonly skipPermsCheck?: boolean;
+  readonly allowSymlinks?: boolean;
 }
 
 interface PooledRestResponse {
@@ -509,12 +582,10 @@ export class MikrotikRestClient {
     const resolved = resolveClientTimeoutValues(timeouts);
     this.standardTimeoutMs = resolved.standardMs;
     this.diagnosticTimeoutMs = resolved.diagnosticMs;
-    this.pool = createRouterPool(
-      router,
-      logger,
-      resolved.connectMs,
-      timeouts.skipPermsCheck === true
-    );
+    this.pool = createRouterPool(router, logger, resolved.connectMs, {
+      skipPermsCheck: timeouts.skipPermsCheck === true,
+      allowSymlinks: timeouts.allowSymlinks === true,
+    });
     this.circuitBreaker = resolveCircuitBreaker(router.router_id, timeouts.circuitBreaker);
     const token = Buffer.from(`${credentials.username}:${credentials.password}`, 'utf8').toString(
       'base64'
@@ -670,7 +741,7 @@ export class MikrotikRestClient {
     err: unknown,
     signal: AbortSignal
   ): MikrotikRestError | ResponseTooLargeError {
-    if (err instanceof ResponseTooLargeError) {
+    if (err instanceof ResponseTooLargeError || err instanceof MikrotikRestError) {
       return err;
     }
     return this.mapTransportError(signal.aborted ? signal.reason : err);
@@ -702,16 +773,7 @@ export class MikrotikRestClient {
   }
 
   private mapTransportError(err: unknown): MikrotikRestError {
-    if (err instanceof MikrotikRestError) {
-      return err;
-    }
-    const rawCode = (err as { code?: unknown })?.code;
-    const code = typeof rawCode === 'string' ? rawCode : 'TRANSPORT_ERROR';
-    return new MikrotikRestError({
-      code,
-      message: redactErrorMessage(err),
-      routerId: this.router.router_id,
-    });
+    return mapClientTransportError(err, this.router.router_id);
   }
 
   private async handleResponse(response: Dispatcher.ResponseData): Promise<PooledRestResponse> {
@@ -860,6 +922,7 @@ export class MikrotikClientRegistry {
     const creds = this.inventory.getCredentials(routerId);
     const opts: ClientTimeoutOverrides = {
       skipPermsCheck: this.inventory.runtimeConfig.skipPermsCheck,
+      allowSymlinks: this.inventory.runtimeConfig.allowSymlinks,
       ...(this.otlpRecorder !== undefined ? { otlpRecorder: this.otlpRecorder } : {}),
     };
     const client = new MikrotikRestClient(meta, creds, this.logger, opts);

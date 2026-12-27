@@ -78,10 +78,8 @@ const OAUTH_METADATA_PATHS: ReadonlySet<string> = new Set([
   `${OAUTH_METADATA_PATH}/mcp`,
 ]);
 const HEALTHZ_PATH = '/healthz';
-const HEALTHZ_LOCAL_CIDRS = parseCidrList(
-  '127.0.0.1/32,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7',
-  'HEALTHZ_LOCAL_CIDRS'
-);
+const HEALTHZ_LOOPBACK_CIDRS = parseCidrList('127.0.0.1/32,::1/128', 'HEALTHZ_LOOPBACK_CIDRS');
+const HEALTHZ_RATE_LIMIT_PER_MIN = 300;
 const LOOPBACK_BIND_HOSTS: ReadonlySet<string> = new Set(['127.0.0.1', '::1', 'localhost']);
 const HOSTNAME_LABEL_RE = /^[a-zA-Z0-9-]+$/;
 const ALNUM_EDGE_RE = /^[a-zA-Z0-9]$/;
@@ -521,25 +519,51 @@ interface HttpSecurityState {
   readonly trustedProxyCidrs: readonly CidrRule[];
   readonly trustedProxyHops: number;
   readonly preAuthRateLimiter: SlidingWindowRateLimiter;
+  readonly healthzRateLimiter: SlidingWindowRateLimiter;
   readonly rateLimiter: SlidingWindowRateLimiter;
   readonly auditLogger: HttpAuditLogger;
+}
+
+function stripOptionalHostBrackets(lowerHost: string): string {
+  return lowerHost.startsWith('[') && lowerHost.endsWith(']') ? lowerHost.slice(1, -1) : lowerHost;
+}
+
+function assertValidAllowedHostBare(bare: string, raw: string): void {
+  if (!net.isIPv6(bare) && !isValidDnsOrIpv4Hostname(bare)) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      `MCP_HTTP_ALLOWED_HOSTS entry '${raw.trim()}' must be a bare hostname or IP without port.`
+    );
+  }
+}
+
+function normalizeAllowedHostToken(raw: string): string {
+  const bare = stripOptionalHostBrackets(raw.trim().toLowerCase());
+  if (bare.length === 0 || hasControlCharacters(bare)) {
+    throw new McpError(
+      ErrorCode.InvalidParams,
+      'MCP_HTTP_ALLOWED_HOSTS contains an invalid or control-character host entry.'
+    );
+  }
+  assertValidAllowedHostBare(bare, raw);
+  return bare;
 }
 
 function parseAllowedHostsSet(raw: string | undefined): ReadonlySet<string> {
   if (!raw) {
     return new Set<string>();
   }
-  const hosts = raw
+  const tokens = raw
     .split(',')
-    .map((h) => h.trim().toLowerCase())
+    .map((h) => h.trim())
     .filter((h) => h.length > 0);
-  if (hosts.length === 0) {
+  if (tokens.length === 0) {
     throw new McpError(
       ErrorCode.InvalidParams,
       'MCP_HTTP_ALLOWED_HOSTS must contain at least one valid hostname.'
     );
   }
-  return new Set(hosts);
+  return new Set(tokens.map(normalizeAllowedHostToken));
 }
 
 function resolveTrustedProxyCidrs(
@@ -585,7 +609,10 @@ function pickDefinedStrings<T extends Record<string, string | undefined>>(
   return out;
 }
 
-function buildHttpAuthenticator(bundle: MikrotikServerBundle): HttpRequestAuthenticator {
+function buildHttpAuthenticator(
+  bundle: MikrotikServerBundle,
+  env?: NodeJS.ProcessEnv
+): HttpRequestAuthenticator {
   const cfg = bundle.ctx.inventory.runtimeConfig;
   const httpCfg = cfg.http;
   if (httpCfg.bearerToken !== undefined && httpCfg.bearerToken.length < 32) {
@@ -604,6 +631,8 @@ function buildHttpAuthenticator(bundle: MikrotikServerBundle): HttpRequestAuthen
     }),
     defaultToolsetProfile: cfg.toolsetProfile,
     skipPermsCheck: cfg.skipPermsCheck,
+    allowSymlinks: cfg.allowSymlinks,
+    ...(env !== undefined ? { env } : {}),
   });
   if (!authenticator.isConfigured) {
     throw new McpError(
@@ -616,10 +645,11 @@ function buildHttpAuthenticator(bundle: MikrotikServerBundle): HttpRequestAuthen
 
 function buildHttpSecurityState(
   bundle: MikrotikServerBundle,
-  targetPort: number
+  targetPort: number,
+  env?: NodeJS.ProcessEnv
 ): HttpSecurityState {
   const httpCfg = bundle.ctx.inventory.runtimeConfig.http;
-  const authenticator = buildHttpAuthenticator(bundle);
+  const authenticator = buildHttpAuthenticator(bundle, env);
   if (!httpCfg.allowedCidrs) {
     throw new McpError(
       ErrorCode.InvalidParams,
@@ -644,6 +674,10 @@ function buildHttpSecurityState(
     preAuthRateLimiter: new SlidingWindowRateLimiter({
       readLimit: PRE_AUTH_RATE_LIMIT_PER_MIN,
       mutationLimit: PRE_AUTH_RATE_LIMIT_PER_MIN,
+    }),
+    healthzRateLimiter: new SlidingWindowRateLimiter({
+      readLimit: HEALTHZ_RATE_LIMIT_PER_MIN,
+      mutationLimit: HEALTHZ_RATE_LIMIT_PER_MIN,
     }),
     rateLimiter: new SlidingWindowRateLimiter({ readLimit: 60, mutationLimit: 15 }),
     auditLogger: new HttpAuditLogger({
@@ -930,17 +964,56 @@ function isLoopbackHostBind(lowerHost: string, sec: HttpSecurityState): boolean 
   return LOOPBACK_BIND_HOSTS.has(sec.host.toLowerCase()) && LOOPBACK_BIND_HOSTS.has(lowerHost);
 }
 
+function extractNormalizedUrlHostname(rawUrl: string): string {
+  const h = new URL(rawUrl).hostname.toLowerCase();
+  return h.startsWith('[') && h.endsWith(']') ? h.slice(1, -1) : h;
+}
+
 function isHostPermittedForBind(hostname: string, sec: HttpSecurityState): boolean {
   const lower = hostname.toLowerCase();
   if (sec.allowedHosts.size > 0) {
     return sec.allowedHosts.has(lower);
   }
   if (sec.publicUrl !== undefined) {
-    return (
-      lower === new URL(sec.publicUrl).hostname.toLowerCase() || isLoopbackHostBind(lower, sec)
-    );
+    return lower === extractNormalizedUrlHostname(sec.publicUrl) || isLoopbackHostBind(lower, sec);
   }
   return isLoopbackHostBind(lower, sec);
+}
+
+function isHttpOriginUrlWithNoCreds(parsed: URL): boolean {
+  const validScheme = parsed.protocol === 'http:' || parsed.protocol === 'https:';
+  return validScheme && parsed.username === '' && parsed.password === '';
+}
+
+function parseOriginHeaderUrl(rawOrigin: string): URL | null {
+  if (hasControlCharacters(rawOrigin)) {
+    return null;
+  }
+  try {
+    const parsed = new URL(rawOrigin);
+    return isHttpOriginUrlWithNoCreds(parsed) && parsed.origin === rawOrigin ? parsed : null;
+  } catch {
+    return null;
+  }
+}
+
+function matchesPermittedOrigin(parsed: URL, sec: HttpSecurityState): boolean {
+  if (sec.publicUrl !== undefined && parsed.origin.toLowerCase() === sec.publicUrl.toLowerCase()) {
+    return true;
+  }
+  return isHostPermittedForBind(extractNormalizedUrlHostname(parsed.origin), sec);
+}
+
+function isAllowedBrowserOrigin(
+  rawOriginHeader: string | string[] | undefined,
+  sec: HttpSecurityState
+): boolean {
+  if (rawOriginHeader === undefined) {
+    return true;
+  }
+  const parsed =
+    typeof rawOriginHeader === 'string' ? parseOriginHeaderUrl(rawOriginHeader.trim()) : null;
+  return parsed !== null && matchesPermittedOrigin(parsed, sec);
 }
 
 function extractFirstForwardedProto(raw: string | string[] | undefined): string {
@@ -1249,6 +1322,12 @@ function checkPreAuthGuards(
       denial: { status: 400, error: 'Bad Request: invalid or untrusted Host header.' },
     };
   }
+  if (!isAllowedBrowserOrigin(req.headers.origin, sec)) {
+    return {
+      ok: false,
+      denial: { status: 403, error: 'Forbidden: untrusted Origin header.' },
+    };
+  }
   return { ok: true, origin };
 }
 
@@ -1258,18 +1337,54 @@ export interface HealthzDecision {
   readonly headers?: Readonly<Record<string, string>>;
 }
 
+function isHealthzIpPermitted(peerIp: string, allowedCidrs?: readonly CidrRule[]): boolean {
+  if (isIpAllowed(peerIp, HEALTHZ_LOOPBACK_CIDRS)) {
+    return true;
+  }
+  return allowedCidrs !== undefined && isIpAllowed(peerIp, allowedCidrs);
+}
+
 export function evaluateHealthzRequest(
   method: string | undefined,
-  remoteAddress: string | undefined
+  remoteAddress: string | undefined,
+  allowedCidrs?: readonly CidrRule[]
 ): HealthzDecision {
   const peerIp = resolveClientIp(remoteAddress, undefined, false);
-  if (!isIpAllowed(peerIp, HEALTHZ_LOCAL_CIDRS)) {
-    return { status: 403, body: { error: 'Forbidden: /healthz restricted to local network.' } };
+  if (!isHealthzIpPermitted(peerIp, allowedCidrs)) {
+    return { status: 403, body: { error: 'Forbidden: /healthz restricted to allowed network.' } };
   }
-  if ((method ?? '').toUpperCase() !== 'GET') {
-    return { status: 405, body: { error: 'Method Not Allowed' }, headers: { Allow: 'GET' } };
+  const upper = (method ?? '').toUpperCase();
+  if (upper !== 'GET' && upper !== 'HEAD') {
+    return {
+      status: 405,
+      body: { error: 'Method Not Allowed' },
+      headers: { Allow: 'GET, HEAD' },
+    };
   }
   return { status: 200, body: { status: 'ok' } };
+}
+
+function isHealthzHeadOk(method: string | undefined, status: number): boolean {
+  return status === 200 && method?.toUpperCase() === 'HEAD';
+}
+
+function writeHealthzResponse(
+  req: IncomingMessage,
+  res: ServerResponse,
+  sec: HttpSecurityState
+): void {
+  const peerIp = resolveClientIp(req.socket.remoteAddress, undefined, false);
+  const health = evaluateHealthzRequest(req.method, req.socket.remoteAddress, sec.cidrRules);
+  if (health.status === 200 && !sec.healthzRateLimiter.check(peerIp, false).allowed) {
+    writeJsonHttpResponse(res, 429, { error: 'Too Many Requests: /healthz rate limit exceeded.' });
+    return;
+  }
+  if (isHealthzHeadOk(req.method, health.status)) {
+    res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
+    res.end();
+    return;
+  }
+  writeJsonHttpResponse(res, health.status, health.body, health.headers);
 }
 
 async function handleStatelessHttpRequest(
@@ -1279,11 +1394,6 @@ async function handleStatelessHttpRequest(
   res: ServerResponse
 ): Promise<void> {
   const pathname = extractRequestPathname(req);
-  if (pathname === HEALTHZ_PATH) {
-    const health = evaluateHealthzRequest(req.method, req.socket.remoteAddress);
-    writeJsonHttpResponse(res, health.status, health.body, health.headers);
-    return;
-  }
   const startedAt = Date.now();
   const clientIp = resolveRequestClientIp(req, sec);
   const preAuth = checkPreAuthGuards(req, sec, clientIp);
@@ -1315,12 +1425,27 @@ function parseRequestTraceparent(req: IncomingMessage) {
     : null;
 }
 
+function endHttpRequestSpan(
+  span: ReturnType<MikrotikServerBundle['otlpRecorder']['startSpan']>,
+  res: ServerResponse
+): void {
+  const statusCode = res.statusCode || 200;
+  span.end({
+    status: statusCode >= 500 ? 'error' : 'ok',
+    attributes: { 'http.status_code': statusCode },
+  });
+}
+
 async function runHttpRequestWithSpan(
   bundle: MikrotikServerBundle,
   sec: HttpSecurityState,
   req: IncomingMessage,
   res: ServerResponse
 ): Promise<void> {
+  if (extractRequestPathname(req) === HEALTHZ_PATH) {
+    writeHealthzResponse(req, res, sec);
+    return;
+  }
   const span = bundle.otlpRecorder.startSpan(
     'mcp.http.request',
     { 'http.method': req.method ?? 'UNKNOWN', 'mcp.transport': 'http' },
@@ -1332,11 +1457,7 @@ async function runHttpRequestWithSpan(
   } catch (err) {
     handleUnexpectedHttpError({ bundle, sec, req, res }, err);
   } finally {
-    const statusCode = res.statusCode || 200;
-    span.end({
-      status: statusCode >= 500 ? 'error' : 'ok',
-      attributes: { 'http.status_code': statusCode },
-    });
+    endHttpRequestSpan(span, res);
   }
 }
 
@@ -1423,6 +1544,8 @@ function handleUnexpectedHttpError(
   });
   if (!ctx.res.headersSent) {
     writeJsonHttpResponse(ctx.res, 500, { error: 'Internal Server Error' });
+  } else if (!ctx.res.writableEnded) {
+    ctx.res.end();
   }
   safeAuditLog(ctx.sec, {
     timestamp: new Date().toISOString(),
@@ -1447,11 +1570,12 @@ function listenHttpServer(httpServer: http.Server, port: number, host: string): 
 
 export async function startStatelessHttpMcpServer(
   bundle: MikrotikServerBundle,
-  overridePort?: number
+  overridePort?: number,
+  env?: NodeJS.ProcessEnv
 ): Promise<StartedHttpServer> {
   const host = bundle.ctx.inventory.runtimeConfig.http.host;
   const targetPort = overridePort ?? bundle.ctx.inventory.runtimeConfig.http.port;
-  const sec = buildHttpSecurityState(bundle, targetPort);
+  const sec = buildHttpSecurityState(bundle, targetPort, env);
   const headersTimeout = Math.min(HTTP_HEADERS_TIMEOUT_MS, sec.requestTimeoutMs);
   const connectionsCheckingInterval = Math.max(50, Math.min(1000, Math.floor(headersTimeout / 2)));
   const httpServer = http.createServer(

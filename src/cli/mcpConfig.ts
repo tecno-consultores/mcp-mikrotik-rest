@@ -23,6 +23,7 @@ import { parseJsoncObject } from '../utils/jsonc.js';
 import {
   assertNoSymlinkSegments,
   copyFileAtomic0600Sync,
+  resolveSafeRootDir,
   writeFileAtomic0600Sync,
 } from '../utils/pathGuard.js';
 import { PACKAGE_NAME, PACKAGE_VERSION } from '../utils/version.js';
@@ -352,7 +353,8 @@ function readExistingJsonObject(filePath: string): Record<string, unknown> {
   if (!fs.existsSync(filePath)) {
     return {};
   }
-  return parseJsoncObject(fs.readFileSync(filePath, 'utf8'), filePath);
+  const raw = fs.readFileSync(filePath, 'utf8');
+  return raw.trim().length === 0 ? {} : parseJsoncObject(raw, filePath);
 }
 
 const JSON_ROOT_KEY_BY_CLIENT: Readonly<Partial<Record<SingleClient, string>>> = Object.freeze({
@@ -388,19 +390,30 @@ function mergeJsonConfigContent(
   return `${JSON.stringify({ ...existing, [rootKey]: group }, null, 2)}\n`;
 }
 
+function isCleanTomlTrailing(trailing: string): boolean {
+  return trailing.length === 0 || trailing.startsWith('#');
+}
+
+function resolveTomlSectionDelimiters(trimmedLine: string): {
+  readonly startIdx: number;
+  readonly closeToken: string;
+} {
+  return trimmedLine.startsWith('[[')
+    ? { startIdx: 2, closeToken: ']]' }
+    : { startIdx: 1, closeToken: ']' };
+}
+
 function extractTomlSectionHeaderBody(trimmedLine: string): string | null {
   if (!trimmedLine.startsWith('[')) {
     return null;
   }
-  const closeIdx = trimmedLine.indexOf(']');
-  if (closeIdx <= 1) {
+  const { startIdx, closeToken } = resolveTomlSectionDelimiters(trimmedLine);
+  const closeIdx = trimmedLine.indexOf(closeToken, startIdx);
+  if (closeIdx <= startIdx) {
     return null;
   }
-  const trailing = trimmedLine.slice(closeIdx + 1).trim();
-  if (trailing.length > 0 && !trailing.startsWith('#')) {
-    return null;
-  }
-  return trimmedLine.slice(1, closeIdx);
+  const trailing = trimmedLine.slice(closeIdx + closeToken.length).trim();
+  return isCleanTomlTrailing(trailing) ? trimmedLine.slice(startIdx, closeIdx) : null;
 }
 
 function isOurCodexSectionHeader(headerBody: string): boolean {
@@ -545,6 +558,18 @@ function installSingleClientFile(
   };
 }
 
+function buildHermesYamlSnippet(npxArgs: readonly string[]): string {
+  return stringifyYaml({
+    mcp_servers: {
+      [MCP_SERVER_KEY]: {
+        command: 'npx',
+        args: [...npxArgs],
+        env: ENV_PLACEHOLDERS,
+      },
+    },
+  });
+}
+
 function applySingleClientConfig(
   client: SingleClient,
   opts: {
@@ -555,11 +580,12 @@ function applySingleClientConfig(
     platform: NodeJS.Platform;
   }
 ): McpConfigOutcome {
-  const snippet = buildSnippetForClient(client, opts.npxArgs);
-  const targetPath = path.join(
-    opts.homeDir,
-    resolveInstallRelPath(client, opts.homeDir, opts.platform)
-  );
+  const relPath = resolveInstallRelPath(client, opts.homeDir, opts.platform);
+  const targetPath = path.join(opts.homeDir, relPath);
+  const snippet =
+    client === 'hermes' && targetPath.endsWith('.yaml')
+      ? buildHermesYamlSnippet(opts.npxArgs)
+      : buildSnippetForClient(client, opts.npxArgs);
   if (!opts.install) {
     return { client, status: 'printed', target_path: targetPath, snippet };
   }
@@ -613,7 +639,7 @@ function executeMcpConfig(
   args: readonly string[],
   deps: { readonly homeDir?: string; readonly platform?: NodeJS.Platform }
 ): CliCommandOutput {
-  const homeDir = deps.homeDir ?? os.homedir();
+  const homeDir = resolveSafeRootDir(deps.homeDir ?? os.homedir());
   const platform = deps.platform ?? process.platform;
   const parsed = parseMcpConfigArgs(args);
   const clients = resolveClientsList(parsed.client, homeDir, platform);

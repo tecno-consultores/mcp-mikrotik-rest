@@ -373,9 +373,9 @@ describe('security/httpAuth', () => {
     expect(auth.authenticate(`Bearer ${'b'.repeat(40)}`)).toBeNull();
     expect(auth.authenticate(`Basic ${token}`)).toBeNull();
     expect(auth.authenticate(undefined)).toBeNull();
-    const shortAuth = new HttpRequestAuthenticator({ bearerToken: 'short' });
-    expect(shortAuth.isConfigured).toBe(false);
-    expect(shortAuth.authenticate('Bearer short')).toBeNull();
+    expect(() => new HttpRequestAuthenticator({ bearerToken: 'short' })).toThrow(
+      /at least 32 characters/
+    );
   });
 
   it('enforces differentiated sliding-window rate limits and rotating audit logs', async () => {
