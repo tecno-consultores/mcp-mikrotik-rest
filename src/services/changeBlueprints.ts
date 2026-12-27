@@ -54,7 +54,7 @@ const MAC_OCTET_RE = /^[0-9A-Fa-f]{2}$/;
 const WIREGUARD_B64_RE = /^[A-Za-z0-9+/]{43}=$/;
 const HOSTNAME_LABEL_RE = /^[A-Za-z0-9-]+$/;
 const DURATION_RE = /^\d{1,6}[smhdw]$/;
-const HMS_DURATION_RE = /^\d{1,2}:\d{2}:\d{2}$/;
+const HMS_DURATION_RE = /^([01]?\d|2[0-3]):[0-5]\d:[0-5]\d$/;
 const ROS_INJECTION_RE = /[$;\\"`{}[\]]/;
 
 function isCleanBlueprintString(value: string): boolean {
@@ -524,10 +524,20 @@ function resolveIpVersionFamily(ipVersion: 'ipv4' | 'ipv6'): IpVersionFamily {
   return ipVersion === 'ipv6' ? 6 : 4;
 }
 
+function assertNoItemIdOnAdd(itemId: string | undefined): void {
+  if (itemId !== undefined) {
+    throw new ChangeBlueprintError(
+      'INVALID_BLUEPRINT_PARAMS',
+      'firewall_address_list_entry forbids item_id when action="add".'
+    );
+  }
+}
+
 function assertAddressListAddParams(data: FirewallAddressListInput): {
   readonly list: string;
   readonly address: string;
 } {
+  assertNoItemIdOnAdd(data.item_id);
   if (!data.list) {
     throw new ChangeBlueprintError(
       'INVALID_BLUEPRINT_PARAMS',
@@ -807,6 +817,21 @@ function buildSyslogFormatFields(
     : { 'remote-log-format': 'default' };
 }
 
+function buildRemoteSyslogTopicSteps(
+  topics: readonly string[],
+  actionName: string
+): SafeModeStepInput[] {
+  return Array.from(new Set(topics)).map((topic) => ({
+    rosPath: 'system/logging',
+    httpMethod: 'PUT',
+    payload: {
+      topics: topic,
+      action: actionName,
+      disabled: 'false',
+    },
+  }));
+}
+
 function compileRemoteSyslogSiem(
   raw: Record<string, unknown>,
   options?: BlueprintCompileOptions
@@ -824,15 +849,7 @@ function compileRemoteSyslogSiem(
         ...buildSyslogFormatFields(data.bsd_syslog, options?.routerosVersion),
       },
     },
-    {
-      rosPath: 'system/logging',
-      httpMethod: 'PUT',
-      payload: {
-        topics: data.topics.join(','),
-        action: data.action_name,
-        disabled: 'false',
-      },
-    },
+    ...buildRemoteSyslogTopicSteps(data.topics, data.action_name),
   ];
 }
 

@@ -14,8 +14,10 @@ import {
   assertNoNullByte,
   assertNoSymlinkSegments,
   isPathInsideRoot,
+  resolveSafeRootDir,
 } from '../utils/pathGuard.js';
 import { PACKAGE_NAME, PACKAGE_VERSION } from '../utils/version.js';
+import { auditRouterCertificates, type CertificateLifecycleFinding } from './certLifecycle.js';
 import { runCisAudit, type CisAuditReport } from './cis/evaluator.js';
 import type { CisDirectiveFinding, CisProfile } from './cis/types.js';
 import {
@@ -251,7 +253,7 @@ function assertBaseDirContainment(baseDir: string | undefined, resolvedTarget: s
   if (baseDir === undefined) {
     return;
   }
-  const resolvedBase = path.resolve(baseDir);
+  const resolvedBase = resolveSafeRootDir(baseDir);
   if (resolvedTarget === resolvedBase) {
     throw new PathGuardError('Compliance export path must name a file inside baseDir.');
   }
@@ -282,7 +284,7 @@ function resolveExportTargetPath(filePath: string, baseDir?: string): string {
   if (baseDir === undefined) {
     return path.resolve(filePath);
   }
-  return path.resolve(baseDir, filePath);
+  return path.resolve(resolveSafeRootDir(baseDir), filePath);
 }
 
 const FORBIDDEN_EXPORT_EXTENSIONS: ReadonlySet<string> = new Set(['.rsc', '.sha256', '.sig']);
@@ -348,6 +350,32 @@ function normalizeCertCallbackResult(
   return raw;
 }
 
+function toComplianceCertFinding(
+  routerId: string,
+  finding: CertificateLifecycleFinding
+): ComplianceCertificateFinding {
+  return {
+    router_id: routerId,
+    name: finding.name,
+    severity: finding.severity,
+    reasons: finding.reasons,
+    ...(finding.common_name !== null ? { common_name: finding.common_name } : {}),
+    days_remaining: finding.days_until_expiry,
+    usage: finding.usage,
+    key_size: finding.key_size_bits,
+    expired: finding.expired,
+    revoked: finding.revoked,
+  };
+}
+
+export async function auditCertificatesForCompliance(
+  client: MikrotikRestClient,
+  routerId: string
+): Promise<readonly ComplianceCertificateFinding[]> {
+  const report = await auditRouterCertificates(client, routerId);
+  return report.findings.map((finding) => toComplianceCertFinding(routerId, finding));
+}
+
 async function resolveRouterCertificates(
   client: MikrotikRestClient,
   routerId: string,
@@ -357,11 +385,9 @@ async function resolveRouterCertificates(
   if (staticList !== undefined) {
     return staticList;
   }
-  if (options.auditCertificates === undefined) {
-    return [];
-  }
+  const auditFn = options.auditCertificates ?? auditCertificatesForCompliance;
   try {
-    const raw = await options.auditCertificates(client, routerId);
+    const raw = await auditFn(client, routerId);
     return normalizeCertCallbackResult(raw);
   } catch (err) {
     return [
@@ -552,7 +578,7 @@ function makeSarifLocation(
       {
         name: routerId,
         fullyQualifiedName: `${routerId}/${domain}/${target}`,
-        kind: 'device',
+        kind: 'resource',
       },
     ],
   };
@@ -779,7 +805,9 @@ function buildSarifDocument(
             rules,
           },
         },
-        invocations: [{ executionSuccessful: true, endTimeUtc: generatedAt }],
+        invocations: [
+          { executionSuccessful: summary.routers_offline === 0, endTimeUtc: generatedAt },
+        ],
         results,
         properties: { fleet_summary: summary, generated_at: generatedAt },
       },

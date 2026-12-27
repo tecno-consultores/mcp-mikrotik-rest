@@ -114,6 +114,13 @@ function resolveInitialEthSpeed(eth: Record<string, unknown> | undefined): strin
     : strOrFallback(eth.speed, 'unknown');
 }
 
+function detectDuplexAnomaly(eth: Record<string, unknown> | undefined, running: boolean): string[] {
+  if (!running || !eth || !Object.hasOwn(eth, 'full-duplex')) {
+    return [];
+  }
+  return parseRouterOsBool(eth['full-duplex']) ? [] : ['HALF_DUPLEX'];
+}
+
 function mergeInterfaceRow(
   iface: Record<string, unknown>,
   eth: Record<string, unknown> | undefined
@@ -142,6 +149,7 @@ function mergeInterfaceRow(
     tx_drops: txDrops,
     anomalies: [
       ...detectSpeedAnomaly(speed, running),
+      ...detectDuplexAnomaly(eth, running),
       ...detectCounterAnomalies({ fcs, rxErrors, txErrors, rxDrops, txDrops, linkDowns }),
     ],
   };
@@ -178,6 +186,53 @@ function indexTrafficByName(
   return map;
 }
 
+async function sampleSingleInterfaceTraffic(
+  client: MikrotikRestClient,
+  name: string
+): Promise<readonly [string, InterfaceL1Summary['traffic_sample']] | null> {
+  try {
+    const res = await client.postCommand<Record<string, unknown>[]>('interface/monitor-traffic', {
+      interface: name,
+      once: '',
+    });
+    const first = Array.isArray(res) ? res[0] : undefined;
+    return first ? [name, parseTrafficRow(first)] : null;
+  } catch {
+    return null;
+  }
+}
+
+async function fallbackPerInterfaceTraffic(
+  client: MikrotikRestClient,
+  names: readonly string[]
+): Promise<Map<string, InterfaceL1Summary['traffic_sample']>> {
+  const results = await Promise.all(
+    names.map((name) => sampleSingleInterfaceTraffic(client, name))
+  );
+  const map = new Map<string, InterfaceL1Summary['traffic_sample']>();
+  for (const entry of results) {
+    if (entry !== null) {
+      map.set(entry[0], entry[1]);
+    }
+  }
+  return map;
+}
+
+async function fetchTrafficSamplesWithFallback(
+  client: MikrotikRestClient,
+  runningNames: readonly string[]
+): Promise<Map<string, InterfaceL1Summary['traffic_sample']>> {
+  try {
+    const res = await client.postCommand<Record<string, unknown>[]>('interface/monitor-traffic', {
+      interface: runningNames.join(','),
+      once: '',
+    });
+    return indexTrafficByName(Array.isArray(res) ? res : [], runningNames);
+  } catch {
+    return fallbackPerInterfaceTraffic(client, runningNames);
+  }
+}
+
 async function batchSampleTraffic(
   client: MikrotikRestClient,
   items: readonly InterfaceL1Summary[],
@@ -190,19 +245,11 @@ async function batchSampleTraffic(
   if (runningNames.length === 0) {
     return [...items];
   }
-  try {
-    const res = await client.postCommand<Record<string, unknown>[]>('interface/monitor-traffic', {
-      interface: runningNames.join(','),
-      once: '',
-    });
-    const samples = indexTrafficByName(Array.isArray(res) ? res : [], runningNames);
-    return items.map((item) => {
-      const sample = samples.get(item.name);
-      return sample ? { ...item, traffic_sample: sample } : item;
-    });
-  } catch {
-    return [...items];
-  }
+  const samples = await fetchTrafficSamplesWithFallback(client, runningNames);
+  return items.map((item) => {
+    const sample = samples.get(item.name);
+    return sample ? { ...item, traffic_sample: sample } : item;
+  });
 }
 
 function indexByName(
@@ -251,22 +298,33 @@ function indexRatesByName(
   return rates;
 }
 
+async function batchSampleEthernetRatesChunk(
+  client: MikrotikRestClient,
+  chunk: readonly string[]
+): Promise<Map<string, string>> {
+  try {
+    const res = await client.postCommand<Record<string, unknown>[]>('interface/ethernet/monitor', {
+      numbers: chunk.join(','),
+      once: '',
+    });
+    return indexRatesByName(Array.isArray(res) ? res : [], chunk);
+  } catch {
+    return new Map();
+  }
+}
+
 async function batchSampleEthernetRates(
   client: MikrotikRestClient,
   names: readonly string[]
 ): Promise<Map<string, string>> {
-  if (names.length === 0) {
-    return new Map();
+  const combined = new Map<string, string>();
+  for (let i = 0; i < names.length; i += 32) {
+    const partial = await batchSampleEthernetRatesChunk(client, names.slice(i, i + 32));
+    for (const [k, v] of partial.entries()) {
+      combined.set(k, v);
+    }
   }
-  try {
-    const res = await client.postCommand<Record<string, unknown>[]>('interface/ethernet/monitor', {
-      numbers: names.join(','),
-      once: '',
-    });
-    return indexRatesByName(Array.isArray(res) ? res : [], names);
-  } catch {
-    return new Map();
-  }
+  return combined;
 }
 
 function applyNegotiatedRate(
@@ -291,7 +349,7 @@ async function enrichNegotiatedEthernetRates(
   const needMonitor = items
     .filter((i) => ethMap.has(i.name) && i.running && i.speed === 'unknown')
     .map((i) => i.name)
-    .slice(0, 32);
+    .slice(0, 64);
   const rates = await batchSampleEthernetRates(client, needMonitor);
   return items.map((item) => applyNegotiatedRate(item, rates.get(item.name)));
 }

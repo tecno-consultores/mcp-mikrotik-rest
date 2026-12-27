@@ -4,6 +4,7 @@
 import * as net from 'node:net';
 import { MikrotikRestError, type MikrotikRestClient } from '../mikrotik/client.js';
 import { parseRouterOsBool, parseRouterOsUptimeSeconds } from '../mikrotik/normalizers.js';
+import { parseIpv4ToBigInt, parseIpv6ToBigIntSafe } from '../security/ipCidr.js';
 import { redactSecrets } from '../security/redactor.js';
 import { auditRouterCertificates } from './certLifecycle.js';
 
@@ -115,6 +116,22 @@ const IPSEC_ACTIVE_PEERS_PROPLIST: readonly string[] = Object.freeze([
   'ph2-total',
 ]);
 
+const IPSEC_POLICY_PROPLIST: readonly string[] = Object.freeze([
+  '.id',
+  'peer',
+  'src-address',
+  'dst-address',
+  'protocol',
+  'action',
+  'level',
+  'proposal',
+  'tunnel',
+  'active',
+  'ph2-state',
+  'disabled',
+  'comment',
+]);
+
 const CONTAINER_PROPLIST: readonly string[] = Object.freeze([
   '.id',
   'name',
@@ -159,13 +176,14 @@ const NETWATCH_PROPLIST: readonly string[] = Object.freeze([
 const CRITICAL_WEAK_IPSEC_ALGS: ReadonlySet<string> = new Set([
   'des',
   '3des',
+  'blowfish',
   'md5',
   'modp768',
   'modp1024',
   'null',
 ]);
 
-const WARN_WEAK_IPSEC_ALGS: ReadonlySet<string> = new Set(['sha1', 'modp1536']);
+const WARN_WEAK_IPSEC_ALGS: ReadonlySet<string> = new Set(['sha1', 'modp1536', 'none']);
 
 const RPKI_DEGRADED_STATES: ReadonlySet<string> = new Set([
   'down',
@@ -173,6 +191,8 @@ const RPKI_DEGRADED_STATES: ReadonlySet<string> = new Set([
   'disconnected',
   'expired',
   'failed',
+  'idle',
+  'connecting',
 ]);
 
 const DIGITS_ONLY_RE = /^\d+$/;
@@ -297,47 +317,6 @@ async function getOptionalSingleton(
   }
 }
 
-function parseIpv4BigInt(ip: string): bigint {
-  let acc = 0n;
-  for (const part of ip.split('.')) {
-    acc = (acc << 8n) | BigInt(Number.parseInt(part, 10));
-  }
-  return acc;
-}
-
-function splitColonPart(part: string): string[] {
-  return part.length > 0 ? part.split(':') : [];
-}
-
-function expandIpv6Groups(ip: string): string[] | null {
-  const halves = ip.split('::');
-  if (halves.length === 1) {
-    return ip.split(':');
-  }
-  if (halves.length !== 2) {
-    return null;
-  }
-  const left = splitColonPart(halves[0]!);
-  const right = splitColonPart(halves[1]!);
-  const missing = 8 - left.length - right.length;
-  return missing >= 0 ? [...left, ...Array<string>(missing).fill('0'), ...right] : null;
-}
-
-function parseIpv6BigInt(ip: string): bigint | null {
-  if (ip.includes('.')) {
-    return null;
-  }
-  const groups = expandIpv6Groups(ip);
-  if (!groups || groups.length !== 8) {
-    return null;
-  }
-  let acc = 0n;
-  for (const group of groups) {
-    acc = (acc << 16n) | BigInt(Number.parseInt(group, 16));
-  }
-  return acc;
-}
-
 function parsePrefixLen(rawPrefix: string | undefined, maxBits: number): number | null {
   if (rawPrefix === undefined) {
     return maxBits;
@@ -358,7 +337,7 @@ function buildCidrRange(raw: string, family: 4 | 6, addr: bigint, prefix: number
 }
 
 function parseAddressByFamily(ip: string, family: 4 | 6): bigint | null {
-  return family === 4 ? parseIpv4BigInt(ip) : parseIpv6BigInt(ip);
+  return family === 4 ? parseIpv4ToBigInt(ip) : parseIpv6ToBigIntSafe(ip);
 }
 
 function parseCidrForFamily(
@@ -409,11 +388,27 @@ function resolvePeerLabel(peer: Record<string, unknown>): string {
   return resolveResourceName(peer, 'public-key', '.id', 'peer');
 }
 
+const EXPLICIT_ZERO_DURATIONS: ReadonlySet<string> = new Set([
+  '0',
+  '0s',
+  '0m',
+  '0h',
+  '0d',
+  '0w',
+  '00:00:00',
+]);
+
+function isExplicitZeroDuration(raw: string): boolean {
+  const lower = raw.trim().toLowerCase();
+  return EXPLICIT_ZERO_DURATIONS.has(lower) || lower === '00:00:00.0';
+}
+
 function parseHandshakeAge(rawHandshake: string | null): number | null {
   if (rawHandshake === null || rawHandshake.toLowerCase() === 'never') {
     return null;
   }
-  return parseRouterOsUptimeSeconds(rawHandshake);
+  const parsed = parseRouterOsUptimeSeconds(rawHandshake);
+  return parsed === 0 && !isExplicitZeroDuration(rawHandshake) ? null : parsed;
 }
 
 function buildStaleHandshakeFinding(
@@ -574,6 +569,27 @@ async function inspectCertificatesDomain(
   }
 }
 
+function collectDisabledWireguardInterfaces(
+  ifaces: readonly Record<string, unknown>[]
+): Set<string> {
+  const disabled = new Set<string>();
+  for (const row of ifaces) {
+    const name = readOptionalString(row, 'name');
+    if (name !== null && parseRouterOsBool(row.disabled)) {
+      disabled.add(name);
+    }
+  }
+  return disabled;
+}
+
+function isPeerOnDisabledInterface(
+  peer: Record<string, unknown>,
+  disabledIfaces: ReadonlySet<string>
+): boolean {
+  const iface = readOptionalString(peer, 'interface');
+  return iface !== null && disabledIfaces.has(iface);
+}
+
 async function inspectWireguardDomain(ctx: InspectionContext): Promise<ModernV7InspectionResult> {
   const [ifacesRes, peersRes] = await Promise.all([
     printOptionalTable(ctx.client, 'interface/wireguard', WG_INTERFACE_PROPLIST),
@@ -586,10 +602,12 @@ async function inspectWireguardDomain(ctx: InspectionContext): Promise<ModernV7I
       'WireGuard endpoints are not supported on this RouterOS device.'
     );
   }
-  const staleFindings = peersRes.rows
+  const disabledIfaces = collectDisabledWireguardInterfaces(ifacesRes.rows);
+  const activePeers = peersRes.rows.filter((p) => !isPeerOnDisabledInterface(p, disabledIfaces));
+  const staleFindings = activePeers
     .map((peer) => evaluateStaleHandshake(peer, ctx.staleHandshakeSeconds))
     .filter((item): item is Record<string, unknown> => item !== null);
-  const overlapFindings = collectWireguardOverlapFindings(peersRes.rows);
+  const overlapFindings = collectWireguardOverlapFindings(activePeers);
   const findings = [...staleFindings, ...overlapFindings];
   return {
     status: 'OK',
@@ -717,13 +735,14 @@ function anyTableSupported(results: readonly OptionalTableResult[]): boolean {
 }
 
 async function inspectIpsecDomain(ctx: InspectionContext): Promise<ModernV7InspectionResult> {
-  const [profiles, proposals, peers, activePeers] = await Promise.all([
+  const [profiles, proposals, peers, activePeers, policies] = await Promise.all([
     printOptionalTable(ctx.client, 'ip/ipsec/profile', IPSEC_PROFILE_PROPLIST),
     printOptionalTable(ctx.client, 'ip/ipsec/proposal', IPSEC_PROPOSAL_PROPLIST),
     printOptionalTable(ctx.client, 'ip/ipsec/peer', IPSEC_PEER_PROPLIST),
     printOptionalTable(ctx.client, 'ip/ipsec/active-peers', IPSEC_ACTIVE_PEERS_PROPLIST),
+    printOptionalTable(ctx.client, 'ip/ipsec/policy', IPSEC_POLICY_PROPLIST),
   ]);
-  if (!anyTableSupported([profiles, proposals, peers, activePeers])) {
+  if (!anyTableSupported([profiles, proposals, peers, activePeers, policies])) {
     return buildUnsupportedResult(
       ctx,
       'ipsec_ikev2',
@@ -741,6 +760,7 @@ async function inspectIpsecDomain(ctx: InspectionContext): Promise<ModernV7Inspe
       proposals_count: proposals.rows.length,
       peers_count: peers.rows.length,
       active_peers_count: activePeers.rows.length,
+      policies_count: policies.rows.length,
       weak_crypto_findings: findings.length,
     },
     findings,
@@ -749,6 +769,7 @@ async function inspectIpsecDomain(ctx: InspectionContext): Promise<ModernV7Inspe
       proposals: redactSecrets(proposals.rows),
       peers: redactSecrets(peers.rows),
       active_peers: redactSecrets(activePeers.rows),
+      policies: redactSecrets(policies.rows),
     },
   };
 }
@@ -906,10 +927,21 @@ function evaluateRpkiRow(row: Record<string, unknown>): Record<string, unknown> 
   };
 }
 
+async function fetchRpkiRowsWithSessionFallback(
+  client: MikrotikRestClient
+): Promise<OptionalTableResult> {
+  const sessions = await printOptionalTable(client, 'routing/rpki/session');
+  if (sessions.supported && sessions.rows.length > 0) {
+    return sessions;
+  }
+  const legacy = await printOptionalTable(client, 'routing/rpki');
+  return legacy.supported ? legacy : sessions;
+}
+
 async function inspectBgpEvpnRpkiDomain(ctx: InspectionContext): Promise<ModernV7InspectionResult> {
   const [evpn, rpki] = await Promise.all([
     printOptionalTable(ctx.client, 'routing/bgp/evpn'),
-    printOptionalTable(ctx.client, 'routing/rpki'),
+    fetchRpkiRowsWithSessionFallback(ctx.client),
   ]);
   if (!evpn.supported && !rpki.supported) {
     return buildUnsupportedResult(

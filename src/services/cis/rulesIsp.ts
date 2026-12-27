@@ -61,11 +61,22 @@ async function evalCis203(
   );
 }
 
+const BOGON_INGRESS_CHAINS: ReadonlySet<string> = new Set(['prerouting', 'input', 'forward']);
+
+function isActiveIngressDropRule(rule: Record<string, unknown>): boolean {
+  return (
+    isNonDynamicActive(rule) &&
+    readStr(rule, 'action') === 'drop' &&
+    BOGON_INGRESS_CHAINS.has(readStr(rule, 'chain'))
+  );
+}
+
 function isBogonDropRule(rule: Record<string, unknown>): boolean {
-  if (!isNonDynamicActive(rule) || readStr(rule, 'action') !== 'drop') {
+  const srcList = readStr(rule, 'src-address-list');
+  if (!isActiveIngressDropRule(rule) || srcList === '') {
     return false;
   }
-  const hay = `${readStr(rule, 'src-address-list')} ${readStr(rule, 'comment')}`.toLowerCase();
+  const hay = `${srcList} ${readStr(rule, 'comment')}`.toLowerCase();
   return hay.includes('bogon') || hay.includes('martian');
 }
 
@@ -114,10 +125,11 @@ function resolveBgpEffective(
   conn: Record<string, unknown>,
   templates: ReadonlyMap<string, Record<string, unknown>>
 ): Record<string, unknown> {
-  const tplNames = readStr(conn, 'templates')
+  const parsedNames = readStr(conn, 'templates')
     .split(',')
     .map((s) => s.trim())
     .filter(Boolean);
+  const tplNames = parsedNames.length > 0 ? parsedNames : ['default'];
   const merged: Record<string, unknown> = {};
   for (const name of tplNames) {
     Object.assign(merged, templates.get(name));
@@ -257,6 +269,14 @@ async function evalCis207(
 
 const DEFAULT_SNMP_NAMES = new Set(['', 'public', 'private']);
 
+function hasStrongSnmpCrypto(row: Record<string, unknown>): boolean {
+  const authProto = readStr(row, 'authentication-protocol').toLowerCase();
+  const encProto = readStr(row, 'encryption-protocol').toLowerCase();
+  const authOk = authProto === '' || authProto.startsWith('sha');
+  const encOk = encProto === '' || encProto.startsWith('aes');
+  return authOk && encOk;
+}
+
 function isSnmpCommunityHardened(row: Record<string, unknown>): boolean {
   const name = readStr(row, 'name').toLowerCase();
   const sec = readStr(row, 'security').toLowerCase();
@@ -264,18 +284,15 @@ function isSnmpCommunityHardened(row: Record<string, unknown>): boolean {
     !DEFAULT_SNMP_NAMES.has(name) &&
     sec === 'private' &&
     !parseRouterOsBool(row['write-access']) &&
-    hasNonEmptyRestriction(row.addresses)
+    hasNonEmptyRestriction(row.addresses) &&
+    hasStrongSnmpCrypto(row)
   );
 }
 
 function isSnmpTrapVersionSafe(snmp: Record<string, unknown>): boolean {
-  const trapVer = readStr(snmp, 'trap-version');
   const trapTarget = readStr(snmp, 'trap-target');
   const hasTrapTarget = trapTarget !== '' && trapTarget !== '0.0.0.0' && trapTarget !== '::';
-  if (hasTrapTarget) {
-    return trapVer === '3';
-  }
-  return trapVer === '' || trapVer === '3';
+  return !hasTrapTarget || readStr(snmp, 'trap-version') === '3';
 }
 
 async function evalCis208(
@@ -287,9 +304,11 @@ async function evalCis208(
     return makeFinding(meta, 'PASS', 'SNMP is disabled.', [snmp]);
   }
   const communities = await ctx.client.print<Record<string, unknown>>('snmp/community');
-  const evidence = scrubSnmpCommunityEvidence(communities);
+  const activeCommunities = communities.filter((c) => !parseRouterOsBool(c.disabled));
+  const evidence = scrubSnmpCommunityEvidence(activeCommunities);
   const trapOk = isSnmpTrapVersionSafe(snmp);
-  const allHardened = communities.length > 0 && communities.every(isSnmpCommunityHardened);
+  const allHardened =
+    activeCommunities.length > 0 && activeCommunities.every(isSnmpCommunityHardened);
   if (trapOk && allHardened) {
     return makeFinding(
       meta,
@@ -306,8 +325,18 @@ async function evalCis208(
   );
 }
 
+const ENFORCING_CP_ACTIONS: ReadonlySet<string> = new Set(['accept', 'drop', 'tarpit', 'reject']);
+
+function isEnforcingInputRule(rule: Record<string, unknown>): boolean {
+  return (
+    isNonDynamicActive(rule) &&
+    readStr(rule, 'chain') === 'input' &&
+    ENFORCING_CP_ACTIONS.has(readStr(rule, 'action'))
+  );
+}
+
 function isControlPlaneProtectedRule(rule: Record<string, unknown>): boolean {
-  if (!isNonDynamicActive(rule) || readStr(rule, 'chain') !== 'input') {
+  if (!isEnforcingInputRule(rule)) {
     return false;
   }
   return (

@@ -114,12 +114,9 @@ export function createDefaultMockState(): MockRouterState {
       ],
       'system/scheduler': [],
       'system/logging': [
-        {
-          '.id': '*1',
-          topics: 'info,warning,error,critical',
-          action: 'remote-siem',
-          disabled: 'false',
-        },
+        { '.id': '*1', topics: 'critical', action: 'remote-siem', disabled: 'false' },
+        { '.id': '*2', topics: 'error', action: 'remote-siem', disabled: 'false' },
+        { '.id': '*3', topics: 'account', action: 'remote-siem', disabled: 'false' },
       ],
       'system/logging/action': [
         { '.id': '*1', name: 'memory', target: 'memory' },

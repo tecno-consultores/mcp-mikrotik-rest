@@ -36,21 +36,61 @@ const RTT_UNIT_MS: Readonly<Record<string, number>> = {
   us: 0.001,
   ns: 0.000001,
 };
-const RTT_INT_TOKEN_RE = /(\d{1,9})(ms|us|ns|s)/gi;
+const RTT_TOKEN_RE = /([0-9.]{1,16})(ms|us|ns|s)/gi;
+const RTT_INT_RE = /^\d{1,12}$/;
+const RTT_DEC_RE = /^\d{1,12}\.\d{1,6}$/;
+const DIGITS_1_2_RE = /^\d{1,2}$/;
+const DIGITS_2_RE = /^\d{2}$/;
+const DECIMAL_SECONDS_FRAC_RE = /^\d{2}\.\d{1,6}$/;
 
-function accumulateRttToken(match: RegExpMatchArray): number {
-  const unit = (match[2] ?? '').toLowerCase();
-  return Number(match[1]) * (RTT_UNIT_MS[unit] ?? 0);
+function isValidRttNumber(value: string): boolean {
+  return RTT_INT_RE.test(value) || RTT_DEC_RE.test(value);
+}
+
+function isValidDecimalSeconds(value: string): boolean {
+  return DIGITS_2_RE.test(value) || DECIMAL_SECONDS_FRAC_RE.test(value);
+}
+
+function accumulateRttToken(match: RegExpMatchArray): number | null {
+  const numStr = match[1]!;
+  if (!isValidRttNumber(numStr)) {
+    return null;
+  }
+  const multiplier = RTT_UNIT_MS[match[2]!.toLowerCase()] ?? 0;
+  return Number(numStr) * multiplier;
 }
 
 function parseCompoundRttMs(text: string): number | null {
+  const compact = text.replaceAll(/\s+/g, '');
   let totalMs = 0;
   let consumed = 0;
-  for (const match of text.matchAll(RTT_INT_TOKEN_RE)) {
-    totalMs += accumulateRttToken(match);
+  for (const match of compact.matchAll(RTT_TOKEN_RE)) {
+    const partMs = accumulateRttToken(match);
+    if (partMs === null) {
+      return null;
+    }
+    totalMs += partMs;
     consumed += match[0].length;
   }
-  return consumed === text.length && consumed > 0 ? Number(totalMs.toFixed(3)) : null;
+  return consumed === compact.length && consumed > 0 ? Number(totalMs.toFixed(3)) : null;
+}
+
+function isValidColonRttParts(parts: readonly string[]): boolean {
+  return (
+    parts.length === 3 &&
+    DIGITS_1_2_RE.test(parts[0]!) &&
+    DIGITS_2_RE.test(parts[1]!) &&
+    isValidDecimalSeconds(parts[2]!)
+  );
+}
+
+function parseColonRttMs(trimmed: string): number | null {
+  const parts = trimmed.split(':');
+  if (!isValidColonRttParts(parts)) {
+    return null;
+  }
+  const seconds = Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2]);
+  return Number((seconds * 1000).toFixed(3));
 }
 
 export function parseMsValue(raw: unknown): number | null {
@@ -58,8 +98,14 @@ export function parseMsValue(raw: unknown): number | null {
     return parseRouterOsNumber(raw);
   }
   const trimmed = raw.trim();
+  if (trimmed.toLowerCase() === '<1ms') {
+    return 0.5;
+  }
   const plain = parseRouterOsNumber(trimmed.replace(/ms$/i, ''));
-  return plain !== null ? plain : parseCompoundRttMs(trimmed);
+  if (plain !== null) {
+    return plain;
+  }
+  return parseColonRttMs(trimmed) ?? parseCompoundRttMs(trimmed);
 }
 
 function hasPingErrorStatus(row: Record<string, unknown>): boolean {
@@ -297,8 +343,13 @@ export async function runLiveDiagnostic(
   return runTracerouteProbe(client, params);
 }
 
+function stripOptionalVrfSuffix(token: string): string {
+  const vrfIdx = token.indexOf('@');
+  return (vrfIdx > -1 ? token.slice(0, vrfIdx) : token).trim();
+}
+
 function extractSuffixedInterface(hop: string, pctIdx: number): string | undefined {
-  const tail = hop.slice(pctIdx + 1).trim();
+  const tail = stripOptionalVrfSuffix(hop.slice(pctIdx + 1));
   return tail.length > 0 ? tail : undefined;
 }
 
@@ -315,7 +366,8 @@ function extractInterfaceFromGateway(gw: string): string | undefined {
   if (pctIdx > -1) {
     return extractSuffixedInterface(firstHop, pctIdx);
   }
-  return net.isIP(firstHop) === 0 ? firstHop : undefined;
+  const bare = stripOptionalVrfSuffix(firstHop);
+  return bare.length > 0 && net.isIP(bare) === 0 ? bare : undefined;
 }
 
 function readRouteGatewayIface(route: Record<string, unknown>): string | undefined {
@@ -394,6 +446,30 @@ async function resolveFirstRunningInterface(
   return typeof ifaces[0]?.name === 'string' ? ifaces[0].name : undefined;
 }
 
+async function fetchActiveRoutesBounded(
+  client: MikrotikRestClient,
+  routeMenu: string,
+  isIpv6: boolean
+): Promise<Record<string, unknown>[]> {
+  const proplist = ['dst-address', 'immediate-gw', 'gateway'];
+  try {
+    return await client.print<Record<string, unknown>>(routeMenu, {
+      query: ['=active=true'],
+      proplist,
+      timeoutTier: 'diagnostic',
+    });
+  } catch {
+    const defaultDst = isIpv6 ? '::/0' : '0.0.0.0/0';
+    return client
+      .print<Record<string, unknown>>(routeMenu, {
+        query: ['=active=true', `=dst-address=${defaultDst}`],
+        proplist,
+        timeoutTier: 'diagnostic',
+      })
+      .catch(() => []);
+  }
+}
+
 async function resolveDynamicEgressInterface(
   client: MikrotikRestClient,
   targetIp: string,
@@ -404,17 +480,36 @@ async function resolveDynamicEgressInterface(
   }
   const isIpv6 = detectLiteralIpFamily(targetIp) === 6;
   const routeMenu = isIpv6 ? 'ipv6/route' : 'ip/route';
-  const routes = await client
-    .print<Record<string, unknown>>(routeMenu, {
-      query: ['=active=true'],
-      proplist: ['dst-address', 'immediate-gw', 'gateway'],
-    })
-    .catch(() => []);
+  const routes = await fetchActiveRoutesBounded(client, routeMenu, isIpv6);
   return pickInterfaceFromRoutes(routes, targetIp, isIpv6) ?? resolveFirstRunningInterface(client);
 }
 
 function summarizePingPayload(raw: unknown): PingSummary {
   return summarizePingRows(Array.isArray(raw) ? (raw as Record<string, unknown>[]) : []);
+}
+
+async function runSingleMtuPing(
+  client: MikrotikRestClient,
+  targetIp: string,
+  size: number,
+  isIpv6: boolean
+): Promise<Record<string, unknown>[]> {
+  try {
+    return await client.postCommand<Record<string, unknown>[]>(
+      'ping',
+      { address: targetIp, count: '4', size: String(size), 'do-not-fragment': '' },
+      'diagnostic'
+    );
+  } catch (err) {
+    if (!isIpv6) {
+      throw err;
+    }
+    return client.postCommand<Record<string, unknown>[]>(
+      'ping',
+      { address: targetIp, count: '4', size: String(size) },
+      'diagnostic'
+    );
+  }
 }
 
 async function runMultiMtuPings(
@@ -424,13 +519,7 @@ async function runMultiMtuPings(
   const isIpv6 = detectLiteralIpFamily(targetIp) === 6;
   const sizes = isIpv6 ? ([64, 512, 1452, 1500] as const) : ([64, 512, 1472, 1500] as const);
   const results = await Promise.all(
-    sizes.map((size) =>
-      client.postCommand<Record<string, unknown>[]>(
-        'ping',
-        { address: targetIp, count: '4', size: String(size), 'do-not-fragment': '' },
-        'diagnostic'
-      )
-    )
+    sizes.map((size) => runSingleMtuPing(client, targetIp, size, isIpv6))
   );
   return {
     mtu_64: summarizePingPayload(results[0]),
@@ -465,13 +554,9 @@ async function runBoundedTorch(
   }
 }
 
-function pickFullMtuSummary(mtuPings: Record<string, PingSummary>): PingSummary | undefined {
-  return mtuPings.mtu_1500_df ?? mtuPings.mtu_1472_df ?? mtuPings.mtu_1452_df;
-}
-
 function isMtuBlackholeDetected(mtuPings: Record<string, PingSummary>): boolean {
   const small = mtuPings.mtu_64;
-  const fullDf = pickFullMtuSummary(mtuPings);
+  const fullDf = mtuPings.mtu_1500_df;
   return Boolean(small && fullDf && small.received > 0 && fullDf.packet_loss_pct === 100);
 }
 

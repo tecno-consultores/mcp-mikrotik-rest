@@ -229,6 +229,9 @@ function rankDocs(
   maxResults: number
 ): DocIndexEntry[] {
   const queryLower = query.trim().toLowerCase();
+  if (queryLower.length === 0) {
+    return [];
+  }
   const tokens = queryLower.split(/\s+/).filter((t) => t.length > 0);
   const catLower = category?.trim().toLowerCase();
   return entries
@@ -341,14 +344,29 @@ function stripAllHtmlTags(html: string): string {
   return parts.join('');
 }
 
+function stripHtmlComments(text: string): string {
+  let out = text;
+  while (true) {
+    const start = out.indexOf('<!--');
+    if (start === -1) {
+      return out;
+    }
+    const end = out.indexOf('-->', start + 4);
+    if (end === -1) {
+      return out.slice(0, start);
+    }
+    out = `${out.slice(0, start)} ${out.slice(end + 3)}`;
+  }
+}
+
 function decodeBasicHtmlEntities(text: string): string {
   return text
     .replaceAll('&nbsp;', ' ')
-    .replaceAll('&amp;', '&')
     .replaceAll('&lt;', '<')
     .replaceAll('&gt;', '>')
     .replaceAll('&quot;', '"')
-    .replaceAll('&#39;', "'");
+    .replaceAll('&#39;', "'")
+    .replaceAll('&amp;', '&');
 }
 
 function looksLikeHtmlDocument(raw: string): boolean {
@@ -360,7 +378,8 @@ export function extractReadableDocText(rawBody: string): string {
   if (!looksLikeHtmlDocument(rawBody)) {
     return rawBody;
   }
-  let cleaned = stripPairedHtmlBlock(rawBody, 'head');
+  let cleaned = stripHtmlComments(rawBody);
+  cleaned = stripPairedHtmlBlock(cleaned, 'head');
   cleaned = stripPairedHtmlBlock(cleaned, 'script');
   cleaned = stripPairedHtmlBlock(cleaned, 'style');
   cleaned = cleaned.replaceAll('</p>', '\n').replaceAll('</div>', '\n').replaceAll('</li>', '\n');

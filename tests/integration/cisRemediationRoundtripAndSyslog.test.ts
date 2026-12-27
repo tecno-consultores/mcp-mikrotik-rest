@@ -313,8 +313,13 @@ describe('Task 7: CIS Round-Trip Auto-Remediation, 9th Blueprint remote_syslog_s
       'syslog-time-format': 'bsd-syslog',
     });
     expect(persistedAction?.['bsd-syslog']).toBeUndefined();
-    const persistedRule = mock.state.tables['system/logging'].find((r) => r.action === 'siemprod');
-    expect(persistedRule?.topics).toBe('critical,error,account');
+    const persistedRules = mock.state.tables['system/logging'].filter(
+      (r) => r.action === 'siemprod'
+    );
+    expect(persistedRules.map((r) => r.topics)).toEqual(['critical', 'error', 'account']);
+    expect(
+      persistedRules.every((r) => !(typeof r.prefix === 'string' && r.prefix.includes('[mcp-sm:')))
+    ).toBe(true);
 
     // Deterministic real UDP syslog delivery (RFC3164 / BSD format)
     mock.setSyslogSinkOverride({ host: '127.0.0.1', port: udpCollector.port, protocol: 'udp' });

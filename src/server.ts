@@ -152,6 +152,7 @@ export function createMikrotikRuntimeBundle(
     createMcpServer: (serverOptions?: McpServerInstanceOptions) =>
       buildMcpServerInstance(ctx, serverOptions),
     close: async () => {
+      mutationPlanner.close();
       await Promise.all([clients.closeAll(), otlpRecorder.shutdown()]);
     },
   };

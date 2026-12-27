@@ -7,11 +7,13 @@ import type { MikrotikClientRegistry, MikrotikRestClient } from '../mikrotik/cli
 import { ConsoleSchemaInspector } from '../mikrotik/consoleInspect.js';
 import {
   SafeModeError,
+  assertValidSafemodeSeconds,
   assertValidVerifyPingTarget,
   executeMultiStepSafeMode,
   executeSafeModeMutation,
   prepareMultiStepRollbackPlan,
   prepareRollbackPlan,
+  validateMutationTarget,
   type BuiltMultiStepRollbackPlan,
   type BuiltRollbackPlan,
   type MultiStepExecutionStep,
@@ -185,6 +187,7 @@ interface ResolvedBatchSteps {
   readonly steps: readonly SafeModeStepInput[];
   readonly blueprint?: BlueprintName;
   readonly blueprintSummary?: string;
+  readonly routerosVersion?: string;
 }
 
 type ApprovalMethodUsed = 'elicitation+confirmation_code' | 'confirmation_code';
@@ -749,6 +752,65 @@ async function executeMultiStepProposal(
   };
 }
 
+async function loadLiveDeleteWritableAttrs(
+  inspector: ConsoleSchemaInspector,
+  client: MikrotikRestClient,
+  steps: readonly SafeModeStepInput[],
+  routerosVersion?: string
+): Promise<Map<string, ReadonlySet<string>>> {
+  const result = new Map<string, ReadonlySet<string>>();
+  for (const step of steps) {
+    if (step.httpMethod !== 'DELETE') {
+      continue;
+    }
+    await populateMenuWritableAttrs(inspector, client, step, { result, routerosVersion });
+  }
+  return result;
+}
+
+async function populateMenuWritableAttrs(
+  inspector: ConsoleSchemaInspector,
+  client: MikrotikRestClient,
+  step: SafeModeStepInput,
+  ctx: {
+    readonly result: Map<string, ReadonlySet<string>>;
+    readonly routerosVersion: string | undefined;
+  }
+): Promise<void> {
+  const menuPath = validateMutationTarget(step.rosPath, step.httpMethod, step.payload).menuPath;
+  if (ctx.result.has(menuPath)) {
+    return;
+  }
+  try {
+    const schema = await inspector.inspectMenu(client, menuPath, ctx.routerosVersion);
+    if (schema.source === 'live_console_inspect' && schema.attributes.length > 0) {
+      ctx.result.set(menuPath, new Set(schema.attributes));
+    }
+  } catch {
+    // Fallback to static READONLY_MENU_ATTRS
+  }
+}
+
+function assertPrincipalMatchesPlanner(
+  entry: StoredProposal,
+  params: ApplyPlannedChangeParams
+): void {
+  if (entry.plannedBy === undefined) {
+    return;
+  }
+  const callerPrincipalId = resolveActorMetadata(params.principal, params.actor)?.principal_id;
+  if (callerPrincipalId !== entry.plannedBy.principal_id) {
+    throw new SafeModeError(
+      'PROPOSAL_PRINCIPAL_MISMATCH',
+      `Proposal '${entry.proposalId}' was planned by principal '${entry.plannedBy.principal_id}' and cannot be applied by '${callerPrincipalId ?? 'anonymous'}'.`
+    );
+  }
+}
+
+function advanceSyntheticClock(baseNowMs: number, startedWallMs: number): number {
+  return baseNowMs + Math.max(0, Date.now() - startedWallMs);
+}
+
 export class MutationPlanner {
   private readonly proposals = new Map<string, StoredProposal>();
   private readonly pendingApproval = new Set<string>();
@@ -847,15 +909,23 @@ export class MutationPlanner {
 
   private async planSingleStepInternal(
     params: PlanNetworkChangeParams,
-    meta: ProposalMeta
+    meta: ProposalMeta,
+    startedWallMs: number
   ): Promise<Record<string, unknown>> {
     const single = assertSingleStepFields(params);
     const client = this.clients.getClient(params.router_id);
+    const writableAttrsByMenu = await loadLiveDeleteWritableAttrs(
+      this.schemaInspector,
+      client,
+      [single],
+      params.routeros_version
+    );
     const plan = await prepareRollbackPlan(client, {
       rosPath: single.rosPath,
       httpMethod: single.httpMethod,
       payload: single.payload,
       shortId: meta.shortId,
+      ...(writableAttrsByMenu.size > 0 ? { writableAttrsByMenu } : {}),
     });
     const schemaValidation = await validateStepsSchema(
       this.schemaInspector,
@@ -871,7 +941,7 @@ export class MutationPlanner {
         httpMethod: single.httpMethod,
         plan,
       },
-      meta.expiresAtMs - PROPOSAL_TTL_MS
+      advanceSyntheticClock(meta.expiresAtMs - PROPOSAL_TTL_MS, startedWallMs)
     );
     return {
       status: 'PLANNED',
@@ -914,29 +984,42 @@ export class MutationPlanner {
     return this.fetchRouterOsVersionSafe(client);
   }
 
+  private async resolveBlueprintBatchSteps(
+    params: PlanNetworkChangeParams,
+    client: MikrotikRestClient
+  ): Promise<ResolvedBatchSteps> {
+    const routerosVersion = await this.resolveBlueprintRouterOsVersion(
+      client,
+      params.blueprint!.name,
+      params.routeros_version
+    );
+    const compiled = compileChangeBlueprint(
+      params.blueprint!.name,
+      params.blueprint!.params,
+      routerosVersion !== undefined ? { routerosVersion } : undefined
+    );
+    return {
+      steps: compiled.steps,
+      blueprint: compiled.blueprint,
+      blueprintSummary: compiled.summary,
+      ...(routerosVersion !== undefined ? { routerosVersion } : {}),
+    };
+  }
+
   private async resolveBatchSteps(
     mode: 'multi_step' | 'blueprint',
     params: PlanNetworkChangeParams,
     client: MikrotikRestClient
   ): Promise<ResolvedBatchSteps> {
     if (mode === 'blueprint') {
-      const routerosVersion = await this.resolveBlueprintRouterOsVersion(
-        client,
-        params.blueprint!.name,
-        params.routeros_version
-      );
-      const compiled = compileChangeBlueprint(
-        params.blueprint!.name,
-        params.blueprint!.params,
-        routerosVersion !== undefined ? { routerosVersion } : undefined
-      );
-      return {
-        steps: compiled.steps,
-        blueprint: compiled.blueprint,
-        blueprintSummary: compiled.summary,
-      };
+      return this.resolveBlueprintBatchSteps(params, client);
     }
-    return { steps: (params.steps ?? []).map(normalizeStepInput) };
+    return {
+      steps: (params.steps ?? []).map(normalizeStepInput),
+      ...(params.routeros_version !== undefined
+        ? { routerosVersion: params.routeros_version }
+        : {}),
+    };
   }
 
   private storeMultiStepProposal(
@@ -947,6 +1030,7 @@ export class MutationPlanner {
       readonly blueprint?: BlueprintName;
       readonly execSteps: readonly MultiStepExecutionStep[];
       readonly rollbackPlan: BuiltMultiStepRollbackPlan;
+      readonly startedWallMs: number;
     }
   ): void {
     this.storeProposalWithQuota(
@@ -957,26 +1041,35 @@ export class MutationPlanner {
         steps: built.execSteps,
         combinedRollbackScript: built.rollbackPlan.combinedRollbackScript,
       },
-      meta.expiresAtMs - PROPOSAL_TTL_MS
+      advanceSyntheticClock(meta.expiresAtMs - PROPOSAL_TTL_MS, built.startedWallMs)
     );
   }
 
   private async planBatchInternal(
     mode: 'multi_step' | 'blueprint',
     params: PlanNetworkChangeParams,
-    meta: ProposalMeta
+    meta: ProposalMeta,
+    startedWallMs: number
   ): Promise<Record<string, unknown>> {
     const client = this.clients.getClient(params.router_id);
     const resolved = await this.resolveBatchSteps(mode, params, client);
+    const effectiveVersion = resolved.routerosVersion ?? params.routeros_version;
+    const writableAttrsByMenu = await loadLiveDeleteWritableAttrs(
+      this.schemaInspector,
+      client,
+      resolved.steps,
+      effectiveVersion
+    );
     const rollbackPlan = await prepareMultiStepRollbackPlan(client, {
       steps: resolved.steps,
       shortId: meta.shortId,
+      ...(writableAttrsByMenu.size > 0 ? { writableAttrsByMenu } : {}),
     });
     const schemaValidation = await validateStepsSchema(
       this.schemaInspector,
       client,
       rollbackPlan.steps,
-      params.routeros_version
+      effectiveVersion
     );
     enforceStrictSchemaIfRequested(params.strict_schema_validation, schemaValidation);
     const execSteps: MultiStepExecutionStep[] = rollbackPlan.steps.map((plan, idx) => ({
@@ -988,6 +1081,7 @@ export class MutationPlanner {
       ...(resolved.blueprint !== undefined ? { blueprint: resolved.blueprint } : {}),
       execSteps,
       rollbackPlan,
+      startedWallMs,
     });
     return {
       status: 'PLANNED',
@@ -1028,6 +1122,7 @@ export class MutationPlanner {
     params: PlanNetworkChangeParams,
     nowMs: number = Date.now()
   ): Promise<Record<string, unknown>> {
+    const startedWallMs = Date.now();
     this.assertWriteAuthorized(params.router_id, params.principal);
     this.validateOptionalPingTarget(params.verify_ping_target);
     const mode = detectPlanMode(params);
@@ -1035,9 +1130,14 @@ export class MutationPlanner {
     this.purgeExpired(nowMs);
     this.assertCapacity(meta.actor?.principal_id);
     if (mode === 'single_step') {
-      return await this.planSingleStepInternal(params, meta);
+      return await this.planSingleStepInternal(params, meta, startedWallMs);
     }
-    return await this.planBatchInternal(mode, params, meta);
+    return await this.planBatchInternal(mode, params, meta, startedWallMs);
+  }
+
+  close(): void {
+    this.proposals.clear();
+    this.pendingApproval.clear();
   }
 
   private resolveValidatedProposal(
@@ -1058,6 +1158,7 @@ export class MutationPlanner {
         'Confirmation code does not match proposal.'
       );
     }
+    assertPrincipalMatchesPlanner(entry, params);
     this.assertWriteAuthorized(entry.routerId, params.principal);
     return entry;
   }
@@ -1108,8 +1209,9 @@ export class MutationPlanner {
     params: ApplyPlannedChangeParams,
     nowMs: number = Date.now()
   ): Promise<Record<string, unknown>> {
-    const entry = this.resolveValidatedProposal(params, nowMs);
     const safemodeSeconds = params.safemode_seconds ?? 60;
+    assertValidSafemodeSeconds(safemodeSeconds);
+    const entry = this.resolveValidatedProposal(params, nowMs);
     if (params.dry_run === true) {
       return buildDryRunResponse(entry, safemodeSeconds);
     }
@@ -1122,12 +1224,12 @@ export class MutationPlanner {
         params.requestHumanApproval,
         buildApprovalSummary(entry, safemodeSeconds)
       );
-      const effectiveConsumeNowMs = nowMs + Math.max(0, Date.now() - approvalStartWallMs);
-      this.consumeProposalAtomically(entry.proposalId, effectiveConsumeNowMs);
       const appliedBy = resolveActorMetadata(params.principal, params.actor);
-      return await this.withRouterLock(entry.routerId, () =>
-        this.executeProposalMutation(entry, safemodeSeconds, approval, appliedBy)
-      );
+      return await this.withRouterLock(entry.routerId, () => {
+        const effectiveConsumeNowMs = advanceSyntheticClock(nowMs, approvalStartWallMs);
+        this.consumeProposalAtomically(entry.proposalId, effectiveConsumeNowMs);
+        return this.executeProposalMutation(entry, safemodeSeconds, approval, appliedBy);
+      });
     } finally {
       this.pendingApproval.delete(entry.proposalId);
     }
@@ -1138,6 +1240,12 @@ export class MutationPlanner {
     options: PlanCisRemediationOptions
   ): Promise<CisAuditReport> {
     if (options.audit_report !== undefined) {
+      if (options.audit_report.router_id !== routerId) {
+        throw new SafeModeError(
+          'AUDIT_REPORT_ROUTER_MISMATCH',
+          `Provided audit_report belongs to router '${options.audit_report.router_id}', not target router '${routerId}'.`
+        );
+      }
       return options.audit_report;
     }
     return await runCisAudit(this.clients.getClient(routerId), options.profile ?? 'all');
@@ -1208,6 +1316,16 @@ export class MutationPlanner {
     );
     return this.withRouterLock(params.router_id, async () => {
       const client = this.clients.getClient(params.router_id);
+      const currentSessions = await client.print<Record<string, unknown>>('ppp/active', {
+        query: [`=name=${params.pppoe_username}`],
+      });
+      const stillMatches = currentSessions.some((row) => row['.id'] === sessionId);
+      if (!stillMatches) {
+        throw new SafeModeError(
+          'SESSION_CHANGED_OR_GONE',
+          `PPPoE session '${sessionId}' for '${params.pppoe_username}' changed or disconnected before approval completed.`
+        );
+      }
       await client.delete(`ppp/active/${sessionId}`);
       return buildDisconnectResponse(params, sessionId, sessionsCount, {
         ...(actor !== undefined ? { actor } : {}),

@@ -130,8 +130,12 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
     expect(html).toContain('data-node-box="R1" transform="translate(298,24)"');
     expect(html).toContain('data-node-box="R2" transform="translate(572,24)"');
     expect(html).toContain('data-node-box="R3" transform="translate(24,152)"');
-    expect(html).toContain('width="232" height="76" rx="8" fill="#1e293b" stroke="#38bdf8"');
-    expect(html).toContain('width="232" height="76" rx="8" fill="#0f172a" stroke="#94a3b8"');
+    expect(html).toContain(
+      'width="232" height="76" rx="8" fill="var(--svg-node-fill)" stroke="#38bdf8"'
+    );
+    expect(html).toContain(
+      'width="232" height="76" rx="8" fill="var(--svg-ext-fill)" stroke="#94a3b8"'
+    );
     // Straight <line> from R0(140,62) -> R1(414,62) with PoE style
     expect(html).toContain(
       '<line x1="140" y1="62" x2="414" y2="62" stroke="#38bdf8" stroke-width="2.5">'
@@ -665,6 +669,7 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
         '.id': '*1',
         chain: 'prerouting',
         action: 'drop',
+        'src-address-list': 'martians',
         comment: 'Drop martian ingress',
         disabled: 'false',
       },
@@ -753,14 +758,15 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
         shortId: 'abcd1234',
       })
     ).rejects.toThrow();
-    // Logging/action without name falls back to comment tag; with name uses find name="..."
-    const logActNoName = await prepareRollbackPlan(client, {
-      rosPath: 'system/logging/action',
-      httpMethod: 'PUT',
-      payload: { target: 'remote', remote: '198.51.100.10' },
-      shortId: 'abcd1234',
-    });
-    expect(logActNoName.rollbackScript).toContain('comment~"mcp-sm:abcd1234"');
+    // Logging/action without name fails closed (no comment attribute on /system/logging/action)
+    await expect(
+      prepareRollbackPlan(client, {
+        rosPath: 'system/logging/action',
+        httpMethod: 'PUT',
+        payload: { target: 'remote', remote: '198.51.100.10' },
+        shortId: 'abcd1234',
+      })
+    ).rejects.toMatchObject({ code: 'MISSING_LOGGING_ACTION_NAME' });
 
     const logActNamed = await prepareRollbackPlan(client, {
       rosPath: 'system/logging/action',
@@ -788,7 +794,7 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
       shortId: 'abcd1234',
     });
     expect(logRuleFull.rollbackScript).toContain(
-      '/system/logging remove [find prefix~"mcp-sm:abcd1234"]'
+      '/system/logging remove [find prefix~"mcp-sm:abcd1234\\\\]"]'
     );
 
     // Leading/trailing slashes normalized + mixed set/unset PATCH generates BOTH set and unset in rollback

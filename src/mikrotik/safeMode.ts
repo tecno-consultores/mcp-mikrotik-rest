@@ -3,8 +3,10 @@
 
 import * as net from 'node:net';
 import {
+  BGP_COMMUNITY_ALLOWLIST,
   hasControlCharacters,
   isSecretKey,
+  normalizeSecretKey,
   REDACTED_VALUE,
   redactErrorMessage,
 } from '../security/redactor.js';
@@ -128,9 +130,39 @@ export const READONLY_RUNTIME_ATTRS: ReadonlySet<string> = new Set([
 
 export const READONLY_MENU_ATTRS: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
   'interface/wireguard': new Set(['public-key']),
+  'interface/vlan': new Set(['mac-address', 'arp-timeout', 'running']),
+  'interface/bridge/port': new Set([
+    'role',
+    'edge-port',
+    'point-to-point-port',
+    'external-fdb-status',
+    'sending-rstp',
+    'learning',
+    'forwarding',
+    'hw-offload-group',
+    'status',
+    'designated-bridge',
+    'designated-port-number',
+    'designated-cost',
+    'root-path-cost',
+  ]),
+  'ip/dhcp-server/lease': new Set([
+    'status',
+    'host-name',
+    'active-address',
+    'active-mac-address',
+    'active-client-id',
+    'active-server',
+    'agent-circuit-id',
+    'agent-remote-id',
+    'radius',
+    'blocked',
+  ]),
   'ip/route': new Set(['local-address', 'connect']),
   'ipv6/route': new Set(['local-address', 'connect']),
 });
+
+const UNSET_FALLBACK_EMPTY_MENUS: ReadonlySet<string> = new Set(['ip/service']);
 
 const BARE_FLAG_MENU_ATTRS: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
   'ip/route': new Set(['blackhole']),
@@ -310,8 +342,16 @@ function isForbiddenScriptAttr(key: string): boolean {
   return FORBIDDEN_SCRIPT_PAYLOAD_ATTRS.has(norm) || FORBIDDEN_SCRIPT_ATTR_RE.test(norm);
 }
 
-function assertNotSensitiveRollbackAttr(key: string): void {
-  if (isSecretKey(key)) {
+function isRoutingCommunityMenu(menuPath: string): boolean {
+  return menuPath.startsWith('routing/') || menuPath === 'ip/route' || menuPath === 'ipv6/route';
+}
+
+function isAllowedRoutingCommunityAttr(key: string, menuPath: string): boolean {
+  return isRoutingCommunityMenu(menuPath) && BGP_COMMUNITY_ALLOWLIST.has(normalizeSecretKey(key));
+}
+
+function assertNotSensitiveRollbackAttr(key: string, menuPath: string): void {
+  if (isSecretKey(key) && !isAllowedRoutingCommunityAttr(key, menuPath)) {
     throw new SafeModeError(
       'SENSITIVE_ROLLBACK_BLOCKED',
       `Refusing to serialize sensitive attribute '${key}' into RouterOS Safe Mode rollback scheduler on-event.`
@@ -540,23 +580,26 @@ function formatTargetSelector(target: ParsedMutationTarget): string {
   return target.isSingleton ? '' : `[find .id="${escapeRouterOsCliValue(target.itemId!)}"] `;
 }
 
+function usesEmptyStringSetFallback(target: ParsedMutationTarget): boolean {
+  return target.isSingleton || UNSET_FALLBACK_EMPTY_MENUS.has(target.menuPath);
+}
+
 function classifyUpdateRollbackKey(
   target: ParsedMutationTarget,
   before: Record<string, unknown>,
   key: string
 ): { readonly kind: 'set' | 'unset'; readonly token: string } {
   assertValidAttrKey(key);
-  assertNotSensitiveRollbackAttr(key);
+  assertNotSensitiveRollbackAttr(key, target.menuPath);
   if (Object.hasOwn(before, key) && before[key] !== undefined) {
     return { kind: 'set', token: formatUpdateRestoreToken(target.menuPath, key, before[key]) };
   }
   if (isBareFlagMenuAttr(target.menuPath, key)) {
     return { kind: 'set', token: `${key}=no` };
   }
-  if (target.isSingleton) {
-    return { kind: 'set', token: formatCliAttrPair(key, '') };
-  }
-  return { kind: 'unset', token: key };
+  return usesEmptyStringSetFallback(target)
+    ? { kind: 'set', token: formatCliAttrPair(key, '') }
+    : { kind: 'unset', token: key };
 }
 
 function buildUpdateRollbackCli(
@@ -618,12 +661,16 @@ function mergeSafeModeMarker(existing: string, shortId: string): string {
   return merged;
 }
 
-function tryBuildLoggingActionRollback(
-  payload: Record<string, unknown>
-): { readonly rollbackScript: string; readonly enrichedPayload: Record<string, unknown> } | null {
+function tryBuildLoggingActionRollback(payload: Record<string, unknown>): {
+  readonly rollbackScript: string;
+  readonly enrichedPayload: Record<string, unknown>;
+} {
   const name = readTrimmedStr(payload, 'name');
   if (name.length === 0) {
-    return null;
+    throw new SafeModeError(
+      'MISSING_LOGGING_ACTION_NAME',
+      "Creating '/system/logging/action' requires a non-empty 'name' attribute for deterministic Safe Mode rollback."
+    );
   }
   return {
     rollbackScript: `/system/logging/action remove [find name="${escapeRouterOsCliValue(name)}"]`,
@@ -639,7 +686,7 @@ function tryBuildLoggingRuleRollback(
     return null;
   }
   const mergedPrefix = mergeSafeModeMarker(readTrimmedStr(payload, 'prefix'), shortId);
-  const token = escapeRouterOsCliValue(`mcp-sm:${shortId}`);
+  const token = escapeRouterOsCliValue(`mcp-sm:${shortId}\\]`);
   return {
     rollbackScript: `/system/logging remove [find prefix~"${token}"]`,
     enrichedPayload: { ...payload, prefix: mergedPrefix },
@@ -678,7 +725,7 @@ function buildCreateRollbackCli(
   }
   assertCommentCreateSupported(target.menuPath);
   const mergedComment = mergeSafeModeMarker(readTrimmedStr(payload, 'comment'), shortId);
-  const token = escapeRouterOsCliValue(`mcp-sm:${shortId}`);
+  const token = escapeRouterOsCliValue(`mcp-sm:${shortId}\\]`);
   return {
     rollbackScript: `/${target.menuPath} remove [find comment~"${token}"]`,
     enrichedPayload: { ...payload, comment: mergedComment },
@@ -689,8 +736,31 @@ function isNonEmptyAttrValue(value: unknown): boolean {
   return value !== undefined && value !== '';
 }
 
-function isWritableDeleteAttr(menuPath: string, key: string, value: unknown): boolean {
-  if (isReadonlyAttr(menuPath, key) || isForbiddenScriptAttr(key) || !isValidAttrKey(key)) {
+function isPermittedBySchemaAllowlist(
+  key: string,
+  writableAttrs: ReadonlySet<string> | undefined
+): boolean {
+  return writableAttrs === undefined || writableAttrs.size === 0 || writableAttrs.has(key);
+}
+
+function isAllowedDeleteAttrKey(
+  menuPath: string,
+  key: string,
+  writableAttrs: ReadonlySet<string> | undefined
+): boolean {
+  if (isReadonlyAttr(menuPath, key) || isForbiddenScriptAttr(key)) {
+    return false;
+  }
+  return isValidAttrKey(key) && isPermittedBySchemaAllowlist(key, writableAttrs);
+}
+
+function isWritableDeleteAttr(
+  menuPath: string,
+  key: string,
+  value: unknown,
+  writableAttrs?: ReadonlySet<string>
+): boolean {
+  if (!isAllowedDeleteAttrKey(menuPath, key, writableAttrs)) {
     return false;
   }
   return isBareFlagMenuAttr(menuPath, key)
@@ -706,14 +776,8 @@ function isRouterOsId(value: unknown): value is string {
   return typeof value === 'string' && ROUTEROS_ID_RE.test(value);
 }
 
-function isSurvivingNextId(
-  candidate: unknown,
-  excludedIds?: ReadonlySet<string>
-): candidate is string {
-  if (!isRouterOsId(candidate)) {
-    return false;
-  }
-  return excludedIds === undefined || !excludedIds.has(candidate);
+function isSurvivingNextId(normId: string, excludedIds?: ReadonlySet<string>): boolean {
+  return excludedIds === undefined || !excludedIds.has(normId);
 }
 
 interface OrderedDeleteAnchor {
@@ -723,6 +787,14 @@ interface OrderedDeleteAnchor {
   readonly uniqueBeforeComment?: string;
 }
 
+function readStaticAnchorId(row: Record<string, unknown>): string | null {
+  if (parseRouterOsBool(row.dynamic)) {
+    return null;
+  }
+  const rawId = row['.id'];
+  return isRouterOsId(rawId) ? normalizeRouterOsId(rawId) : null;
+}
+
 function collectCandidateAnchors(
   rows: readonly Record<string, unknown>[],
   startIndex: number,
@@ -730,11 +802,10 @@ function collectCandidateAnchors(
 ): { readonly placeBeforeId?: string; readonly candidates: readonly string[] } {
   const candidates: string[] = [];
   for (let i = startIndex + 1; i < rows.length; i += 1) {
-    const rawId = rows[i]?.['.id'];
-    if (!isRouterOsId(rawId)) {
+    const normId = readStaticAnchorId(rows[i]!);
+    if (normId === null) {
       continue;
     }
-    const normId = normalizeRouterOsId(rawId);
     candidates.push(normId);
     if (isSurvivingNextId(normId, excludedIds)) {
       return { placeBeforeId: normId, candidates };
@@ -787,7 +858,7 @@ async function resolveOrderedDeleteAnchor(
     return {};
   }
   const rows = await client.print<Record<string, unknown>>(target.menuPath, {
-    proplist: ['.id', 'comment'],
+    proplist: ['.id', 'comment', 'dynamic'],
   });
   const idx = findRowIndexByRouterOsId(rows, target.itemId);
   if (idx === -1) {
@@ -800,12 +871,29 @@ async function resolveOrderedDeleteAnchor(
   );
 }
 
-function buildBaseDeleteAddCli(
+function assertNoNonEmptyScriptAttrsOnDelete(
   target: ParsedMutationTarget,
   before: Record<string, unknown>
+): void {
+  const scriptKey = Object.entries(before).find(
+    ([k, v]) => isForbiddenScriptAttr(k) && isNonEmptyAttrValue(v)
+  )?.[0];
+  if (scriptKey !== undefined) {
+    throw new SafeModeError(
+      'NON_RECONSTRUCTIBLE_DELETE',
+      `Refusing DELETE on '${target.itemId ?? target.menuPath}': non-empty script attribute '${scriptKey}' cannot be reconstructed safely during Safe Mode rollback.`
+    );
+  }
+}
+
+function buildBaseDeleteAddCli(
+  target: ParsedMutationTarget,
+  before: Record<string, unknown>,
+  writableAttrs?: ReadonlySet<string>
 ): string {
+  assertNoNonEmptyScriptAttrsOnDelete(target, before);
   const writableEntries = Object.entries(before).filter(([k, v]) =>
-    isWritableDeleteAttr(target.menuPath, k, v)
+    isWritableDeleteAttr(target.menuPath, k, v, writableAttrs)
   );
   if (writableEntries.length === 0) {
     throw new SafeModeError(
@@ -814,7 +902,7 @@ function buildBaseDeleteAddCli(
     );
   }
   for (const [key] of writableEntries) {
-    assertNotSensitiveRollbackAttr(key);
+    assertNotSensitiveRollbackAttr(key, target.menuPath);
   }
   const attrs = writableEntries.map(([k, v]) => formatDeleteAttr(target.menuPath, k, v));
   return `/${target.menuPath} add ${attrs.join(' ')}`;
@@ -873,10 +961,15 @@ function buildDeleteRollbackCli(
   target: ParsedMutationTarget,
   before: Record<string, unknown>,
   anchor: OrderedDeleteAnchor,
-  isMultiOrderedDelete: boolean
+  opts: { readonly isMultiOrderedDelete: boolean; readonly writableAttrs?: ReadonlySet<string> }
 ): string {
-  const baseAdd = buildBaseDeleteAddCli(target, before);
-  const innerCmd = buildDeleteInnerAddCli(target.menuPath, baseAdd, anchor, isMultiOrderedDelete);
+  const baseAdd = buildBaseDeleteAddCli(target, before, opts.writableAttrs);
+  const innerCmd = buildDeleteInnerAddCli(
+    target.menuPath,
+    baseAdd,
+    anchor,
+    opts.isMultiOrderedDelete
+  );
   if (target.itemId === undefined) {
     return innerCmd;
   }
@@ -896,6 +989,8 @@ export interface BuiltRollbackPlan {
   readonly placeBeforeId?: string;
   readonly originalChainIndex?: number;
   readonly candidatePlaceBeforeIds?: readonly string[];
+  readonly originalLoggingPrefix?: string;
+  readonly writableAttrs?: readonly string[];
 }
 
 export interface SafeModeStepInput {
@@ -1028,17 +1123,28 @@ function buildEffectiveMutationPayload(
   return copy;
 }
 
+function isMultiOrderedChainDelete(
+  menuPath: string,
+  excludedIds: ReadonlySet<string> | undefined
+): boolean {
+  return ORDERED_CHAIN_MENUS.has(menuPath) && (excludedIds?.size ?? 0) >= 2;
+}
+
 async function buildDeletePlanResult(
   client: MikrotikRestClient,
   target: ParsedMutationTarget,
   before: Record<string, unknown>,
-  excludedIds?: ReadonlySet<string>
+  opts: {
+    readonly excludedIds?: ReadonlySet<string>;
+    readonly writableAttrs?: ReadonlySet<string>;
+  } = {}
 ): Promise<{ readonly rollbackScript: string; readonly anchor: OrderedDeleteAnchor }> {
   assertWritableTargetNotDynamic(before, target);
-  const anchor = await resolveOrderedDeleteAnchor(client, target, before, excludedIds);
-  const isMultiOrderedDelete =
-    ORDERED_CHAIN_MENUS.has(target.menuPath) && (excludedIds?.size ?? 0) >= 2;
-  const rollbackScript = buildDeleteRollbackCli(target, before, anchor, isMultiOrderedDelete);
+  const anchor = await resolveOrderedDeleteAnchor(client, target, before, opts.excludedIds);
+  const rollbackScript = buildDeleteRollbackCli(target, before, anchor, {
+    isMultiOrderedDelete: isMultiOrderedChainDelete(target.menuPath, opts.excludedIds),
+    ...(opts.writableAttrs !== undefined ? { writableAttrs: opts.writableAttrs } : {}),
+  });
   return { rollbackScript, anchor };
 }
 
@@ -1054,6 +1160,28 @@ function formatAnchorPlanFields(anchor: OrderedDeleteAnchor): Partial<BuiltRollb
   };
 }
 
+function buildDeletePlanLookupOpts(
+  menuPath: string,
+  deletedIdsByMenu?: ReadonlyMap<string, ReadonlySet<string>>,
+  writableAttrsByMenu?: ReadonlyMap<string, ReadonlySet<string>>
+): {
+  readonly excludedIds?: ReadonlySet<string>;
+  readonly writableAttrs?: ReadonlySet<string>;
+} {
+  const excludedIds = deletedIdsByMenu?.get(menuPath);
+  const writableAttrs = writableAttrsByMenu?.get(menuPath);
+  return {
+    ...(excludedIds !== undefined ? { excludedIds } : {}),
+    ...(writableAttrs !== undefined ? { writableAttrs } : {}),
+  };
+}
+
+function optionalWritableAttrsField(
+  writableAttrs: ReadonlySet<string> | undefined
+): Partial<BuiltRollbackPlan> {
+  return writableAttrs !== undefined ? { writableAttrs: [...writableAttrs] } : {};
+}
+
 async function prepareNonCreatePlan(
   client: MikrotikRestClient,
   target: ParsedMutationTarget,
@@ -1061,6 +1189,7 @@ async function prepareNonCreatePlan(
     readonly httpMethod: MutationHttpMethod;
     readonly payload: Record<string, unknown>;
     readonly deletedIdsByMenu?: ReadonlyMap<string, ReadonlySet<string>>;
+    readonly writableAttrsByMenu?: ReadonlyMap<string, ReadonlySet<string>>;
   }
 ): Promise<BuiltRollbackPlan> {
   const fetchPath = target.isSingleton ? target.menuPath : `${target.menuPath}/${target.itemId!}`;
@@ -1071,18 +1200,55 @@ async function prepareNonCreatePlan(
     const rollbackScript = buildUpdateRollbackCli(target, before, input.payload);
     return { target, beforeState: sanitizedBefore, effectivePayload, rollbackScript };
   }
-  const del = await buildDeletePlanResult(
-    client,
-    target,
-    before,
-    input.deletedIdsByMenu?.get(target.menuPath)
+  const lookupOpts = buildDeletePlanLookupOpts(
+    target.menuPath,
+    input.deletedIdsByMenu,
+    input.writableAttrsByMenu
   );
+  const del = await buildDeletePlanResult(client, target, before, lookupOpts);
   return {
     target,
     beforeState: sanitizedBefore,
     effectivePayload,
     rollbackScript: del.rollbackScript,
     ...formatAnchorPlanFields(del.anchor),
+    ...optionalWritableAttrsField(lookupOpts.writableAttrs),
+  };
+}
+
+async function assertLoggingActionNameNotExists(
+  client: MikrotikRestClient,
+  payload: Record<string, unknown>
+): Promise<void> {
+  const name = readTrimmedStr(payload, 'name');
+  const existing = await client.print<Record<string, unknown>>('system/logging/action', {
+    proplist: ['.id', 'name'],
+  });
+  if (existing.some((row) => readTrimmedStr(row, 'name') === name)) {
+    throw new SafeModeError(
+      'ACTION_NAME_ALREADY_EXISTS',
+      `Logging action '${name}' already exists in /system/logging/action; choose a distinct action_name to preserve Safe Mode rollback isolation.`
+    );
+  }
+}
+
+async function prepareCreateRollbackPlan(
+  client: MikrotikRestClient,
+  target: ParsedMutationTarget,
+  payload: Record<string, unknown>,
+  shortId: string
+): Promise<BuiltRollbackPlan> {
+  const created = buildCreateRollbackCli(target, payload, shortId);
+  if (target.menuPath === 'system/logging/action') {
+    await assertLoggingActionNameNotExists(client, payload);
+  }
+  const isLoggingRule = target.menuPath === 'system/logging';
+  return {
+    target,
+    beforeState: null,
+    effectivePayload: created.enrichedPayload,
+    rollbackScript: created.rollbackScript,
+    ...(isLoggingRule ? { originalLoggingPrefix: readTrimmedStr(payload, 'prefix') } : {}),
   };
 }
 
@@ -1093,23 +1259,21 @@ async function prepareSingleRollbackPlan(
     readonly httpMethod: MutationHttpMethod;
     readonly payload: Record<string, unknown>;
     readonly shortId: string;
+    readonly writableAttrsByMenu?: ReadonlyMap<string, ReadonlySet<string>>;
   },
   deletedIdsByMenu?: ReadonlyMap<string, ReadonlySet<string>>
 ): Promise<BuiltRollbackPlan> {
   const target = validateMutationTarget(input.rosPath, input.httpMethod, input.payload);
   if (target.effectiveOp === 'create') {
-    const created = buildCreateRollbackCli(target, input.payload, input.shortId);
-    return {
-      target,
-      beforeState: null,
-      effectivePayload: created.enrichedPayload,
-      rollbackScript: created.rollbackScript,
-    };
+    return prepareCreateRollbackPlan(client, target, input.payload, input.shortId);
   }
   return prepareNonCreatePlan(client, target, {
     httpMethod: input.httpMethod,
     payload: input.payload,
     ...(deletedIdsByMenu !== undefined ? { deletedIdsByMenu } : {}),
+    ...(input.writableAttrsByMenu !== undefined
+      ? { writableAttrsByMenu: input.writableAttrsByMenu }
+      : {}),
   });
 }
 
@@ -1120,13 +1284,14 @@ export async function prepareRollbackPlan(
     readonly httpMethod: MutationHttpMethod;
     readonly payload: Record<string, unknown>;
     readonly shortId: string;
+    readonly writableAttrsByMenu?: ReadonlyMap<string, ReadonlySet<string>>;
   }
 ): Promise<BuiltRollbackPlan> {
   return prepareSingleRollbackPlan(client, input);
 }
 
 function buildStepShortId(baseShortId: string, stepIndex: number): string {
-  const suffix = `-s${stepIndex + 1}`;
+  const suffix = `-s${String(stepIndex + 1).padStart(2, '0')}`;
   const maxBaseLen = 32 - suffix.length;
   return `${baseShortId.slice(0, maxBaseLen)}${suffix}`;
 }
@@ -1153,7 +1318,11 @@ function collectBatchDeletedIdsByMenu(
 
 export async function prepareMultiStepRollbackPlan(
   client: MikrotikRestClient,
-  input: { readonly steps: readonly SafeModeStepInput[]; readonly shortId: string }
+  input: {
+    readonly steps: readonly SafeModeStepInput[];
+    readonly shortId: string;
+    readonly writableAttrsByMenu?: ReadonlyMap<string, ReadonlySet<string>>;
+  }
 ): Promise<BuiltMultiStepRollbackPlan> {
   assertValidMultiStepCount(input.steps.length);
   assertValidShortId(input.shortId);
@@ -1163,7 +1332,13 @@ export async function prepareMultiStepRollbackPlan(
     const step = input.steps[i]!;
     const stepPlan = await prepareSingleRollbackPlan(
       client,
-      { ...step, shortId: buildStepShortId(input.shortId, i) },
+      {
+        ...step,
+        shortId: buildStepShortId(input.shortId, i),
+        ...(input.writableAttrsByMenu !== undefined
+          ? { writableAttrsByMenu: input.writableAttrsByMenu }
+          : {}),
+      },
       deletedIdsByMenu
     );
     builtSteps.push(stepPlan);
@@ -1282,11 +1457,17 @@ interface VerifiedSafeModeOutcome {
 
 const NON_DEFINITIVE_CLIENT_STATUSES = new Set([408, 429]);
 
+function isDefinitive4xxStatus(status: number): boolean {
+  return status >= 400 && status < 500 && !NON_DEFINITIVE_CLIENT_STATUSES.has(status);
+}
+
 function isDefinitiveClientRejection(err: unknown): boolean {
   if (!(err instanceof MikrotikRestError) || err.status === undefined) {
     return false;
   }
-  return err.status >= 400 && err.status < 500 && !NON_DEFINITIVE_CLIENT_STATUSES.has(err.status);
+  return (
+    isDefinitive4xxStatus(err.status) || (err.status === 500 && err.code === 'INSUFFICIENT_POLICY')
+  );
 }
 
 function makeRollbackTriggeredError(
@@ -1361,7 +1542,7 @@ async function applyArmedMutation(
   }
 }
 
-function assertValidSafemodeSeconds(seconds: number): void {
+export function assertValidSafemodeSeconds(seconds: number): void {
   if (!Number.isInteger(seconds) || seconds < 10 || seconds > 300) {
     throw new SafeModeError(
       'INVALID_SAFEMODE_WINDOW',
@@ -1419,6 +1600,43 @@ async function withSafeModeSpan<T>(
   }
 }
 
+function needsLoggingPrefixStrip(plan: BuiltRollbackPlan): boolean {
+  return (
+    plan.target.effectiveOp === 'create' &&
+    plan.target.menuPath === 'system/logging' &&
+    plan.originalLoggingPrefix !== undefined
+  );
+}
+
+async function stripSingleLoggingPrefixBestEffort(
+  client: MikrotikRestClient,
+  plan: BuiltRollbackPlan,
+  result: unknown
+): Promise<void> {
+  if (!needsLoggingPrefixStrip(plan)) {
+    return;
+  }
+  try {
+    const itemId =
+      extractCreatedItemId(result) ??
+      (await resolveLoggingRuleCompensationId(client, plan.effectivePayload));
+    await client.patch(`system/logging/${itemId}`, { prefix: plan.originalLoggingPrefix });
+  } catch {
+    // Best-effort post-disarm cleanup so SIEM logs stay clean
+  }
+}
+
+async function stripAppliedLoggingPrefixesBestEffort(
+  client: MikrotikRestClient,
+  items: readonly { readonly plan: BuiltRollbackPlan; readonly result: unknown }[]
+): Promise<void> {
+  await runWithoutRequestAbortSignal(async () => {
+    for (const item of items) {
+      await stripSingleLoggingPrefixBestEffort(client, item.plan, item.result);
+    }
+  });
+}
+
 export async function executeSafeModeMutation(
   client: MikrotikRestClient,
   options: {
@@ -1437,13 +1655,13 @@ export async function executeSafeModeMutation(
   }
   return withSafeModeSpan(client, 1, async () => {
     const schedulerName = `mcp-safemode-${options.shortId}`;
+    const armedAtMs = Date.now();
     const armed = await armRollbackScheduler(
       client,
       schedulerName,
       options.plan.rollbackScript,
       options.safemodeSeconds
     );
-    const armedAtMs = Date.now();
     const ref: ArmedSchedulerRef = {
       schedulerName,
       schedulerId: armed.schedulerId,
@@ -1460,6 +1678,9 @@ export async function executeSafeModeMutation(
         ? { maxVerifyTimeoutMs: options.maxVerifyTimeoutMs }
         : {}),
     });
+    await stripAppliedLoggingPrefixesBestEffort(client, [
+      { plan: options.plan, result: mutationResult },
+    ]);
     return {
       status: 'APPLIED_AND_VERIFIED',
       scheduler_name: ref.schedulerName,
@@ -1669,11 +1890,12 @@ function formatRestDeleteAttrValue(menuPath: string, key: string, value: unknown
 function buildDeleteRestorePayload(
   menuPath: string,
   before: Record<string, unknown>,
-  placeBeforeId?: string
+  placeBeforeId?: string,
+  writableAttrs?: ReadonlySet<string>
 ): Record<string, unknown> {
   const payload: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(before)) {
-    if (isWritableDeleteAttr(menuPath, key, val)) {
+    if (isWritableDeleteAttr(menuPath, key, val, writableAttrs)) {
       payload[key] = formatRestDeleteAttrValue(menuPath, key, val);
     }
   }
@@ -1712,7 +1934,13 @@ async function compensateDeleteStep(
     throw new Error('Missing beforeState for delete compensation.');
   }
   const placeBeforeId = await resolveLiveDeleteCompensationAnchor(client, record);
-  const payload = buildDeleteRestorePayload(record.plan.target.menuPath, before, placeBeforeId);
+  const writableSet = record.plan.writableAttrs ? new Set(record.plan.writableAttrs) : undefined;
+  const payload = buildDeleteRestorePayload(
+    record.plan.target.menuPath,
+    before,
+    placeBeforeId,
+    writableSet
+  );
   await client.postCommand(`${record.plan.target.menuPath}/add`, payload);
 }
 
@@ -1744,23 +1972,55 @@ async function tryCompensateOneStep(
   }
 }
 
+function computeLifoCleanupBudgetMs(ref: ArmedSchedulerRef, stepsCount: number): number {
+  const remainingMs = Math.max(5_000, ref.safemodeSeconds * 1000 - (Date.now() - ref.armedAtMs));
+  const proportionalMs = Math.max(15_000, stepsCount * 5_000);
+  return Math.min(proportionalMs, remainingMs);
+}
+
 async function compensateAppliedStepsLifo(
   client: MikrotikRestClient,
-  appliedSteps: readonly AppliedStepRecord[]
-): Promise<{ readonly compensatedCount: number; readonly failures: CompensationFailure[] }> {
+  appliedSteps: readonly AppliedStepRecord[],
+  ref: ArmedSchedulerRef
+): Promise<{
+  readonly compensatedCount: number;
+  readonly failures: CompensationFailure[];
+  readonly uncompensatedSteps: readonly AppliedStepRecord[];
+}> {
+  const budgetMs = computeLifoCleanupBudgetMs(ref, appliedSteps.length);
   return runWithoutRequestAbortSignal(async () => {
     let compensatedCount = 0;
     const failures: CompensationFailure[] = [];
+    const uncompensatedSteps: AppliedStepRecord[] = [];
     for (const rec of orderLifoWithAscendingOrderedDeletes(appliedSteps, (r) => r.plan)) {
       const failure = await tryCompensateOneStep(client, rec);
       if (failure === null) {
         compensatedCount += 1;
       } else {
         failures.push(failure);
+        uncompensatedSteps.push(rec);
       }
     }
-    return { compensatedCount, failures };
-  });
+    return { compensatedCount, failures, uncompensatedSteps };
+  }, budgetMs);
+}
+
+async function updateSchedulerForUncompensatedBestEffort(
+  client: MikrotikRestClient,
+  ref: ArmedSchedulerRef,
+  uncompensatedSteps: readonly AppliedStepRecord[]
+): Promise<void> {
+  const remainingScript = buildLifoRollbackScript(uncompensatedSteps.map((s) => s.plan));
+  const selfClean = `/system/scheduler remove [find name="${escapeRouterOsCliValue(ref.schedulerName)}"]`;
+  try {
+    await runWithoutRequestAbortSignal(() =>
+      client.patch(`system/scheduler/${ref.schedulerId}`, {
+        'on-event': `${remainingScript}; ${selfClean}`,
+      })
+    );
+  } catch {
+    // Best-effort narrowing of armed scheduler after partial REST compensation
+  }
 }
 
 async function handleMultiStepClientRejection(
@@ -1776,8 +2036,11 @@ async function handleMultiStepClientRejection(
     await disarmSchedulerBestEffort(client, ctx.ref.schedulerId);
     throw ctx.triggerError;
   }
-  const comp = await compensateAppliedStepsLifo(client, ctx.appliedSteps);
+  const comp = await compensateAppliedStepsLifo(client, ctx.appliedSteps, ctx.ref);
   if (comp.failures.length > 0) {
+    if (comp.compensatedCount > 0) {
+      await updateSchedulerForUncompensatedBestEffort(client, ctx.ref, comp.uncompensatedSteps);
+    }
     throw makeRollbackTriggeredError(
       `Multi-step mutation rejected at step ${ctx.failedStepIndex + 1} and REST compensation was incomplete`,
       ctx.triggerError,
@@ -1877,13 +2140,13 @@ export async function executeMultiStepSafeMode(
   }
   return withSafeModeSpan(client, options.steps.length, async () => {
     const schedulerName = `mcp-safemode-${options.shortId}`;
+    const armedAtMs = Date.now();
     const armed = await armRollbackScheduler(
       client,
       schedulerName,
       options.combinedRollbackScript,
       options.safemodeSeconds
     );
-    const armedAtMs = Date.now();
     const ref: ArmedSchedulerRef = {
       schedulerName,
       schedulerId: armed.schedulerId,
@@ -1900,6 +2163,7 @@ export async function executeMultiStepSafeMode(
         ? { maxVerifyTimeoutMs: options.maxVerifyTimeoutMs }
         : {}),
     });
+    await stripAppliedLoggingPrefixesBestEffort(client, appliedSteps);
     return {
       status: 'APPLIED_AND_VERIFIED',
       scheduler_name: ref.schedulerName,

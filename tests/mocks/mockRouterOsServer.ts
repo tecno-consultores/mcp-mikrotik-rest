@@ -396,6 +396,11 @@ function tokenizeCliArgs(input: string): string[] {
   return tokens;
 }
 
+function matchTildePattern(haystack: string, pattern: string): boolean {
+  const literal = pattern.endsWith('\\]') ? `${pattern.slice(0, -2)}]` : pattern;
+  return haystack.includes(literal);
+}
+
 function matchFindExpression(row: MockRow, findExpr: string): boolean {
   const inner = findExpr
     .replace(/^\[find\s+/i, '')
@@ -405,7 +410,7 @@ function matchFindExpression(row: MockRow, findExpr: string): boolean {
   if (tildeMatch) {
     const key = tildeMatch[1]!;
     const pattern = unescapeRouterOsValue(tildeMatch[2]!);
-    return asStr(row[key]).includes(pattern);
+    return matchTildePattern(asStr(row[key]), pattern);
   }
   const eqMatch = /^([a-zA-Z0-9._-]+)=(.+)$/.exec(inner);
   if (eqMatch) {
@@ -695,8 +700,14 @@ export class MockRouterOsServer {
       }
       const ruleTopics = asStr(r.topics)
         .split(',')
-        .map((t) => t.trim().toLowerCase());
-      return incomingTopics.some((t) => ruleTopics.includes(t));
+        .map((t) => t.trim().toLowerCase())
+        .filter(Boolean);
+      if (ruleTopics.length === 0) {
+        return false;
+      }
+      return ruleTopics.every((t) =>
+        t.startsWith('!') ? !incomingTopics.includes(t.slice(1)) : incomingTopics.includes(t)
+      );
     });
     if (!matchingRule) {
       return;

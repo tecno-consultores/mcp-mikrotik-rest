@@ -672,6 +672,7 @@ describe('Precision Branch Coverage Suite', () => {
           '.id': '*M9',
           chain: 'input',
           action: 'drop',
+          'src-address-list': 'martians',
           comment: 'Drop martian packets',
           disabled: 'false',
           dynamic: 'false',

@@ -91,7 +91,7 @@ describe('Whole-Branch Review Remediation Suite (v1.4.0)', () => {
       shortId: 'rev00003',
     });
     expect(logRuleArray.rollbackScript).toContain(
-      '/system/logging remove [find prefix~"mcp-sm:rev00003"]'
+      '/system/logging remove [find prefix~"mcp-sm:rev00003\\\\]"]'
     );
   });
 

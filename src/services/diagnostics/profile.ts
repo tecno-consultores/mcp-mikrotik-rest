@@ -124,6 +124,13 @@ function unwrapHardwareRows(res: {
   return res.supported && Array.isArray(res.data) ? (res.data as Record<string, unknown>[]) : [];
 }
 
+function clampProfileDurationSeconds(raw: number | undefined): number {
+  if (raw === undefined || !Number.isFinite(raw)) {
+    return 2;
+  }
+  return Math.min(10, Math.max(1, Math.trunc(raw)));
+}
+
 export async function profileRouterPerformance(
   client: MikrotikRestClient,
   options: ProfilePerformanceOptions = {}
@@ -145,7 +152,11 @@ export async function profileRouterPerformance(
     totalCpu,
     options.force_on_high_cpu === true
   );
-  const profiler = await executeProfileIfAllowed(client, decision, options.duration_seconds ?? 2);
+  const profiler = await executeProfileIfAllowed(
+    client,
+    decision,
+    clampProfileDurationSeconds(options.duration_seconds)
+  );
   return {
     router_id: client.router.router_id,
     total_cpu_load_pct: totalCpu,

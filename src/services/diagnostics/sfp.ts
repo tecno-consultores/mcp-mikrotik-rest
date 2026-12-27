@@ -80,8 +80,8 @@ function hasDdmTelemetry(row: Record<string, unknown>): boolean {
 
 const SEMAPHORE_SEVERITY_RANK: Readonly<Record<OpticalSemaphore, number>> = {
   OPTIMAL: 0,
-  NO_SIGNAL: 1,
-  WARNING: 2,
+  WARNING: 1,
+  NO_SIGNAL: 2,
   CRITICAL: 3,
 };
 
@@ -93,13 +93,25 @@ function maxLaneOrNull(lanes: readonly number[]): number | null {
   return lanes.length > 0 ? Math.max(...lanes) : null;
 }
 
+function opticalBandDeviation(powerDbm: number): number {
+  if (powerDbm < -18) {
+    return -18 - powerDbm;
+  }
+  return powerDbm > -3 ? powerDbm - -3 : 0;
+}
+
 function isWorseLane(
   candidate: { readonly semaphore: OpticalSemaphore; readonly power: number },
   current: { readonly semaphore: OpticalSemaphore; readonly power: number }
 ): boolean {
   const cRank = SEMAPHORE_SEVERITY_RANK[candidate.semaphore];
   const curRank = SEMAPHORE_SEVERITY_RANK[current.semaphore];
-  return cRank > curRank || (cRank === curRank && candidate.power < current.power);
+  if (cRank !== curRank) {
+    return cRank > curRank;
+  }
+  const cDev = opticalBandDeviation(candidate.power);
+  const curDev = opticalBandDeviation(current.power);
+  return cDev !== curDev ? cDev > curDev : candidate.power < current.power;
 }
 
 function classifyWorstRxLane(lanes: readonly number[]): {

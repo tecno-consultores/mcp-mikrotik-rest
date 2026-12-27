@@ -95,8 +95,8 @@ export function buildWidgetCspMetaContent(inlineScript: string): string {
 
 const SHARED_WIDGET_STYLES = [
   '*,*::before,*::after{box-sizing:border-box}',
-  ':root{--bg:#0f172a;--surface:#1e293b;--border:#334155;--text:#f1f5f9;--muted:#cbd5e1;--btn-bg:#1e293b;--btn-text:#f8fafc;--btn-border:#64748b;--btn-active-bg:#0369a1;--btn-active-text:#ffffff;--ok-bg:#14532d;--ok-fg:#bbf7d0;--warn-bg:#713f12;--warn-fg:#fef08a;--crit-bg:#7f1d1d;--crit-fg:#fecaca;--poe-bg:#1e3a8a;--poe-fg:#bfdbfe;--neutral-bg:#334155;--neutral-fg:#f1f5f9}',
-  '@media (prefers-color-scheme:light){:root{--bg:#f8fafc;--surface:#ffffff;--border:#cbd5e1;--text:#0f172a;--muted:#334155;--btn-bg:#f1f5f9;--btn-text:#0f172a;--btn-border:#64748b;--btn-active-bg:#0369a1;--btn-active-text:#ffffff;--ok-bg:#dcfce7;--ok-fg:#14532d;--warn-bg:#fef9c3;--warn-fg:#713f12;--crit-bg:#fee2e2;--crit-fg:#7f1d1d;--poe-bg:#dbeafe;--poe-fg:#1e3a8a;--neutral-bg:#e2e8f0;--neutral-fg:#0f172a}}',
+  ':root{--bg:#0f172a;--surface:#1e293b;--border:#334155;--text:#f1f5f9;--muted:#cbd5e1;--btn-bg:#1e293b;--btn-text:#f8fafc;--btn-border:#64748b;--btn-active-bg:#0369a1;--btn-active-text:#ffffff;--ok-bg:#14532d;--ok-fg:#bbf7d0;--warn-bg:#713f12;--warn-fg:#fef08a;--crit-bg:#7f1d1d;--crit-fg:#fecaca;--poe-bg:#1e3a8a;--poe-fg:#bfdbfe;--neutral-bg:#334155;--neutral-fg:#f1f5f9;--svg-bg:#020617;--svg-node-fill:#1e293b;--svg-ext-fill:#0f172a;--svg-text:#f8fafc;--svg-sub:#cbd5e1;--svg-edge-label:#e2e8f0}',
+  '@media (prefers-color-scheme:light){:root{--bg:#f8fafc;--surface:#ffffff;--border:#cbd5e1;--text:#0f172a;--muted:#334155;--btn-bg:#f1f5f9;--btn-text:#0f172a;--btn-border:#64748b;--btn-active-bg:#0369a1;--btn-active-text:#ffffff;--ok-bg:#dcfce7;--ok-fg:#14532d;--warn-bg:#fef9c3;--warn-fg:#713f12;--crit-bg:#fee2e2;--crit-fg:#7f1d1d;--poe-bg:#dbeafe;--poe-fg:#1e3a8a;--neutral-bg:#e2e8f0;--neutral-fg:#0f172a;--svg-bg:#f8fafc;--svg-node-fill:#ffffff;--svg-ext-fill:#f1f5f9;--svg-text:#0f172a;--svg-sub:#334155;--svg-edge-label:#0f172a}}',
   'body{font-family:system-ui,-apple-system,sans-serif;margin:12px;background:var(--bg);color:var(--text);line-height:1.45}',
   '.topbar{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:flex-start;gap:10px;margin-bottom:12px}',
   'h1{font-size:18px;margin:0 0 4px;color:var(--text);overflow-wrap:anywhere}',
@@ -125,7 +125,7 @@ const SHARED_WIDGET_STYLES = [
   'details{border:1px solid var(--border);border-radius:6px;padding:8px 10px;margin-bottom:8px;background:var(--bg)}',
   'summary{cursor:pointer;font-size:13px;font-weight:600;color:var(--text);overflow-wrap:anywhere}',
   '.detail-grid{margin-top:8px;font-size:12px;color:var(--muted)}',
-  'svg{display:block;width:100%;max-width:100%;height:auto;background:#020617;border-radius:6px;border:1px solid var(--border)}',
+  'svg{display:block;width:100%;max-width:100%;height:auto;background:var(--svg-bg);border-radius:6px;border:1px solid var(--border)}',
   '.edge-dimmed{opacity:0.18}',
   '[hidden]{display:none !important}',
 ].join('');
@@ -135,11 +135,17 @@ const WIDGET_CLIENT_SCRIPT = [
   'var d=document;',
   'var st={topo:"all",router:"all",cis:"all",expanded:false};',
   'function applyTopo(){',
-  'd.querySelectorAll("tbody[data-edges-body] tr[data-poe]").forEach(function(r){',
+  'var vis=0;',
+  'var rows=d.querySelectorAll("tbody[data-edges-body] tr[data-poe]");',
+  'rows.forEach(function(r){',
   'var okP=st.topo==="all"||r.dataset.poe==="true";',
   'var okR=st.router==="all"||r.dataset.router===st.router;',
-  'r.hidden=!(okP&&okR);',
+  'var show=okP&&okR;',
+  'r.hidden=!show;',
+  'if(show){vis+=1;}',
   '});',
+  'var empty=d.querySelector("tbody[data-edges-body] tr[data-empty-filter-row]");',
+  'if(empty){empty.hidden=rows.length===0||vis>0;}',
   'd.querySelectorAll("svg [data-edge-poe]").forEach(function(e){',
   'var okP=st.topo==="all"||e.dataset.edgePoe==="true";',
   'var okR=st.router==="all"||e.dataset.edgeRouter===st.router;',
@@ -156,6 +162,8 @@ const WIDGET_CLIENT_SCRIPT = [
   'r.hidden=!show;',
   'if(show){vis+=1;}',
   '});',
+  'var empty=d.querySelector("tbody[data-findings-body] tr[data-empty-filter-row]");',
+  'if(empty){empty.hidden=rows.length===0||vis>0;}',
   'var pt=d.querySelector("[data-pagination-text]");',
   'var tg=d.querySelector("button[data-toggle-all-findings]");',
   'if(pt&&tg){',
@@ -187,6 +195,7 @@ const WIDGET_CLIENT_SCRIPT = [
   'var tog=d.querySelector("button[data-toggle-all-findings]");',
   'if(tog){tog.addEventListener("click",function(){',
   'st.expanded=!st.expanded;',
+  'tog.setAttribute("aria-expanded",st.expanded?"true":"false");',
   'tog.textContent=st.expanded?"Show first 50 findings":"Show all "+tog.dataset.total+" findings";',
   'applyCis();',
   '});}',
@@ -398,18 +407,70 @@ function formatEdgeTitleText(edge: L2TopologyEdge): string {
   return `${edge.source_router_id} (${edge.local_interface}) -> ${peer}${formatEdgePoeSuffix(edge)}`;
 }
 
+interface EdgeGeometryResult {
+  readonly element: string;
+  readonly labelX: number;
+  readonly labelY: number;
+}
+
+function buildCurvedEdgeGeometry(
+  src: SvgPlacedNode,
+  dst: SvgPlacedNode,
+  ctrl: { readonly cx: number; readonly cy: number },
+  style: { readonly stroke: string; readonly width: string; readonly title: string }
+): EdgeGeometryResult {
+  const labelX = Math.round(0.25 * src.cx + 0.5 * ctrl.cx + 0.25 * dst.cx);
+  const labelY = Math.round(0.25 * src.cy + 0.5 * ctrl.cy + 0.25 * dst.cy) - 5;
+  const element = `<path d="M ${src.cx} ${src.cy} Q ${ctrl.cx} ${ctrl.cy} ${dst.cx} ${dst.cy}" fill="none" stroke="${style.stroke}" stroke-width="${style.width}"><title>${style.title}</title></path>`;
+  return { element, labelX, labelY };
+}
+
+function computeBidirectionalControlPoint(
+  src: SvgPlacedNode,
+  dst: SvgPlacedNode
+): { readonly cx: number; readonly cy: number } {
+  const dx = dst.cx - src.cx;
+  const dy = dst.cy - src.cy;
+  const len = Math.hypot(dx, dy) || 1;
+  const offset = 28;
+  return {
+    cx: Math.round((src.cx + dst.cx) / 2 - (dy / len) * offset),
+    cy: Math.round((src.cy + dst.cy) / 2 + (dx / len) * offset),
+  };
+}
+
+function isSameRowSpanEdge(src: SvgPlacedNode, dst: SvgPlacedNode): boolean {
+  return src.y === dst.y && Math.abs(src.x - dst.x) > SVG_COL_STEP;
+}
+
+function buildSameRowSpanGeometry(
+  src: SvgPlacedNode,
+  dst: SvgPlacedNode,
+  style: { readonly stroke: string; readonly width: string; readonly title: string },
+  isBidirectional: boolean
+): EdgeGeometryResult {
+  const mx = Math.round((src.cx + dst.cx) / 2);
+  const arcY = isBidirectional && src.cx > dst.cx ? src.cy + 54 : Math.max(8, src.cy - 54);
+  return buildCurvedEdgeGeometry(src, dst, { cx: mx, cy: arcY }, style);
+}
+
 function buildEdgeGeometryElement(
   src: SvgPlacedNode,
   dst: SvgPlacedNode,
-  style: { readonly stroke: string; readonly width: string; readonly title: string }
-): string {
-  const sameRowSpan = src.y === dst.y && Math.abs(src.x - dst.x) > SVG_COL_STEP;
-  if (sameRowSpan) {
-    const mx = Math.round((src.cx + dst.cx) / 2);
-    const my = Math.max(8, src.cy - 54);
-    return `<path d="M ${src.cx} ${src.cy} Q ${mx} ${my} ${dst.cx} ${dst.cy}" fill="none" stroke="${style.stroke}" stroke-width="${style.width}"><title>${style.title}</title></path>`;
+  style: { readonly stroke: string; readonly width: string; readonly title: string },
+  isBidirectional: boolean
+): EdgeGeometryResult {
+  if (isSameRowSpanEdge(src, dst)) {
+    return buildSameRowSpanGeometry(src, dst, style, isBidirectional);
   }
-  return `<line x1="${src.cx}" y1="${src.cy}" x2="${dst.cx}" y2="${dst.cy}" stroke="${style.stroke}" stroke-width="${style.width}"><title>${style.title}</title></line>`;
+  if (isBidirectional) {
+    return buildCurvedEdgeGeometry(src, dst, computeBidirectionalControlPoint(src, dst), style);
+  }
+  return {
+    element: `<line x1="${src.cx}" y1="${src.cy}" x2="${dst.cx}" y2="${dst.cy}" stroke="${style.stroke}" stroke-width="${style.width}"><title>${style.title}</title></line>`,
+    labelX: Math.round((src.cx + dst.cx) / 2),
+    labelY: Math.round((src.cy + dst.cy) / 2) - 4,
+  };
 }
 
 function formatEdgeShortTag(edge: L2TopologyEdge): string {
@@ -429,30 +490,44 @@ function buildSvgEdgeStyle(edge: L2TopologyEdge): {
   };
 }
 
+function collectDirectedEdgeKeys(
+  edges: readonly L2TopologyEdge[],
+  fleetLookup: ReadonlyMap<string, string>
+): Set<string> {
+  const keys = new Set<string>();
+  for (const edge of edges) {
+    keys.add(`${edge.source_router_id}->${resolveEdgeTargetKey(edge, fleetLookup)}`);
+  }
+  return keys;
+}
+
 function buildSvgEdgeMarkup(
   edge: L2TopologyEdge,
-  byKey: ReadonlyMap<string, SvgPlacedNode>,
-  fleetLookup: ReadonlyMap<string, string>
+  graph: {
+    readonly byKey: ReadonlyMap<string, SvgPlacedNode>;
+    readonly fleetLookup: ReadonlyMap<string, string>;
+    readonly directedKeys: ReadonlySet<string>;
+  }
 ): string {
-  const src = byKey.get(edge.source_router_id);
-  const dst = byKey.get(resolveEdgeTargetKey(edge, fleetLookup));
+  const targetKey = resolveEdgeTargetKey(edge, graph.fleetLookup);
+  const src = graph.byKey.get(edge.source_router_id);
+  const dst = graph.byKey.get(targetKey);
   if (!src || !dst || src.key === dst.key) {
     return '';
   }
-  const geom = buildEdgeGeometryElement(src, dst, buildSvgEdgeStyle(edge));
-  const mx = Math.round((src.cx + dst.cx) / 2);
-  const my = Math.round((src.cy + dst.cy) / 2) - 4;
+  const isBidirectional = graph.directedKeys.has(`${dst.key}->${src.key}`);
+  const geom = buildEdgeGeometryElement(src, dst, buildSvgEdgeStyle(edge), isBidirectional);
   return [
     `<g data-edge-poe="${String(edge.poe_powered)}" data-edge-router="${escapeSafeWidgetText(edge.source_router_id)}">`,
-    geom,
-    `<text x="${mx}" y="${my}" text-anchor="middle" fill="#e2e8f0" font-size="10">${formatEdgeShortTag(edge)}</text>`,
+    geom.element,
+    `<text x="${geom.labelX}" y="${geom.labelY}" text-anchor="middle" fill="var(--svg-edge-label)" font-size="10">${formatEdgeShortTag(edge)}</text>`,
     '</g>',
   ].join('');
 }
 
 function buildSvgNodeBox(node: SvgPlacedNode): string {
   const stroke = node.isExternal ? '#94a3b8' : '#38bdf8';
-  const fill = node.isExternal ? '#0f172a' : '#1e293b';
+  const fill = node.isExternal ? 'var(--svg-ext-fill)' : 'var(--svg-node-fill)';
   const label = escapeSafeWidgetText(truncateSvgLabel(node.title, 22));
   const sub = escapeSafeWidgetText(truncateSvgLabel(node.subtitle, 26));
   const full = escapeSafeWidgetText(node.fullTitle);
@@ -460,23 +535,22 @@ function buildSvgNodeBox(node: SvgPlacedNode): string {
     `<g data-node-box="${escapeSafeWidgetText(node.key)}" transform="translate(${node.x},${node.y})">`,
     `<title>${full}</title>`,
     `<rect width="${SVG_BOX_WIDTH}" height="${SVG_BOX_HEIGHT}" rx="8" fill="${fill}" stroke="${stroke}" stroke-width="1.5"/>`,
-    `<text x="12" y="29" fill="#f8fafc" font-size="12" font-weight="600">${label}</text>`,
-    `<text x="12" y="53" fill="#cbd5e1" font-size="10.5">${sub}</text>`,
+    `<text x="12" y="29" fill="var(--svg-text)" font-size="12" font-weight="600">${label}</text>`,
+    `<text x="12" y="53" fill="var(--svg-sub)" font-size="10.5">${sub}</text>`,
     '</g>',
   ].join('');
 }
 
 function renderTopologySvg(nodes: readonly RouterL2Topology[]): string {
   if (nodes.length === 0) {
-    return `<svg viewBox="0 0 ${SVG_VIEWBOX_WIDTH} 120" role="img" aria-label="MikroTik L2 Topology"><text x="24" y="64" fill="#cbd5e1" font-size="13">No reachable MikroTik routers in scope.</text></svg>`;
+    return `<svg viewBox="0 0 ${SVG_VIEWBOX_WIDTH} 120" role="img" aria-label="MikroTik L2 Topology"><text x="24" y="64" fill="var(--svg-sub)" font-size="13">No reachable MikroTik routers in scope.</text></svg>`;
   }
   const graph = collectPlacedSvgNodes(nodes);
+  const allEdges = nodes.flatMap((n) => n.edges);
+  const directedKeys = collectDirectedEdgeKeys(allEdges, graph.fleetLookup);
   const rows = Math.max(1, Math.ceil(graph.placed.length / 3));
   const height = Math.max(140, rows * SVG_ROW_STEP + SVG_PADDING);
-  const edgesSvg = nodes
-    .flatMap((n) => n.edges)
-    .map((e) => buildSvgEdgeMarkup(e, graph.byKey, graph.fleetLookup))
-    .join('');
+  const edgesSvg = allEdges.map((e) => buildSvgEdgeMarkup(e, { ...graph, directedKeys })).join('');
   const boxesSvg = graph.placed.map(buildSvgNodeBox).join('');
   return `<svg viewBox="0 0 ${SVG_VIEWBOX_WIDTH} ${height}" role="img" aria-label="MikroTik L2 Topology">${edgesSvg}${boxesSvg}</svg>`;
 }
@@ -553,7 +627,7 @@ export function renderL2TopologyWidgetHtml(
   const metaText = `Scope: ${topology.scope} | Routers: ${topology.router_count} | Edges: ${allEdges.length} | Generated at ${generatedAt}`;
   const edgeRows =
     allEdges.length > 0
-      ? allEdges.map(renderEdgeTableRow).join('')
+      ? `${allEdges.map(renderEdgeTableRow).join('')}<tr data-empty-filter-row hidden><td colspan="7">No matching L2 links for current filter.</td></tr>`
       : '<tr><td colspan="7">No MNDP/LLDP neighbor edges discovered.</td></tr>';
   const body = [
     renderRefreshHeader('MikroTik Fleet L2 Topology', metaText, 'mikrotik://ui/topology-l2'),
@@ -674,7 +748,7 @@ function renderFindingsPaginationBanner(totalCount: number): string {
   if (totalCount <= INITIAL_FINDINGS_PAGE_SIZE) {
     return '';
   }
-  return `<div class="notice" data-pagination-banner><span data-pagination-text>Showing first ${INITIAL_FINDINGS_PAGE_SIZE} of ${totalCount} actionable findings.</span><button type="button" class="btn" data-toggle-all-findings data-total="${totalCount}">Show all ${totalCount} findings</button></div>`;
+  return `<div class="notice" data-pagination-banner><span data-pagination-text aria-live="polite">Showing first ${INITIAL_FINDINGS_PAGE_SIZE} of ${totalCount} actionable findings.</span><button type="button" class="btn" data-toggle-all-findings data-total="${totalCount}" aria-expanded="false">Show all ${totalCount} findings</button></div>`;
 }
 
 function renderCisToolbar(): string {
@@ -710,7 +784,7 @@ export function renderCisScorecardWidgetHtml(
   const findingItems = collectActionableFindingItems(entries);
   const findingsBody =
     findingItems.length > 0
-      ? findingItems.map(renderFindingRow).join('')
+      ? `${findingItems.map(renderFindingRow).join('')}<tr data-empty-filter-row hidden><td colspan="5">No matching CIS findings for current filter.</td></tr>`
       : '<tr><td colspan="5">All evaluated CIS directives passed.</td></tr>';
   const body = [
     renderRefreshHeader(

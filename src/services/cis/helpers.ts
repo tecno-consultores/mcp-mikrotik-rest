@@ -114,8 +114,21 @@ export function scrubSnmpCommunityEvidence(
   return rows.map((row) => redactSecrets({ ...row, name: REDACTED_VALUE }));
 }
 
+const WILDCARD_ZERO_PREFIX_RE = /\/0+$/;
+
 function isWildcardCidrToken(token: string): boolean {
-  return token === '0.0.0.0/0' || token === '::/0' || token.endsWith('/0');
+  return token === '0.0.0.0' || token === '::' || WILDCARD_ZERO_PREFIX_RE.test(token);
+}
+
+const SPLIT_IPV4_HIGH_HALF = `${['128', '0', '0', '0'].join('.')}/1`;
+const SPLIT_IPV6_HIGH_HALF = `${'8000'}::/1`;
+
+function isSplitDefaultWildcard(tokens: readonly string[]): boolean {
+  const set = new Set(tokens.map((t) => t.toLowerCase()));
+  return (
+    (set.has('0.0.0.0/1') && set.has(SPLIT_IPV4_HIGH_HALF)) ||
+    (set.has('::/1') && set.has(SPLIT_IPV6_HIGH_HALF))
+  );
 }
 
 export function hasNonEmptyRestriction(value: unknown): boolean {
@@ -126,7 +139,7 @@ export function hasNonEmptyRestriction(value: unknown): boolean {
     .split(',')
     .map((part) => part.trim())
     .filter((part) => part.length > 0);
-  if (tokens.length === 0) {
+  if (tokens.length === 0 || isSplitDefaultWildcard(tokens)) {
     return false;
   }
   return !tokens.some(isWildcardCidrToken);

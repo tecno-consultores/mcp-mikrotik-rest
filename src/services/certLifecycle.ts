@@ -77,7 +77,7 @@ export const DEFAULT_CERT_CRITICAL_DAYS = 7;
 export const MIN_SAFE_RSA_KEY_BITS = 2048;
 
 const MS_PER_DAY = 86_400_000;
-const MIN_RSA_IMPLIED_BITS = 512;
+const MIN_RSA_IMPLIED_BITS = 528;
 
 export const CERTIFICATE_SAFE_PROPLIST: readonly string[] = Object.freeze([
   '.id',
@@ -207,16 +207,22 @@ function parseTimestampMs(raw: string): number | null {
   return Number.isFinite(parsed) ? parsed : null;
 }
 
+function parseDurationOffsetMs(body: string, negative: boolean): number | null {
+  const seconds = parseRouterOsUptimeSeconds(body);
+  if (seconds <= 0 && body !== '0s') {
+    return null;
+  }
+  return (negative ? -seconds : seconds) * 1000;
+}
+
 function resolveExpiryMsFromDuration(raw: string, nowMs: number): number | null {
   const trimmed = raw.trim();
   if (trimmed.length === 0) {
     return null;
   }
-  const seconds = parseRouterOsUptimeSeconds(trimmed);
-  if (seconds > 0 || trimmed === '0s') {
-    return nowMs + seconds * 1000;
-  }
-  return null;
+  const negative = trimmed.startsWith('-');
+  const offsetMs = parseDurationOffsetMs(negative ? trimmed.slice(1).trim() : trimmed, negative);
+  return offsetMs !== null ? nowMs + offsetMs : null;
 }
 
 function parseDaysFromInvalidAfter(row: Record<string, unknown>, nowMs: number): number | null {

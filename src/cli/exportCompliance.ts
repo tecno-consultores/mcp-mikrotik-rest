@@ -4,11 +4,11 @@
 import * as os from 'node:os';
 import { ROUTER_ID_REGEX, expandLeadingTilde, parseRuntimeEnv } from '../config/env.js';
 import { loadFleetInventory } from '../config/inventory.js';
-import { auditCertificatesForCompliance } from '../mcp/tools/security.js';
 import { MikrotikClientRegistry } from '../mikrotik/client.js';
 import { redactSecrets } from '../security/redactor.js';
 import type { CisProfile } from '../services/cis/types.js';
 import {
+  auditCertificatesForCompliance,
   exportFleetCompliance,
   type ComplianceExportFormat,
   type ComplianceExportResult,

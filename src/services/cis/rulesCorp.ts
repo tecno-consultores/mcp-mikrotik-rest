@@ -117,9 +117,10 @@ async function fetchActiveWifiInterfaces(
   }
   const configs = indexNamedRows(extractOptionalArray(cfgRes));
   const secs = indexNamedRows(extractOptionalArray(secRes));
-  return wifiRows
+  const active = wifiRows
     .filter((w) => !parseRouterOsBool(w.disabled))
     .map((w) => resolveWifiSecurityRow(w, configs, secs));
+  return active.length > 0 ? active : null;
 }
 
 async function fetchLegacyWirelessInterfaces(
@@ -136,9 +137,14 @@ async function fetchLegacyWirelessInterfaces(
     return null;
   }
   const profMap = indexNamedRows(extractOptionalArray(profiles));
-  return wlRows
+  const active = wlRows
     .filter((w) => !parseRouterOsBool(w.disabled))
     .map((w) => mapLegacyWirelessRow(w, profMap.get(readStr(w, 'security-profile') || 'default')));
+  return active.length > 0 ? active : null;
+}
+
+function readOptionalProfileStr(profile: Record<string, unknown> | undefined, key: string): string {
+  return profile ? readStr(profile, key) : '';
 }
 
 function mapLegacyWirelessRow(
@@ -148,14 +154,29 @@ function mapLegacyWirelessRow(
   const wpsMode = readStr(iface, 'wps-mode') || 'push-button';
   return {
     ...iface,
-    'security.authentication-types': profile ? readStr(profile, 'authentication-types') : '',
+    'security.mode': readOptionalProfileStr(profile, 'mode'),
+    'security.unicast-ciphers': readOptionalProfileStr(profile, 'unicast-ciphers'),
+    'security.group-ciphers': readOptionalProfileStr(profile, 'group-ciphers'),
+    'security.authentication-types': readOptionalProfileStr(profile, 'authentication-types'),
     'security.wps': wpsMode === 'disabled' ? 'disable' : wpsMode,
-    'security.management-protection': profile ? readStr(profile, 'management-protection') : '',
+    'security.management-protection': readOptionalProfileStr(profile, 'management-protection'),
     'security.ft': 'false',
   };
 }
 
+function hasInsecureLegacyModeOrCipher(row: Record<string, unknown>): boolean {
+  const mode = readStr(row, 'security.mode').toLowerCase();
+  if (mode !== '' && mode !== 'dynamic-keys') {
+    return true;
+  }
+  const ciphers = `${readStr(row, 'security.unicast-ciphers')} ${readStr(row, 'security.group-ciphers')}`;
+  return ciphers.toLowerCase().includes('tkip');
+}
+
 function isWifiStrongAuthAndNoWps(row: Record<string, unknown>): boolean {
+  if (hasInsecureLegacyModeOrCipher(row)) {
+    return false;
+  }
   const tokens = readStr(row, 'security.authentication-types')
     .toLowerCase()
     .split(',')
@@ -307,11 +328,29 @@ function isForwardInvalidDrop(rule: Record<string, unknown>): boolean {
   );
 }
 
+function hasNoForwardAddressScope(rule: Record<string, unknown>): boolean {
+  return (
+    readStr(rule, 'src-address') === '' &&
+    readStr(rule, 'dst-address') === '' &&
+    readStr(rule, 'src-address-list') === '' &&
+    readStr(rule, 'dst-address-list') === ''
+  );
+}
+
+function hasNoForwardInterfaceScope(rule: Record<string, unknown>): boolean {
+  return (
+    readStr(rule, 'in-interface') === '' &&
+    readStr(rule, 'in-interface-list') === '' &&
+    readStr(rule, 'out-interface') === '' &&
+    readStr(rule, 'out-interface-list') === ''
+  );
+}
+
 function hasNoForwardScope(rule: Record<string, unknown>): boolean {
   return (
     readStr(rule, 'connection-state') === '' &&
-    readStr(rule, 'src-address') === '' &&
-    readStr(rule, 'dst-address') === ''
+    hasNoForwardAddressScope(rule) &&
+    hasNoForwardInterfaceScope(rule)
   );
 }
 

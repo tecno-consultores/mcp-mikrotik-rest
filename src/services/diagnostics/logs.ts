@@ -45,9 +45,19 @@ const SEVERITY_TOKENS: readonly (readonly [string, number])[] = Object.freeze([
   ['debug', 0],
 ]);
 
+function splitTopicTokenSet(topicsText: string): Set<string> {
+  return new Set(
+    topicsText
+      .toLowerCase()
+      .split(',')
+      .map((t) => t.trim())
+      .filter((t) => t.length > 0)
+  );
+}
+
 function inferLogSeverityRank(topics: string): number {
-  const lower = topics.toLowerCase();
-  const matched = SEVERITY_TOKENS.find(([token]) => lower.includes(token));
+  const tokenSet = splitTopicTokenSet(topics);
+  const matched = SEVERITY_TOKENS.find(([token]) => tokenSet.has(token));
   return matched ? matched[1] : 1;
 }
 
@@ -75,8 +85,8 @@ function matchesTopicsFilter(
   if (wanted.length === 0) {
     return true;
   }
-  const lower = topicsText.toLowerCase();
-  return wanted.some((token) => lower.includes(token));
+  const tokenSet = splitTopicTokenSet(topicsText);
+  return wanted.some((token) => tokenSet.has(token));
 }
 
 function matchesLogText(
@@ -206,7 +216,8 @@ export async function executeReadonlyQuery(
   const effectiveProplist = resolveEffectiveProplist(params.proplist, policy.defaultProplist);
   const raw = await client.postCommand<unknown>(
     `${normalizedPath}/print`,
-    buildPrintBody(effectiveProplist, query)
+    buildPrintBody(effectiveProplist, query),
+    policy.highCardinality ? 'diagnostic' : 'standard'
   );
   const rows = normalizePrintRows(raw);
   const offset = normalizeOffset(params.offset);

@@ -834,7 +834,9 @@ describe('Mutation kill pass: CIS Base, ISP, and Corp rules exact reasons & boun
       makeCisCtx({ gets: { 'ip/ssh': { 'strong-crypto': 'true', 'forwarding-enabled': 'both' } } }),
       metaFor('CIS-1.07')
     );
-    expect(r107Fail.reason).toBe('SSH is missing strong-crypto or allows forwarding.');
+    expect(r107Fail.reason).toBe(
+      'SSH is missing strong-crypto, allows none-crypto, or allows forwarding.'
+    );
 
     // 1.08..1.14
     const r108Pass = await BASE_RULE_EVALUATORS['CIS-1.08']!(
@@ -1027,11 +1029,21 @@ describe('Mutation kill pass: CIS Base, ISP, and Corp rules exact reasons & boun
     ).toBe(
       'Remote syslog action exists but no active /system/logging rule sends critical/error/account logs to it.'
     );
-    const r115Pass = await BASE_RULE_EVALUATORS['CIS-1.15']!(
+    const r115AndBug = await BASE_RULE_EVALUATORS['CIS-1.15']!(
       makeCisCtx({
         prints: {
           'system/logging/action': [{ name: 'siem', target: 'remote', remote: '10.20.30.40' }],
           'system/logging': [{ disabled: 'false', action: 'siem', topics: 'critical, error' }],
+        },
+      }),
+      metaFor('CIS-1.15')
+    );
+    expect(r115AndBug.status).toBe('FAIL');
+    const r115Pass = await BASE_RULE_EVALUATORS['CIS-1.15']!(
+      makeCisCtx({
+        prints: {
+          'system/logging/action': [{ name: 'siem', target: 'remote', remote: '10.20.30.40' }],
+          'system/logging': [{ disabled: 'false', action: 'siem', topics: 'critical' }],
         },
       }),
       metaFor('CIS-1.15')

@@ -740,7 +740,7 @@ describe('Mutation Hardening: safeMode.ts', () => {
         shortId: 'ab12cd34',
       });
       expect(createdWithComment.effectivePayload.comment).toBe('NOC [mcp-sm:ab12cd34]');
-      expect(createdWithComment.rollbackScript).toContain('[find comment~"mcp-sm:ab12cd34"]');
+      expect(createdWithComment.rollbackScript).toContain('[find comment~"mcp-sm:ab12cd34\\\\]"]');
 
       expectErrorDetails(() => escapeRouterOsCliValue({ nested: true }), {
         name: 'SafeModeError',

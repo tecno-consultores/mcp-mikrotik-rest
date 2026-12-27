@@ -8,7 +8,12 @@ import { getRouterHealth } from './health.js';
 import { inspectInterfacesAndL1 } from './l1.js';
 import { getRouterLogs } from './logs.js';
 
+const QUEUE_DROPS_PROPLIST: readonly string[] = Object.freeze(['name', 'dropped', 'disabled']);
+
 function hasQueueDrops(row: Record<string, unknown>): boolean {
+  if (parseRouterOsBool(row.disabled)) {
+    return false;
+  }
   const dropped = row.dropped;
   if (typeof dropped === 'string') {
     return dropped.split('/').some((part) => (parseRouterOsNumber(part) ?? 0) > 0);
@@ -74,10 +79,39 @@ function collectResourceAlerts(cpuPct: number, memUsedPct: number, conntrackPct:
   return alerts;
 }
 
-function collectRoutingAlerts(routing: RoutingCountsSummary): string[] {
+function computeHddUsedPct(hdd: {
+  readonly total_bytes: number;
+  readonly free_bytes: number;
+}): number {
+  if (hdd.total_bytes <= 0) {
+    return 0;
+  }
+  const used = Math.max(0, hdd.total_bytes - hdd.free_bytes);
+  return Number(((used / hdd.total_bytes) * 100).toFixed(2));
+}
+
+function collectHealthHardwareAlerts(
+  health: Awaited<ReturnType<typeof getRouterHealth>>
+): string[] {
   const alerts: string[] = [];
+  const hddPct = computeHddUsedPct(health.hdd);
+  if (hddPct >= 90) {
+    alerts.push(`HIGH_HDD_USAGE:${hddPct}%`);
+  }
+  if (health.certificates_summary.available && health.certificates_summary.critical > 0) {
+    alerts.push(`CERTIFICATES_CRITICAL:${health.certificates_summary.critical}`);
+  }
+  return alerts;
+}
+
+function collectRoutingAlerts(
+  routing: RoutingCountsSummary,
+  degradedProbes: readonly string[]
+): string[] {
+  const alerts: string[] = [];
+  const bgpSessionDegraded = degradedProbes.includes('routing/bgp/session');
   const bgpExpected = Math.max(routing.bgp_sessions_total, routing.bgp_connections_enabled);
-  const bgpDown = bgpExpected - routing.bgp_sessions_established;
+  const bgpDown = bgpSessionDegraded ? 0 : bgpExpected - routing.bgp_sessions_established;
   if (bgpDown > 0) {
     alerts.push(`BGP_PEERS_DOWN:${bgpDown}/${bgpExpected}`);
   }
@@ -103,7 +137,8 @@ function hasUncleanRebootLog(entries: readonly Record<string, unknown>[]): boole
 function collectOperationalAlerts(
   l1AnomalyCount: number,
   qosDropsCount: number,
-  criticalLogs: readonly Record<string, unknown>[]
+  allErrorLogs: readonly Record<string, unknown>[],
+  recentCriticalLogsCount: number
 ): string[] {
   const alerts: string[] = [];
   if (l1AnomalyCount > 0) {
@@ -112,11 +147,11 @@ function collectOperationalAlerts(
   if (qosDropsCount > 0) {
     alerts.push(`QOS_DROPS:${qosDropsCount}`);
   }
-  if (hasUncleanRebootLog(criticalLogs)) {
+  if (hasUncleanRebootLog(allErrorLogs)) {
     alerts.push('UNCLEAN_REBOOT_DETECTED');
   }
-  if (criticalLogs.length > 0) {
-    alerts.push(`CRITICAL_LOGS:${criticalLogs.length}`);
+  if (recentCriticalLogsCount > 0) {
+    alerts.push(`CRITICAL_LOGS:${recentCriticalLogsCount}`);
   }
   return alerts;
 }
@@ -124,10 +159,11 @@ function collectOperationalAlerts(
 async function safePrintTable(
   client: MikrotikRestClient,
   menu: string,
-  degradedProbes: string[]
+  degradedProbes: string[],
+  proplist?: readonly string[]
 ): Promise<Record<string, unknown>[]> {
   try {
-    return await client.print<Record<string, unknown>>(menu);
+    return await client.print<Record<string, unknown>>(menu, proplist ? { proplist } : {});
   } catch {
     degradedProbes.push(menu);
     return [];
@@ -173,7 +209,7 @@ async function safeGetCriticalLogs(
   degradedProbes: string[]
 ): Promise<Awaited<ReturnType<typeof getRouterLogs>>> {
   try {
-    return await getRouterLogs(client, { limit: 15, severity_min: 'error' });
+    return await getRouterLogs(client, { limit: 50, severity_min: 'error' });
   } catch {
     degradedProbes.push('log');
     return {
@@ -198,22 +234,29 @@ export async function getRouterTriageSnapshot(
       safePrintTable(client, 'routing/ospf/neighbor', degradedProbes),
       safePrintTable(client, 'routing/bfd/session', degradedProbes),
       safeGetTracking(client, degradedProbes),
-      safePrintTable(client, 'queue/simple', degradedProbes),
-      safePrintTable(client, 'queue/tree', degradedProbes),
+      safePrintTable(client, 'queue/simple', degradedProbes, QUEUE_DROPS_PROPLIST),
+      safePrintTable(client, 'queue/tree', degradedProbes, QUEUE_DROPS_PROPLIST),
       safeGetCriticalLogs(client, degradedProbes),
     ]);
   const allQueuesWithDrops = [...simpleQ, ...treeQ].filter(hasQueueDrops);
   const queuesWithDrops = redactSecrets(allQueuesWithDrops.slice(0, 20));
   const routing = summarizeRoutingCounts(bgpConns, bgp, ospf, bfd);
   const conntrack = summarizeConntrack(tracking);
+  const recentCriticalLogs = criticalLogs.entries.slice(-15);
   const alerts = [
     ...collectResourceAlerts(
       health.cpu_load_pct,
       health.memory.used_pct,
       conntrack.utilization_pct
     ),
-    ...collectRoutingAlerts(routing),
-    ...collectOperationalAlerts(l1.anomaly_count, allQueuesWithDrops.length, criticalLogs.entries),
+    ...collectHealthHardwareAlerts(health),
+    ...collectRoutingAlerts(routing, degradedProbes),
+    ...collectOperationalAlerts(
+      l1.anomaly_count,
+      allQueuesWithDrops.length,
+      criticalLogs.entries,
+      recentCriticalLogs.length
+    ),
   ];
   return {
     router_id: client.router.router_id,
@@ -226,6 +269,6 @@ export async function getRouterTriageSnapshot(
     conntrack,
     qos_drops_count: allQueuesWithDrops.length,
     qos_drops: queuesWithDrops,
-    critical_logs: criticalLogs.entries,
+    critical_logs: recentCriticalLogs,
   };
 }

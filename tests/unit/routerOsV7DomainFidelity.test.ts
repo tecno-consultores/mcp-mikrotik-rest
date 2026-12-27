@@ -363,6 +363,8 @@ describe('Task 6: RouterOS v7 Domain Fidelity (Normalizers, Probes, L1/QSFP, Hig
       'tcp-state',
       'orig-packets',
       'repl-packets',
+      'orig-rate',
+      'repl-rate',
     ]);
     expect(anomalies.protocol_breakdown).toEqual({ tcp: 1, udp: 1 });
     expect(anomalies.tcp_state_breakdown).toEqual({ 'syn-sent': 1 });

@@ -4,6 +4,7 @@
 import type { FleetInventory } from '../config/inventory.js';
 import type { MikrotikClientRegistry, MikrotikRestClient } from '../mikrotik/client.js';
 import { parseRouterOsNumber } from '../mikrotik/normalizers.js';
+import { stripIpv6Brackets } from '../security/ipCidr.js';
 import { redactErrorMessage, redactSecrets } from '../security/redactor.js';
 
 const MAX_TOPOLOGY_CONCURRENCY = 5;
@@ -98,21 +99,17 @@ function buildEdge(
   };
 }
 
-function stripBrackets(host: string): string {
-  return host.startsWith('[') && host.endsWith(']') ? host.slice(1, -1) : host;
-}
-
 function isSelfLoopNeighbor(
   neighbor: Record<string, unknown>,
   selfIdentity: string,
   selfHost: string
 ): boolean {
   const nId = readStr(neighbor, 'identity');
-  const nAddr = readStr(neighbor, 'address');
+  const nAddr = readStr(neighbor, 'address').trim().toLowerCase();
   if (nId === '' || nId !== selfIdentity) {
     return false;
   }
-  return nAddr !== '' && nAddr === stripBrackets(selfHost);
+  return nAddr !== '' && nAddr === stripIpv6Brackets(selfHost).trim().toLowerCase();
 }
 
 async function fetchLivePoeMonitor(
@@ -157,8 +154,16 @@ function pickFirstNonEmpty(a: string, b: string): string {
   return a.length > 0 ? a : b;
 }
 
+function normalizeEdgePortKey(localIface: string): string {
+  const segments = localIface
+    .split(',')
+    .map((s) => s.trim().toLowerCase())
+    .filter((s) => s.length > 0);
+  return segments.at(-1) ?? localIface.trim().toLowerCase();
+}
+
 function buildEdgeDedupKey(edge: L2TopologyEdge): string {
-  const iface = edge.local_interface.trim().toLowerCase();
+  const iface = normalizeEdgePortKey(edge.local_interface);
   const peerKey =
     edge.neighbor_mac.trim().toLowerCase() ||
     edge.neighbor_address.trim().toLowerCase() ||
@@ -382,7 +387,7 @@ async function probeRouterForUpgrade(
   return {
     router_id: client.router.router_id,
     identity: topo.identity,
-    host_address: stripBrackets(client.router.host),
+    host_address: stripIpv6Brackets(client.router.host),
     current_channel: currentChannel,
     installed_version: readStr(pkgUpdate, 'installed-version') || 'unknown',
     latest_version: readStr(pkgUpdate, 'latest-version') || 'unknown',

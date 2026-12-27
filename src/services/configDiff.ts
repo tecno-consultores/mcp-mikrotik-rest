@@ -19,6 +19,7 @@ import {
   isPathInsideRoot,
   readFileSecureBufferSync,
   resolveContainedRealPath,
+  writeFileAtomic0600Sync,
 } from '../utils/pathGuard.js';
 import { WriteGateDeniedError } from './topology.js';
 
@@ -49,6 +50,7 @@ export interface SaveGoldenSnapshotOptions {
   readonly baselinesDir: string;
   readonly targetPath: string;
   readonly content: string;
+  readonly warnings?: readonly string[];
   readonly writeSha256Sidecar?: boolean;
   readonly allowPartialSnapshot?: boolean;
   readonly forceOverwriteSigned?: boolean;
@@ -641,7 +643,11 @@ function verifyBaselineSha256(
     'baseline .sha256 sidecar'
   );
   if (sidecarStat !== null) {
-    const expectedFromSidecar = parseSha256SidecarText(fs.readFileSync(sidecarPath, 'utf8'));
+    const sidecarText = readFileSecureBufferSync(sidecarPath, {
+      label: 'baseline .sha256 sidecar',
+      makeError: (message) => new BaselineIntegrityError('BASELINE_DIGEST_MISMATCH', message),
+    }).toString('utf8');
+    const expectedFromSidecar = parseSha256SidecarText(sidecarText);
     assertSha256Equal(actualSha256, expectedFromSidecar, 'companion .sha256 sidecar');
     verified = true;
   }
@@ -713,7 +719,10 @@ function readSignatureBytes(sigPath: string): Buffer {
       `Required detached signature '${sigPath}' is missing.`
     );
   }
-  const raw = fs.readFileSync(sigPath);
+  const raw = readFileSecureBufferSync(sigPath, {
+    label: 'baseline .sig file',
+    makeError: (message) => new BaselineIntegrityError('BASELINE_SIGNATURE_INVALID', message),
+  });
   return raw.length === ED25519_SIG_BYTES ? raw : decodeBase64Ed25519Signature(raw);
 }
 
@@ -765,20 +774,7 @@ function assertNotExistingDirectory(filePath: string): void {
   }
 }
 
-function writeSecureFile0600(filePath: string, content: Buffer): void {
-  assertNotExistingDirectory(filePath);
-  const flags =
-    fs.constants.O_WRONLY | fs.constants.O_CREAT | fs.constants.O_TRUNC | fs.constants.O_NOFOLLOW;
-  const fd = fs.openSync(filePath, flags, 0o600);
-  try {
-    fs.fchmodSync(fd, 0o600);
-    fs.writeFileSync(fd, content);
-  } finally {
-    fs.closeSync(fd);
-  }
-}
-
-function prepareContainedWriteTarget(
+function validateContainedWriteTarget(
   baselinesDir: string,
   targetPath: string
 ): ContainedWriteTarget {
@@ -789,26 +785,32 @@ function prepareContainedWriteTarget(
     throw new PathGuardError(`Path '${targetPath}' escapes baselines directory.`);
   }
   assertNoSymlinkSegments(realRoot, resolvedTarget);
-  const parentDir = path.dirname(resolvedTarget);
+  return { realRoot, resolvedTarget };
+}
+
+function ensureContainedParentDir(target: ContainedWriteTarget, rawTargetPath: string): void {
+  const parentDir = path.dirname(target.resolvedTarget);
   fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
   const realParent = fs.realpathSync(parentDir);
-  if (!isPathInsideRoot(realRoot, realParent)) {
-    throw new PathGuardError(`Parent directory for '${targetPath}' escapes baselines directory.`);
+  if (!isPathInsideRoot(target.realRoot, realParent)) {
+    throw new PathGuardError(
+      `Parent directory for '${rawTargetPath}' escapes baselines directory.`
+    );
   }
-  return { realRoot, resolvedTarget };
 }
 
 function writeAtomicSecureFile0600(targetPath: string, bytes: Buffer): void {
   assertNotExistingDirectory(targetPath);
-  const tmpPath = `${targetPath}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
+  writeFileAtomic0600Sync(targetPath, bytes);
+}
+
+function pathExistsNoFollow(filePath: string): boolean {
   try {
-    writeSecureFile0600(tmpPath, bytes);
-    fs.renameSync(tmpPath, targetPath);
+    fs.lstatSync(filePath);
+    return true;
   } catch (err) {
-    try {
-      fs.unlinkSync(tmpPath);
-    } catch {
-      // Best-effort cleanup
+    if ((err as NodeJS.ErrnoException).code === 'ENOENT') {
+      return false;
     }
     throw err;
   }
@@ -821,7 +823,7 @@ function syncGoldenSha256Sidecar(
   writeSha256Sidecar?: boolean
 ): string | undefined {
   const sidecarPath = `${resolvedTarget}.sha256`;
-  const sidecarExists = fs.existsSync(sidecarPath);
+  const sidecarExists = pathExistsNoFollow(sidecarPath);
   if (writeSha256Sidecar === false) {
     if (sidecarExists) {
       assertNoSymlinkSegments(realRoot, sidecarPath);
@@ -839,7 +841,7 @@ function syncGoldenSha256Sidecar(
 }
 
 function collectGoldenSaveWarnings(resolvedTarget: string): readonly string[] {
-  if (fs.existsSync(`${resolvedTarget}.sig`)) {
+  if (pathExistsNoFollow(`${resolvedTarget}.sig`)) {
     return [
       'STALE_DETACHED_SIGNATURE: Existing detached .sig file must be re-signed for the updated golden snapshot.',
     ];
@@ -847,17 +849,27 @@ function collectGoldenSaveWarnings(resolvedTarget: string): readonly string[] {
   return [];
 }
 
+function hasTruncatedOrIncompleteSnapshot(options: SaveGoldenSnapshotOptions): boolean {
+  if (options.content.trim().length === 0 || options.content.includes('\n# unavailable')) {
+    return true;
+  }
+  const warns = options.warnings ?? [];
+  return (
+    warns.includes('TRUNCATED_4KIB_WARNING') || warns.includes('EXPORT_CONTENTS_OMITTED_OVER_4KIB')
+  );
+}
+
 function assertGoldenSnapshotGuards(
   resolvedTarget: string,
   options: SaveGoldenSnapshotOptions
 ): void {
-  if (options.allowPartialSnapshot !== true && options.content.includes('\n# unavailable')) {
+  if (options.allowPartialSnapshot !== true && hasTruncatedOrIncompleteSnapshot(options)) {
     throw new BaselineIntegrityError(
       'BASELINE_PARTIAL_SNAPSHOT',
-      'Refusing to overwrite golden snapshot with partial (# unavailable) sections; pass allow_partial_snapshot=true to override.'
+      'Refusing to overwrite golden snapshot with empty, truncated (>4 KiB), or partial (# unavailable) snapshot; pass allow_partial_snapshot=true to override.'
     );
   }
-  if (options.forceOverwriteSigned !== true && fs.existsSync(`${resolvedTarget}.sig`)) {
+  if (options.forceOverwriteSigned !== true && pathExistsNoFollow(`${resolvedTarget}.sig`)) {
     throw new BaselineIntegrityError(
       'BASELINE_SIGNED_OVERWRITE_BLOCKED',
       `Refusing to overwrite signed golden snapshot '${path.basename(resolvedTarget)}' while detached .sig exists; pass force_overwrite_signed=true to override.`
@@ -866,23 +878,21 @@ function assertGoldenSnapshotGuards(
 }
 
 export function saveGoldenSnapshot(options: SaveGoldenSnapshotOptions): SavedGoldenSnapshotResult {
-  const { realRoot, resolvedTarget } = prepareContainedWriteTarget(
-    options.baselinesDir,
-    options.targetPath
-  );
-  assertGoldenSnapshotGuards(resolvedTarget, options);
+  const target = validateContainedWriteTarget(options.baselinesDir, options.targetPath);
+  assertGoldenSnapshotGuards(target.resolvedTarget, options);
+  ensureContainedParentDir(target, options.targetPath);
   const bytes = Buffer.from(options.content, 'utf8');
-  writeAtomicSecureFile0600(resolvedTarget, bytes);
+  writeAtomicSecureFile0600(target.resolvedTarget, bytes);
   const sha256 = crypto.createHash('sha256').update(bytes).digest('hex');
   const sha256SidecarPath = syncGoldenSha256Sidecar(
-    realRoot,
-    resolvedTarget,
+    target.realRoot,
+    target.resolvedTarget,
     sha256,
     options.writeSha256Sidecar
   );
-  const warnings = collectGoldenSaveWarnings(resolvedTarget);
+  const warnings = collectGoldenSaveWarnings(target.resolvedTarget);
   return {
-    path: resolvedTarget,
+    path: target.resolvedTarget,
     sha256,
     mode: '0600',
     ...(sha256SidecarPath !== undefined ? { sha256_sidecar_path: sha256SidecarPath } : {}),
@@ -940,7 +950,10 @@ function loadBaselineFile(
     throw new Error('MIKROTIK_BASELINES_DIR must be configured to compare against baseline files.');
   }
   const safePath = resolveContainedRealPath(baselinesDir, candidate);
-  const rawBytes = fs.readFileSync(safePath);
+  const rawBytes = readFileSecureBufferSync(safePath, {
+    label: 'baseline file',
+    makeError: (message) => new BaselineIntegrityError('BASELINE_DIGEST_MISMATCH', message),
+  });
   const sha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
   const sha256Verified = verifyBaselineSha256(safePath, sha256, integrityOptions.expectedSha256);
   const signatureVerified = verifyBaselineEd25519Signature(
@@ -973,13 +986,14 @@ function resolveSaveTargetPath(
 function buildSaveGoldenOptions(
   baselinesDir: string,
   targetPath: string,
-  content: string,
+  captured: CapturedSnapshot,
   params: DiffConfigParams
 ): SaveGoldenSnapshotOptions {
   return {
     baselinesDir,
     targetPath,
-    content,
+    content: captured.snapshot,
+    ...(captured.warnings.length > 0 ? { warnings: captured.warnings } : {}),
     ...(params.write_sha256_sidecar !== undefined
       ? { writeSha256Sidecar: params.write_sha256_sidecar }
       : {}),
@@ -1008,9 +1022,7 @@ function saveRouterGoldenSnapshot(
     throw new Error('MIKROTIK_BASELINES_DIR must be configured to save golden snapshots.');
   }
   const targetPath = resolveSaveTargetPath(inventory, routerId, params);
-  return saveGoldenSnapshot(
-    buildSaveGoldenOptions(baselinesDir, targetPath, captured.snapshot, params)
-  );
+  return saveGoldenSnapshot(buildSaveGoldenOptions(baselinesDir, targetPath, captured, params));
 }
 
 function buildSavedSnapshotResponse(

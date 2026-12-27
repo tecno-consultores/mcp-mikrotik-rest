@@ -551,9 +551,21 @@ describe('CIS Auto-Remediation Engine (version-aware & protected-menu separation
       '7.24.1 (stable)'
     );
 
-    // >= 7.24 infers strict CIDR from CIS-1.05 PASS evidence (ignoring CIS-1.04, wildcard row, bare IP)
-    // Whitespace-only routerosVersion falls back to auditReport.routeros_version
-    const plan724 = buildCisRemediationSteps(report, { routerosVersion: '   ' });
+    // Omitted managementCidr fails closed to manual_only_directives (never inferred from CIS-1.05)
+    const omittedPlan = buildCisRemediationSteps(report, { routerosVersion: '   ' });
+    expect(omittedPlan.routeros_version).toBe('7.24.1 (stable)');
+    expect(omittedPlan.is_at_least_7_24).toBe(true);
+    expect(omittedPlan.steps).toEqual([]);
+    expect(omittedPlan.manual_only_directives[0]).toMatchObject({
+      control_id: 'CIS-1.06',
+      category: 'high_risk',
+    });
+
+    // >= 7.24 with explicit managementCidr uses available-from (whitespace routerosVersion falls back)
+    const plan724 = buildCisRemediationSteps(report, {
+      routerosVersion: '   ',
+      managementCidr: '10.10.0.0/24',
+    });
     expect(plan724.routeros_version).toBe('7.24.1 (stable)');
     expect(plan724.is_at_least_7_24).toBe(true);
     expect(plan724.steps).toEqual([
@@ -1179,10 +1191,20 @@ describe('CIS Auto-Remediation Engine (version-aware & protected-menu separation
       'INVALID_MULTI_STEP_COUNT',
       'CIS remediation maxSteps must be an integer between 1 and 10.'
     );
+    // Bare IP and comma-separated multi-CIDR/IP management restrictions are valid
+    expect(buildCisRemediationSteps(emptyReport, { managementCidr: '10.0.0.1' }).steps).toEqual([]);
+    expect(
+      buildCisRemediationSteps(emptyReport, { managementCidr: '10.10.0.0/24, 192.168.1.10' }).steps
+    ).toEqual([]);
     expectSafeModeError(
-      () => buildCisRemediationSteps(emptyReport, { managementCidr: '10.0.0.1' }),
+      () => buildCisRemediationSteps(emptyReport, { managementCidr: 'not-a-cidr' }),
       'INVALID_MANAGEMENT_CIDR',
-      'managementCidr must be a valid IPv4 or IPv6 CIDR (e.g. prefix notation).'
+      'managementCidr must be one or more comma-separated non-wildcard IPv4/IPv6 addresses or CIDRs.'
+    );
+    expectSafeModeError(
+      () => buildCisRemediationSteps(emptyReport, { managementCidr: '0.0.0.0/0' }),
+      'INVALID_MANAGEMENT_CIDR',
+      'managementCidr must be one or more comma-separated non-wildcard IPv4/IPv6 addresses or CIDRs.'
     );
     expectSafeModeError(
       () => buildCisRemediationSteps(emptyReport, { mgmtInterfaceList: 'BAD;LIST' }),
@@ -1292,10 +1314,12 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
       const confirmationCode =
         typeof bpPlan.confirmation_code === 'string' ? bpPlan.confirmation_code : '';
 
+      const aliceActor = { principal_id: 'alice@isp.example', role: 'operator' as const };
       const dry = await planner.applyPlannedChange({
         proposal_id: proposalId,
         confirmation_code: confirmationCode,
         dry_run: true,
+        actor: aliceActor,
       });
       expect(dry.status).toBe('DRY_RUN_PREVIEW');
       expect(dry.proposal_consumed).toBe(false);
@@ -1303,13 +1327,25 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
       expect(dry.plan_mode).toBe('blueprint');
       expect(dry.blueprint).toBe('vlan_interface_provision');
       expect(dry.verify_ping_target).toBe('1.1.1.1');
-      expect(dry.planned_by).toEqual({ principal_id: 'alice@isp.example', role: 'operator' });
+      expect(dry.planned_by).toEqual(aliceActor);
+
+      // Different principal cannot hijack alice's planned proposal
+      await expectAsyncSafeModeError(
+        planner.applyPlannedChange({
+          proposal_id: proposalId,
+          confirmation_code: confirmationCode,
+          safemode_seconds: 45,
+          actor: { principal_id: 'bob@isp.example', role: 'admin' },
+        }),
+        'PROPOSAL_PRINCIPAL_MISMATCH',
+        `Proposal '${proposalId}' was planned by principal 'alice@isp.example' and cannot be applied by 'bob@isp.example'.`
+      );
 
       const applied = await planner.applyPlannedChange({
         proposal_id: proposalId,
         confirmation_code: confirmationCode,
         safemode_seconds: 45,
-        actor: { principal_id: 'bob@isp.example', role: 'admin' },
+        actor: aliceActor,
       });
       expect(applied.status).toBe('APPLIED_AND_VERIFIED');
       expect(applied.proposal_consumed).toBe(true);
@@ -1318,8 +1354,8 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
       expect(applied.verify_ping_target).toBe('1.1.1.1');
       expect(applied.ping_replies_received).toBe(2);
       expect(applied.approval_method).toBe('confirmation_code');
-      expect(applied.planned_by).toEqual({ principal_id: 'alice@isp.example', role: 'operator' });
-      expect(applied.applied_by).toEqual({ principal_id: 'bob@isp.example', role: 'admin' });
+      expect(applied.planned_by).toEqual(aliceActor);
+      expect(applied.applied_by).toEqual(aliceActor);
 
       // Multi-step with snake_case and ordered chain DELETE capturing place-before
       const origFilterLen = mock.state.tables['ip/firewall/filter']!.length;
@@ -1548,11 +1584,13 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
       const confirmationCode =
         typeof plan.confirmation_code === 'string' ? plan.confirmation_code : '';
 
+      const aliceActor = { principal_id: 'alice@isp.example', role: 'operator' as const };
       // Single-step dry_run does not mutate router or consume proposal
       const drySingle = await planner.applyPlannedChange({
         proposal_id: proposalId,
         confirmation_code: confirmationCode,
         dry_run: true,
+        actor: aliceActor,
       });
       expect(drySingle.status).toBe('DRY_RUN_PREVIEW');
       expect(drySingle.proposal_consumed).toBe(false);
@@ -1563,6 +1601,7 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
         planner.applyPlannedChange({
           proposal_id: proposalId,
           confirmation_code: confirmationCode,
+          actor: aliceActor,
         }),
         'ELICITATION_UNAVAILABLE_ON_TRANSPORT',
         'Human-in-the-loop elicitation is required by MIKROTIK_APPROVAL_MODE=elicitation-required, but this transport does not support interactive approval.'
@@ -1573,6 +1612,7 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
         planner.applyPlannedChange({
           proposal_id: proposalId,
           confirmation_code: confirmationCode,
+          actor: aliceActor,
           requestHumanApproval: async () => ({ approved: false, reason: 'Change freeze active' }),
         }),
         'ELICITATION_DECLINED',
@@ -1583,6 +1623,7 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
         planner.applyPlannedChange({
           proposal_id: proposalId,
           confirmation_code: confirmationCode,
+          actor: aliceActor,
           approvalMode: 'auto',
           requestHumanApproval: async () => ({ approved: false }),
         }),
@@ -1595,6 +1636,7 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
       const applied = await planner.applyPlannedChange({
         proposal_id: proposalId,
         confirmation_code: confirmationCode,
+        actor: aliceActor,
         approvalMode: 'auto',
         requestHumanApproval: async (summary) => {
           capturedSummary = summary;

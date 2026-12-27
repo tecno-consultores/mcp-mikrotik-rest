@@ -215,8 +215,8 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
       expect(tenPlan.steps).toHaveLength(10);
       const segments = tenPlan.combinedRollbackScript.split('; ');
       expect(segments).toHaveLength(10);
-      expect(segments[0]).toContain('-s10"');
-      expect(segments[9]).toContain('-s1"');
+      expect(segments[0]).toContain('-s10\\\\]"');
+      expect(segments[9]).toContain('-s01\\\\]"');
       for (const seg of segments) {
         expect(seg.startsWith(':do { ')).toBe(true);
         expect(seg.endsWith(' } on-error={}')).toBe(true);
@@ -251,7 +251,7 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
       // Verify strict LIFO order: step 3 (add *2 place-before=*3) -> step 2 (patch *1) -> step 1 (remove marker)
       const idxStep3 = multiPlan.combinedRollbackScript.indexOf('place-before=*3');
       const idxStep2 = multiPlan.combinedRollbackScript.indexOf('Allow established');
-      const idxStep1 = multiPlan.combinedRollbackScript.indexOf('mcp-sm:tx3step1-s1');
+      const idxStep1 = multiPlan.combinedRollbackScript.indexOf('mcp-sm:tx3step1-s01\\\\]');
       expect(idxStep3).toBeGreaterThan(-1);
       expect(idxStep2).toBeGreaterThan(idxStep3);
       expect(idxStep1).toBeGreaterThan(idxStep2);

@@ -19,9 +19,21 @@ const NON_UNICAST_NOISE_IPS: ReadonlySet<string> = new Set([
   'unknown',
 ]);
 
+const CONNTRACK_PROPLIST: readonly string[] = Object.freeze([
+  'src-address',
+  'dst-address',
+  'protocol',
+  'tcp-state',
+  'orig-packets',
+  'repl-packets',
+  'orig-rate',
+  'repl-rate',
+]);
+
 interface IpAggregate {
   conns: number;
   packets: number;
+  rateBps: number;
 }
 
 function stripBracketedIpv6Port(raw: string): string {
@@ -42,10 +54,16 @@ function stripPortFromEndpoint(raw: unknown): string {
   return raw.startsWith('[') ? stripBracketedIpv6Port(raw) : stripSingleColonPort(raw);
 }
 
-function addAggregate(map: Map<string, IpAggregate>, ip: string, packets: number): void {
-  const existing = map.get(ip) ?? { conns: 0, packets: 0 };
+function addAggregate(
+  map: Map<string, IpAggregate>,
+  ip: string,
+  packets: number,
+  rateBps: number
+): void {
+  const existing = map.get(ip) ?? { conns: 0, packets: 0, rateBps: 0 };
   existing.conns += 1;
   existing.packets += packets;
+  existing.rateBps += rateBps;
   map.set(ip, existing);
 }
 
@@ -56,10 +74,13 @@ function isNoiseEndpoint(srcIp: string, dstIp: string): boolean {
 function readPacketPair(row: Record<string, unknown>): {
   readonly orig: number;
   readonly repl: number;
+  readonly rateBps: number;
 } {
   return {
     orig: parseRouterOsNumber(row['orig-packets']) ?? 0,
     repl: parseRouterOsNumber(row['repl-packets']) ?? 0,
+    rateBps:
+      (parseRouterOsNumber(row['orig-rate']) ?? 0) + (parseRouterOsNumber(row['repl-rate']) ?? 0),
   };
 }
 
@@ -95,29 +116,63 @@ function aggregateConnections(rows: readonly Record<string, unknown>[]): {
       continue;
     }
     const pkts = readPacketPair(row);
-    addAggregate(bySrc, srcIp, pkts.orig);
-    addAggregate(byDst, dstIp, pkts.orig + pkts.repl);
+    const totalPkts = pkts.orig + pkts.repl;
+    addAggregate(bySrc, srcIp, totalPkts, pkts.rateBps);
+    addAggregate(byDst, dstIp, totalPkts, pkts.rateBps);
   }
   return { bySrc, byDst, ignoredBroadcastEntries, protocolBreakdown, tcpStateBreakdown };
 }
 
-function compareSpikes(
-  a: { readonly connections: number; readonly packets: number },
-  b: { readonly connections: number; readonly packets: number }
-): number {
+interface SpikeRow {
+  readonly ip: string;
+  readonly connections: number;
+  readonly packets: number;
+  readonly rate_bps?: number;
+  readonly measured_pps?: number;
+}
+
+function compareSpikes(a: SpikeRow, b: SpikeRow): number {
   return b.connections - a.connections || b.packets - a.packets;
+}
+
+function buildSpikeEntry(ip: string, agg: IpAggregate, measuredPps: number | undefined): SpikeRow {
+  return {
+    ip,
+    connections: agg.conns,
+    packets: agg.packets,
+    ...(agg.rateBps > 0 ? { rate_bps: agg.rateBps } : {}),
+    ...(measuredPps !== undefined ? { measured_pps: measuredPps } : {}),
+  };
+}
+
+function exceedsSpikeThreshold(
+  agg: IpAggregate,
+  measuredPps: number | undefined,
+  thresholds: { readonly conns: number; readonly packets: number; readonly pps: number | undefined }
+): boolean {
+  if (agg.conns >= thresholds.conns) {
+    return true;
+  }
+  if (thresholds.pps !== undefined && measuredPps !== undefined) {
+    return measuredPps >= thresholds.pps;
+  }
+  return agg.packets >= thresholds.packets;
 }
 
 function extractSpikes(
   map: Map<string, IpAggregate>,
-  thresholdConns: number,
-  thresholdPps: number
-): { readonly ip: string; readonly connections: number; readonly packets: number }[] {
-  const spikes: { readonly ip: string; readonly connections: number; readonly packets: number }[] =
-    [];
+  thresholds: {
+    readonly conns: number;
+    readonly packets: number;
+    readonly pps: number | undefined;
+  },
+  ppsByIp?: ReadonlyMap<string, number>
+): SpikeRow[] {
+  const spikes: SpikeRow[] = [];
   for (const [ip, agg] of map.entries()) {
-    if (agg.conns >= thresholdConns || agg.packets >= thresholdPps) {
-      spikes.push({ ip, connections: agg.conns, packets: agg.packets });
+    const measuredPps = ppsByIp?.get(ip);
+    if (exceedsSpikeThreshold(agg, measuredPps, thresholds)) {
+      spikes.push(buildSpikeEntry(ip, agg, measuredPps));
     }
   }
   return spikes.toSorted(compareSpikes).slice(0, 20);
@@ -147,22 +202,35 @@ function buildConntrackStats(
   };
 }
 
+async function fetchOptionalIpv6ConntrackSample(
+  client: MikrotikRestClient
+): Promise<{ readonly rows: readonly Record<string, unknown>[]; readonly sizeTruncated: boolean }> {
+  try {
+    const rows = await client.print<Record<string, unknown>>('ipv6/firewall/connection', {
+      proplist: CONNTRACK_PROPLIST,
+      timeoutTier: 'diagnostic',
+    });
+    return { rows, sizeTruncated: false };
+  } catch (err) {
+    if (err instanceof ResponseTooLargeError) {
+      return { rows: [], sizeTruncated: true };
+    }
+    return { rows: [], sizeTruncated: false };
+  }
+}
+
 async function fetchConntrackSample(
   client: MikrotikRestClient
 ): Promise<{ readonly rows: readonly Record<string, unknown>[]; readonly sizeTruncated: boolean }> {
   try {
-    const rows = await client.print<Record<string, unknown>>('ip/firewall/connection', {
-      proplist: [
-        'src-address',
-        'dst-address',
-        'protocol',
-        'tcp-state',
-        'orig-packets',
-        'repl-packets',
-      ],
-      timeoutTier: 'diagnostic',
-    });
-    return { rows, sizeTruncated: false };
+    const [v4Rows, v6Res] = await Promise.all([
+      client.print<Record<string, unknown>>('ip/firewall/connection', {
+        proplist: CONNTRACK_PROPLIST,
+        timeoutTier: 'diagnostic',
+      }),
+      fetchOptionalIpv6ConntrackSample(client),
+    ]);
+    return { rows: [...v4Rows, ...v6Res.rows], sizeTruncated: v6Res.sizeTruncated };
   } catch (err) {
     if (err instanceof ResponseTooLargeError) {
       return { rows: [], sizeTruncated: true };
@@ -171,12 +239,63 @@ async function fetchConntrackSample(
   }
 }
 
+function computeDeltaPpsMap(
+  first: ReadonlyMap<string, IpAggregate>,
+  second: ReadonlyMap<string, IpAggregate>,
+  elapsedSeconds: number
+): Map<string, number> {
+  const ppsMap = new Map<string, number>();
+  const dt = Math.max(0.05, elapsedSeconds);
+  for (const [ip, agg2] of second.entries()) {
+    const agg1 = first.get(ip);
+    const delta = Math.max(0, agg2.packets - (agg1?.packets ?? 0));
+    ppsMap.set(ip, Number((delta / dt).toFixed(2)));
+  }
+  return ppsMap;
+}
+
+function waitBriefDeltaMs(ms: number): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, ms));
+}
+
+async function maybeMeasurePpsMaps(
+  client: MikrotikRestClient,
+  firstAgg: {
+    readonly bySrc: ReadonlyMap<string, IpAggregate>;
+    readonly byDst: ReadonlyMap<string, IpAggregate>;
+  },
+  params: TrafficAnomalyParams,
+  sizeTruncated: boolean
+): Promise<{
+  readonly srcPps?: ReadonlyMap<string, number>;
+  readonly dstPps?: ReadonlyMap<string, number>;
+}> {
+  if (
+    params.threshold_pps === undefined ||
+    params.threshold_packets !== undefined ||
+    sizeTruncated
+  ) {
+    return {};
+  }
+  const t0 = Date.now();
+  await waitBriefDeltaMs(150);
+  const second = await fetchConntrackSample(client);
+  const elapsedSeconds = (Date.now() - t0) / 1000;
+  const secondAgg = aggregateConnections(second.rows.slice(0, MAX_CONNTRACK_SAMPLE_ROWS));
+  return {
+    srcPps: computeDeltaPpsMap(firstAgg.bySrc, secondAgg.bySrc, elapsedSeconds),
+    dstPps: computeDeltaPpsMap(firstAgg.byDst, secondAgg.byDst, elapsedSeconds),
+  };
+}
+
 function resolveAnomalyThresholds(params: TrafficAnomalyParams): {
   readonly packets: number;
+  readonly pps: number | undefined;
   readonly conns: number;
 } {
   return {
     packets: params.threshold_packets ?? params.threshold_pps ?? 1000,
+    pps: params.threshold_packets === undefined ? params.threshold_pps : undefined,
     conns: params.threshold_conns ?? 500,
   };
 }
@@ -192,19 +311,24 @@ export async function detectTrafficAnomalies(
   ]);
   const conntrack = buildConntrackStats(tracking, sampleRes.rows.length);
   const sample = sampleRes.rows.slice(0, MAX_CONNTRACK_SAMPLE_ROWS);
-  const { bySrc, byDst, ignoredBroadcastEntries, protocolBreakdown, tcpStateBreakdown } =
-    aggregateConnections(sample);
-  const truncatedFlag = sampleRes.sizeTruncated ? { sample_truncated_by_size_limit: true } : {};
+  const agg = aggregateConnections(sample);
+  const ppsMaps = await maybeMeasurePpsMaps(client, agg, params, sampleRes.sizeTruncated);
+  const truncatedMeta = sampleRes.sizeTruncated
+    ? {
+        sample_truncated_by_size_limit: true,
+        warning: 'CONNTRACK_TRUNCATED_OVER_5MIB_UNDER_LOAD',
+      }
+    : {};
   return {
     router_id: client.router.router_id,
     conntrack,
     sample_size: sample.length,
     sampled: conntrack.total_entries > sample.length || sampleRes.sizeTruncated,
-    ...truncatedFlag,
-    ignored_broadcast_entries: ignoredBroadcastEntries,
-    protocol_breakdown: protocolBreakdown,
-    tcp_state_breakdown: tcpStateBreakdown,
-    source_spikes: extractSpikes(bySrc, thresholds.conns, thresholds.packets),
-    destination_spikes: extractSpikes(byDst, thresholds.conns, thresholds.packets),
+    ...truncatedMeta,
+    ignored_broadcast_entries: agg.ignoredBroadcastEntries,
+    protocol_breakdown: agg.protocolBreakdown,
+    tcp_state_breakdown: agg.tcpStateBreakdown,
+    source_spikes: extractSpikes(agg.bySrc, thresholds, ppsMaps.srcPps),
+    destination_spikes: extractSpikes(agg.byDst, thresholds, ppsMaps.dstPps),
   };
 }

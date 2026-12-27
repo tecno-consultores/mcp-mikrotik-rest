@@ -227,10 +227,21 @@ describe('Task 13: Pass 2 pure mutation-kill suite for cis/helpers.ts & diagnost
       ip: string;
       connections: number;
       packets: number;
+      measured_pps: number;
     }>;
     expect(srcSpikes).toHaveLength(20);
-    expect(srcSpikes[0]).toEqual({ ip: '198.51.100.2', connections: 2, packets: 500 });
-    expect(srcSpikes[1]).toEqual({ ip: '2001:db8::1', connections: 2, packets: 300 });
+    expect(srcSpikes[0]).toEqual({
+      ip: '198.51.100.2',
+      connections: 2,
+      packets: 500,
+      measured_pps: 0,
+    });
+    expect(srcSpikes[1]).toEqual({
+      ip: '2001:db8::1',
+      connections: 2,
+      packets: 400,
+      measured_pps: 0,
+    });
 
     // Below 80% (79%) -> saturation_alert=false; total-entries === rows.length -> sampled=false; without total-ip6-entries -> omitted
     mock.state.singletons['ip/firewall/connection/tracking'] = {

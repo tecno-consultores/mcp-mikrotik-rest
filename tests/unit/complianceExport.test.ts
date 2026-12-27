@@ -381,7 +381,7 @@ describe('Compliance Export (SARIF 2.1.0, RoSGrid Federation Bundle v1, and atom
               artifactLocation: { uri: 'routeros://edge-01/cis/CIS-1.11' },
             },
             logicalLocations: [
-              { name: 'edge-01', fullyQualifiedName: 'edge-01/cis/CIS-1.11', kind: 'device' },
+              { name: 'edge-01', fullyQualifiedName: 'edge-01/cis/CIS-1.11', kind: 'resource' },
             ],
           },
         ],
@@ -416,7 +416,7 @@ describe('Compliance Export (SARIF 2.1.0, RoSGrid Federation Bundle v1, and atom
               {
                 name: 'edge-01',
                 fullyQualifiedName: 'edge-01/cve/CVE-2024-54772',
-                kind: 'device',
+                kind: 'resource',
               },
             ],
           },
@@ -451,7 +451,7 @@ describe('Compliance Export (SARIF 2.1.0, RoSGrid Federation Bundle v1, and atom
               {
                 name: 'edge-01',
                 fullyQualifiedName: 'edge-01/certificate/www-ssl-cert',
-                kind: 'device',
+                kind: 'resource',
               },
             ],
           },
@@ -647,10 +647,19 @@ describe('Compliance Export (SARIF 2.1.0, RoSGrid Federation Bundle v1, and atom
         (failClosedCert.document as unknown as SarifDoc).runs[0]?.results[0]?.message.text
       ).toContain('FAIL_CLOSED');
 
-      // 4) No auditCertificates and no static cert findings produces clean empty certificates list
+      // 4) Default export audits live RouterOS certificates; explicit empty static map yields clean empty list
+      const defaultCertBundle = await exportFleetCompliance(inv, clients, {
+        format: 'rosgrid-bundle',
+        router_id: 'corp-02',
+      });
+      const defaultCertDoc = defaultCertBundle.document as unknown as RosGridBundleDoc;
+      expect(defaultCertDoc.routers[0]?.certificates.total).toBe(1);
+      expect(defaultCertDoc.routers[0]?.certificates.ok).toBe(1);
+
       const noCertBundle = await exportFleetCompliance(inv, clients, {
         format: 'rosgrid-bundle',
         router_id: 'corp-02',
+        certificate_findings_by_router: { 'corp-02': [] },
       });
       const noCertDoc = noCertBundle.document as unknown as RosGridBundleDoc;
       expect(noCertDoc.routers[0]?.certificates).toEqual({
@@ -747,6 +756,7 @@ describe('Compliance Export (SARIF 2.1.0, RoSGrid Federation Bundle v1, and atom
       expect(offlineResult.message.text).not.toBe(
         "Router 'corp-02' unreachable: connection failed"
       );
+      expect(run.invocations[0]?.executionSuccessful).toBe(false);
       expect(offlineResult.locations).toEqual([
         {
           physicalLocation: {
@@ -756,7 +766,7 @@ describe('Compliance Export (SARIF 2.1.0, RoSGrid Federation Bundle v1, and atom
             {
               name: 'corp-02',
               fullyQualifiedName: 'corp-02/availability/offline',
-              kind: 'device',
+              kind: 'resource',
             },
           ],
         },

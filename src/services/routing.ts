@@ -60,6 +60,24 @@ function readStringField(row: Record<string, unknown>, key: string): string {
   return typeof row[key] === 'string' ? row[key] : '';
 }
 
+function hasPrefixBoundary(val: string, prefix: string): boolean {
+  if (!val.startsWith(prefix)) {
+    return false;
+  }
+  const next = val[prefix.length];
+  return next === '/' || next === '.' || next === ':';
+}
+
+function matchesSinglePrefixCandidate(val: string, prefix: string): boolean {
+  if (val.length === 0) {
+    return false;
+  }
+  if (prefix.includes('/')) {
+    return val === prefix;
+  }
+  return val === prefix || hasPrefixBoundary(val, prefix);
+}
+
 function matchesPrefix(row: Record<string, unknown>, prefix: string | undefined): boolean {
   if (!prefix) {
     return true;
@@ -69,7 +87,7 @@ function matchesPrefix(row: Record<string, unknown>, prefix: string | undefined)
     readStringField(row, 'prefix'),
     readStringField(row, 'dst'),
   ];
-  return candidates.some((val) => val.includes(prefix));
+  return candidates.some((val) => matchesSinglePrefixCandidate(val, prefix));
 }
 
 function matchesPeer(row: Record<string, unknown>, peer: string | undefined): boolean {
@@ -97,14 +115,31 @@ const BGP_ROUTE_PROPLIST: readonly string[] = Object.freeze([
   'belongs-to',
   'routing-table',
   'bgp-as-path',
+  'bgp.as-path',
   'bgp-communities',
   'bgp.communities',
   'ext-communities',
   'bgp-ext-communities',
+  'bgp.ext-communities',
   'large-communities',
   'bgp-large-communities',
+  'bgp.large-communities',
   'bgp-local-pref',
+  'bgp.local-pref',
   'bgp-med',
+  'bgp.med',
+  'bgp.origin',
+]);
+
+const INACTIVE_ROUTE_PROPLIST: readonly string[] = Object.freeze([
+  '.id',
+  'dst-address',
+  'gateway',
+  'routing-table',
+  'distance',
+  'active',
+  'disabled',
+  'comment',
 ]);
 
 const BGP_ADVERTISEMENT_PROPLIST: readonly string[] = Object.freeze([
@@ -125,22 +160,35 @@ const BGP_ADVERTISEMENT_PROPLIST: readonly string[] = Object.freeze([
   'origin',
 ]);
 
+async function tryFetchUnifiedBgpRoutes(
+  client: MikrotikRestClient,
+  opts: {
+    readonly query: readonly string[];
+    readonly proplist: readonly string[];
+    readonly timeoutTier: 'diagnostic';
+  },
+  hasPrefix: boolean
+): Promise<Record<string, unknown>[] | null> {
+  try {
+    const unified = await client.print<Record<string, unknown>>('routing/route', opts);
+    return unified.length > 0 || hasPrefix ? unified : null;
+  } catch {
+    return null;
+  }
+}
+
 async function fetchBgpRoutes(
   client: MikrotikRestClient,
   prefix: string | undefined
 ): Promise<Record<string, unknown>[]> {
   const exactPrefixQuery = prefix?.includes('/') ? [`=dst-address=${prefix}`] : [];
-  const query = ['=bgp=true', ...exactPrefixQuery];
-  const opts = { query, proplist: BGP_ROUTE_PROPLIST, timeoutTier: 'diagnostic' as const };
-  try {
-    const unified = await client.print<Record<string, unknown>>('routing/route', opts);
-    if (unified.length > 0) {
-      return unified;
-    }
-  } catch {
-    // Fallback to /ip/route on routers or mocks without /routing/route table populated
-  }
-  return client.print<Record<string, unknown>>('ip/route', opts);
+  const opts = {
+    query: ['=bgp=true', ...exactPrefixQuery],
+    proplist: BGP_ROUTE_PROPLIST,
+    timeoutTier: 'diagnostic' as const,
+  };
+  const unified = await tryFetchUnifiedBgpRoutes(client, opts, prefix !== undefined);
+  return unified ?? client.print<Record<string, unknown>>('ip/route', opts);
 }
 
 async function fetchBgpAdvertisements(
@@ -188,10 +236,14 @@ async function safePrintOptional(
   client: MikrotikRestClient,
   menu: string,
   degraded: DegradedProbeError[],
-  query?: readonly string[]
+  opts?: {
+    readonly query?: readonly string[];
+    readonly proplist?: readonly string[];
+    readonly timeoutTier?: 'standard' | 'diagnostic';
+  }
 ): Promise<Record<string, unknown>[]> {
   try {
-    return await client.print<Record<string, unknown>>(menu, query ? { query } : {});
+    return await client.print<Record<string, unknown>>(menu, opts ?? {});
   } catch (err) {
     degraded.push({ menu, error: redactErrorMessage(err) });
     return [];
@@ -207,8 +259,8 @@ async function inspectPassiveDns(
     degraded.push({ menu: 'ip/dns', error: redactErrorMessage(err) });
     return {};
   });
-  const query = domain ? [`=name=${domain}`] : undefined;
-  const cacheEntries = await safePrintOptional(client, 'ip/dns/cache', degraded, query);
+  const opts = domain ? { query: [`=name=${domain}`] } : undefined;
+  const cacheEntries = await safePrintOptional(client, 'ip/dns/cache', degraded, opts);
   return {
     config: redactSecrets(dnsConfig),
     queried_domain: domain ?? null,
@@ -224,13 +276,18 @@ export async function inspectRoutingDeep(
 ): Promise<Record<string, unknown>> {
   const limit = Math.min(Math.max(1, options.limit ?? 50), 100);
   const degraded: DegradedProbeError[] = [];
+  const inactiveRouteOpts = {
+    query: ['=active=false'],
+    proplist: INACTIVE_ROUTE_PROPLIST,
+    timeoutTier: 'diagnostic' as const,
+  };
   const [bfd, bgpConn, filters, v4Inactive, v6Inactive, ldp, vpls, radius, dns] = await Promise.all(
     [
       safePrintOptional(client, 'routing/bfd/session', degraded),
       safePrintOptional(client, 'routing/bgp/connection', degraded),
       safePrintOptional(client, 'routing/filter/rule', degraded),
-      safePrintOptional(client, 'ip/route', degraded, ['=active=false']),
-      safePrintOptional(client, 'ipv6/route', degraded, ['=active=false']),
+      safePrintOptional(client, 'ip/route', degraded, inactiveRouteOpts),
+      safePrintOptional(client, 'ipv6/route', degraded, inactiveRouteOpts),
       safePrintOptional(client, 'mpls/ldp/neighbor', degraded),
       safePrintOptional(client, 'interface/vpls', degraded),
       safePrintOptional(client, 'radius', degraded),

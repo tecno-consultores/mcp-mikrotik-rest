@@ -87,6 +87,8 @@ const CVE_PROBE_CONCURRENCY = 5;
 const CPE_CHANNEL_TOKENS: ReadonlySet<string> = new Set([
   'stable',
   'long-term',
+  'long_term',
+  'ltr',
   'testing',
   'development',
 ]);
@@ -485,31 +487,72 @@ function classifySingleCve(
   }
 }
 
+function buildNvdRequestHeaders(nvdApiKey: string | undefined): Record<string, string> {
+  return nvdApiKey ? { apiKey: nvdApiKey } : {};
+}
+
+function parseNvdPageSummary(
+  body: string,
+  startIndex: number
+): {
+  readonly records: NormalizedCveRecord[];
+  readonly rawCount: number;
+  readonly totalResults: number;
+} {
+  const parsed = JSON.parse(body) as { totalResults?: unknown; vulnerabilities?: unknown };
+  const rawCount = Array.isArray(parsed.vulnerabilities) ? parsed.vulnerabilities.length : 0;
+  const records = parseNvdV2Response(parsed);
+  const totalResults =
+    typeof parsed.totalResults === 'number' ? parsed.totalResults : startIndex + rawCount;
+  return { records, rawCount, totalResults };
+}
+
 async function fetchNvdPage(
   startIndex: number,
   options: { readonly nvdApiKey?: string; readonly fetchFn?: typeof fetch }
-): Promise<{ readonly records: NormalizedCveRecord[]; readonly totalResults: number }> {
+): Promise<{
+  readonly records: NormalizedCveRecord[];
+  readonly rawCount: number;
+  readonly totalResults: number;
+}> {
   const url = assertAllowedNvdUrl(
     `${NVD_CVE_API_URL}?keywordSearch=MikroTik+RouterOS&resultsPerPage=${NVD_PAGE_SIZE}&startIndex=${startIndex}`
   );
-  const headers: Record<string, string> = {};
-  if (options.nvdApiKey) {
-    headers.apiKey = options.nvdApiKey;
-  }
   const res = await safeExternalFetch(url, {
     timeoutMs: 10_000,
     maxBytes: 2 * 1024 * 1024,
-    headers,
+    headers: buildNvdRequestHeaders(options.nvdApiKey),
     ...(options.fetchFn ? { fetchFn: options.fetchFn } : {}),
   });
   if (res.status !== 200) {
     throw new Error(`NIST NVD API returned HTTP ${res.status}`);
   }
-  const parsed = JSON.parse(res.body) as { totalResults?: unknown; vulnerabilities?: unknown };
-  const records = parseNvdV2Response(parsed);
-  const totalResults =
-    typeof parsed.totalResults === 'number' ? parsed.totalResults : startIndex + records.length;
-  return { records, totalResults };
+  return parseNvdPageSummary(res.body, startIndex);
+}
+
+function resolveCvssFallback(
+  live: NormalizedCveRecord,
+  seed: NormalizedCveRecord
+): Pick<NormalizedCveRecord, 'cvss_version' | 'cvss_score' | 'severity'> {
+  return {
+    cvss_version: live.cvss_version === 'unknown' ? seed.cvss_version : live.cvss_version,
+    cvss_score: live.cvss_score ?? seed.cvss_score,
+    severity: live.severity === 'UNKNOWN' ? seed.severity : live.severity,
+  };
+}
+
+function mergeSingleLiveWithSeed(
+  live: NormalizedCveRecord,
+  seed: NormalizedCveRecord | undefined
+): NormalizedCveRecord {
+  if (!seed || live.affected_ranges.length > 0) {
+    return live;
+  }
+  return {
+    ...live,
+    affected_ranges: seed.affected_ranges,
+    ...resolveCvssFallback(live, seed),
+  };
 }
 
 function mergeWithOfflineSeed(
@@ -520,7 +563,7 @@ function mergeWithOfflineSeed(
     byId.set(seed.cve_id, seed);
   }
   for (const live of liveRecords) {
-    byId.set(live.cve_id, live);
+    byId.set(live.cve_id, mergeSingleLiveWithSeed(live, byId.get(live.cve_id)));
   }
   return Array.from(byId.values());
 }
@@ -532,9 +575,9 @@ async function fetchLiveNvdCves(options: {
   const collected: NormalizedCveRecord[] = [];
   for (let page = 0; page < MAX_NVD_PAGES; page += 1) {
     const startIndex = page * NVD_PAGE_SIZE;
-    const { records, totalResults } = await fetchNvdPage(startIndex, options);
+    const { records, rawCount, totalResults } = await fetchNvdPage(startIndex, options);
     collected.push(...records);
-    if (records.length === 0 || startIndex + NVD_PAGE_SIZE >= totalResults) {
+    if (rawCount === 0 || startIndex + NVD_PAGE_SIZE >= totalResults) {
       break;
     }
   }

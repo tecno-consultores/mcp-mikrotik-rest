@@ -169,6 +169,7 @@ describe('CIS 36-Directive Comprehensive FAIL / NA / Edge Branch Coverage', () =
           disabled: 'false',
           dynamic: 'false',
           certificate: 'rosgrid-ssl',
+          'tls-version': 'only-1.2',
           'available-from': '10.250.3.0/24',
         },
         {

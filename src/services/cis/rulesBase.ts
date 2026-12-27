@@ -95,19 +95,20 @@ async function evalCis104(
 }
 
 const STRONG_TLS_VERSIONS = new Set(['only-1.2', 'only-1.3', 'only-1.2-or-later']);
+const MIN_IMPLIED_RSA_BITS = 528;
 
 function hasWeakTlsVersion(svc: Record<string, unknown>): boolean {
-  if (!Object.hasOwn(svc, 'tls-version')) {
-    return false;
-  }
   const tlsVer = readStr(svc, 'tls-version').toLowerCase();
-  return tlsVer === '' || !STRONG_TLS_VERSIONS.has(tlsVer);
+  return !STRONG_TLS_VERSIONS.has(tlsVer);
 }
 
 function isWeakRsaCert(cert: Record<string, unknown>): boolean {
   const keyType = readStr(cert, 'key-type').toLowerCase();
   const keySize = parseRouterOsNumber(cert['key-size']);
-  return (keyType === '' || keyType === 'rsa') && keySize !== null && keySize < 2048;
+  if (keySize === null || keySize >= 2048) {
+    return false;
+  }
+  return keyType === 'rsa' || (keyType === '' && keySize >= MIN_IMPLIED_RSA_BITS);
 }
 
 function isCertificateUnhealthy(cert: Record<string, unknown> | undefined): boolean {
@@ -161,8 +162,8 @@ async function evalCis105(
   if (activeTls.length === 0) {
     return makeFinding(
       meta,
-      'PASS',
-      'Active TLS management services enforce healthy certificates and modern TLS.',
+      'NOT_APPLICABLE',
+      'No active TLS management services (www-ssl/api-ssl) enabled.',
       activeTls
     );
   }
@@ -210,17 +211,27 @@ async function evalCis106(
   return makeFinding(meta, 'PASS', 'All active management services restrict source addresses.');
 }
 
+function isSshForwardingDisabled(ssh: Record<string, unknown>): boolean {
+  const forwarding = readStr(ssh, 'forwarding-enabled').toLowerCase();
+  return forwarding === '' || forwarding === 'no' || forwarding === 'false';
+}
+
 async function evalCis107(
   ctx: CisAuditContext,
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
   const ssh = await ctx.client.get<Record<string, unknown>>('ip/ssh');
   const strongCrypto = parseRouterOsBool(ssh['strong-crypto']);
-  const forwarding = readStr(ssh, 'forwarding-enabled').toLowerCase();
-  if (strongCrypto && (forwarding === '' || forwarding === 'no' || forwarding === 'false')) {
+  const noneCrypto = parseRouterOsBool(ssh['allow-none-crypto']);
+  if (strongCrypto && !noneCrypto && isSshForwardingDisabled(ssh)) {
     return makeFinding(meta, 'PASS', 'SSH strong-crypto enabled and forwarding disabled.', [ssh]);
   }
-  return makeFinding(meta, 'FAIL', 'SSH is missing strong-crypto or allows forwarding.', [ssh]);
+  return makeFinding(
+    meta,
+    'FAIL',
+    'SSH is missing strong-crypto, allows none-crypto, or allows forwarding.',
+    [ssh]
+  );
 }
 
 function isInterfaceListRestricted(listName: string): boolean {
@@ -356,15 +367,33 @@ const SECURITY_SYSLOG_TOPICS: ReadonlySet<string> = new Set([
   'system',
 ]);
 
+const SYSLOG_SEVERITY_TOPICS: ReadonlySet<string> = new Set([
+  'critical',
+  'error',
+  'warning',
+  'info',
+  'debug',
+]);
+
+const NEGATED_SECURITY_TOPICS: ReadonlySet<string> = new Set(['!critical', '!error', '!account']);
+
 function extractRuleTopicTokens(rule: Record<string, unknown>): string[] {
   const raw = rule.topics;
   const list = Array.isArray(raw) ? raw.map(String) : readStr(rule, 'topics').split(',');
   return list.map((t) => t.trim().toLowerCase()).filter((t) => t.length > 0);
 }
 
+function hasMutuallyExclusiveSeverities(tokens: readonly string[]): boolean {
+  const severities = new Set(tokens.filter((tok) => SYSLOG_SEVERITY_TOPICS.has(tok)));
+  return severities.size > 1;
+}
+
 function hasSecuritySyslogTopics(rule: Record<string, unknown>): boolean {
   const tokens = extractRuleTopicTokens(rule);
-  if (tokens.includes('!critical')) {
+  if (tokens.some((tok) => NEGATED_SECURITY_TOPICS.has(tok))) {
+    return false;
+  }
+  if (hasMutuallyExclusiveSeverities(tokens)) {
     return false;
   }
   return tokens.some((tok) => SECURITY_SYSLOG_TOPICS.has(tok));
@@ -428,7 +457,22 @@ function hasNoAddressOrPortScope(rule: Record<string, unknown>): boolean {
 }
 
 function hasNoInterfaceScope(rule: Record<string, unknown>): boolean {
-  return readStr(rule, 'in-interface') === '' && readStr(rule, 'in-interface-list') === '';
+  return (
+    readStr(rule, 'in-interface') === '' &&
+    readStr(rule, 'in-interface-list') === '' &&
+    readStr(rule, 'out-interface') === '' &&
+    readStr(rule, 'out-interface-list') === ''
+  );
+}
+
+function hasNoExtraMatcherScope(rule: Record<string, unknown>): boolean {
+  return (
+    readStr(rule, 'src-port') === '' &&
+    readStr(rule, 'packet-mark') === '' &&
+    readStr(rule, 'limit') === '' &&
+    readStr(rule, 'src-mac-address') === '' &&
+    readStr(rule, 'time') === ''
+  );
 }
 
 function hasNoProtoOrInterfaceScope(rule: Record<string, unknown>): boolean {
@@ -436,7 +480,8 @@ function hasNoProtoOrInterfaceScope(rule: Record<string, unknown>): boolean {
     readStr(rule, 'protocol') === '' &&
     readStr(rule, 'connection-state') === '' &&
     readStr(rule, 'dst-port') === '' &&
-    hasNoInterfaceScope(rule)
+    hasNoInterfaceScope(rule) &&
+    hasNoExtraMatcherScope(rule)
   );
 }
 

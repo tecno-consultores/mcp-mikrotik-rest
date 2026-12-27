@@ -132,11 +132,16 @@ export function parseMultiLaneNumbers(value: unknown): number[] {
   if (typeof value === 'number') {
     return Number.isFinite(value) ? [value] : [];
   }
+  if (Array.isArray(value)) {
+    return value
+      .map((item) => parseRouterOsNumber(item))
+      .filter((num): num is number => num !== null);
+  }
   if (typeof value !== 'string') {
     return [];
   }
   return value
-    .split(',')
+    .split(/[,;]/)
     .map(parseNumberString)
     .filter((num): num is number => num !== null);
 }

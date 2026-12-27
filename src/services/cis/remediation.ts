@@ -69,13 +69,9 @@ export interface CisRemediationPlanResult {
   readonly skipped_passing_count: number;
 }
 
-export const PROTECTED_REMEDIATION_MENUS: readonly string[] = Object.freeze([
-  ...DESTRUCTIVE_MUTATION_DENYLIST,
-  'system/routerboard',
-  'system/package',
-  'user',
-  'certificate',
-]);
+export const PROTECTED_REMEDIATION_MENUS: readonly string[] = Object.freeze(
+  Array.from(new Set([...DESTRUCTIVE_MUTATION_DENYLIST, 'system/routerboard']))
+);
 
 const MIN_REMEDIATION_STEPS = 1;
 const MAX_REMEDIATION_STEPS = 10;
@@ -221,17 +217,29 @@ function validateMaxSteps(maxSteps: number | undefined): number {
   return resolved;
 }
 
+function parseManagementCidrTokens(raw: string): readonly string[] {
+  return raw
+    .split(',')
+    .map((part) => part.trim())
+    .filter((part) => part.length > 0);
+}
+
 function validateOptionalManagementCidr(raw: string | undefined): string | undefined {
   if (raw === undefined) {
     return undefined;
   }
-  if (!isValidStrictCidr(raw, 'any', true)) {
+  const tokens = parseManagementCidrTokens(raw);
+  const allValid =
+    tokens.length > 0 &&
+    hasNonEmptyRestriction(raw) &&
+    tokens.every((tok) => isValidStrictCidr(tok, 'any', false));
+  if (!allValid) {
     throw new SafeModeError(
       'INVALID_MANAGEMENT_CIDR',
-      'managementCidr must be a valid IPv4 or IPv6 CIDR (e.g. prefix notation).'
+      'managementCidr must be one or more comma-separated non-wildcard IPv4/IPv6 addresses or CIDRs.'
     );
   }
-  return raw;
+  return tokens.join(',');
 }
 
 function validateOptionalMgmtList(raw: string | undefined): string {
@@ -268,35 +276,6 @@ function validateOptionalNtpServers(
     );
   }
   return raw;
-}
-
-function extractFirstValidCidr(raw: unknown): string | undefined {
-  if (!hasNonEmptyRestriction(raw) || typeof raw !== 'string') {
-    return undefined;
-  }
-  const tokens = raw
-    .split(',')
-    .map((part) => part.trim())
-    .filter((part) => part.length > 0);
-  return tokens.find((tok) => isValidStrictCidr(tok, 'any', true));
-}
-
-function extractRowManagementCidr(row: Record<string, unknown>): string | undefined {
-  return extractFirstValidCidr(row['available-from']) ?? extractFirstValidCidr(row.address);
-}
-
-function inferManagementCidrFromReport(auditReport: CisAuditReport): string | undefined {
-  const cis105 = auditReport.findings.find((f) => f.id === 'CIS-1.05' && f.status === 'PASS');
-  if (!cis105) {
-    return undefined;
-  }
-  for (const row of cis105.evidence) {
-    const found = extractRowManagementCidr(row);
-    if (found !== undefined) {
-      return found;
-    }
-  }
-  return undefined;
 }
 
 function validateOptionalSyslogServer(raw: string | undefined): string | undefined {
@@ -561,19 +540,39 @@ function hasExistingNtpServers(finding: CisDirectiveFinding): boolean {
   return row !== undefined && readStr(row, 'servers').length > 0;
 }
 
+function isNtpAlreadyEnabledWithServers(finding: CisDirectiveFinding): boolean {
+  const row = finding.evidence[0];
+  return row !== undefined && parseRouterOsBool(row.enabled) && readStr(row, 'servers').length > 0;
+}
+
+function resolveCis114ManualReason(
+  finding: CisDirectiveFinding,
+  ctx: RemediationContext
+): string | null {
+  if (ctx.ntpServers !== undefined) {
+    return null;
+  }
+  if (!hasExistingNtpServers(finding)) {
+    return 'Provide ntp_servers (1..4 IPs or hostnames) because router has no NTP servers configured.';
+  }
+  return isNtpAlreadyEnabledWithServers(finding)
+    ? 'NTP client is already enabled with servers configured but unsynchronized; verify UDP/123 reachability or supply new ntp_servers.'
+    : null;
+}
+
 function remediateCis114(
   finding: CisDirectiveFinding,
   ctx: RemediationContext
 ): ControlTranslationOutput {
-  if (ctx.ntpServers === undefined && !hasExistingNtpServers(finding)) {
+  const manualReason = resolveCis114ManualReason(finding, ctx);
+  if (manualReason !== null) {
     return {
       proposals: [],
       manualDirectives: [
         makeManualDirective(finding, {
           category: 'manual_configuration',
           affected_menu: 'system/ntp/client',
-          reason:
-            'Provide ntp_servers (1..4 IPs or hostnames) because router has no NTP servers configured.',
+          reason: manualReason,
         }),
       ],
     };
@@ -588,6 +587,14 @@ function remediateCis114(
     'system/ntp/client/set',
     payload
   );
+}
+
+function describeCis115Step(step: SafeModeStepInput, idx: number, ctx: RemediationContext): string {
+  if (idx === 0) {
+    return `Create remote syslog action pointing to ${ctx.syslogServer}:${ctx.syslogPort}.`;
+  }
+  const topic = typeof step.payload.topics === 'string' ? step.payload.topics : 'security';
+  return `Bind '${topic}' logging topic to remote SIEM action (OR rule).`;
 }
 
 function remediateCis115(
@@ -619,10 +626,7 @@ function remediateCis115(
     proposals: compiled.steps.map((step, idx) => ({
       control_id: finding.id,
       title: finding.title,
-      description:
-        idx === 0
-          ? `Create remote syslog action pointing to ${ctx.syslogServer}:${ctx.syslogPort}.`
-          : 'Bind critical, error, and account logging topics to remote SIEM action.',
+      description: describeCis115Step(step, idx, ctx),
       step,
     })),
     manualDirectives: [],
@@ -875,6 +879,39 @@ function trackDisabledServiceIfCis104(
   }
 }
 
+function tryMergeIpSettingsProposal(
+  proposal: CisRemediationProposal,
+  acc: BatchAccumulator
+): boolean {
+  if (normalizeStepPath(proposal.step.rosPath) !== 'ip/settings/set') {
+    return false;
+  }
+  const idx = acc.proposals.findIndex(
+    (p) => normalizeStepPath(p.step.rosPath) === 'ip/settings/set'
+  );
+  if (idx === -1) {
+    return false;
+  }
+  const existing = acc.proposals[idx]!;
+  acc.proposals[idx] = {
+    ...existing,
+    description: `${existing.description} ${proposal.description}`,
+    step: {
+      ...existing.step,
+      payload: { ...existing.step.payload, ...proposal.step.payload },
+    },
+  };
+  return true;
+}
+
+function isDuplicateOrRedundantProposal(
+  proposal: CisRemediationProposal,
+  sig: string,
+  acc: BatchAccumulator
+): boolean {
+  return acc.seenSteps.has(sig) || isRedundantCis106OnDisabledService(proposal, acc);
+}
+
 function recordProposalIntoBatch(
   proposal: CisRemediationProposal,
   finding: CisDirectiveFinding,
@@ -891,7 +928,10 @@ function recordProposalIntoBatch(
     return;
   }
   const sig = buildStepSignature(proposal.step);
-  if (acc.seenSteps.has(sig) || isRedundantCis106OnDisabledService(proposal, acc)) {
+  if (
+    tryMergeIpSettingsProposal(proposal, acc) ||
+    isDuplicateOrRedundantProposal(proposal, sig, acc)
+  ) {
     return;
   }
   if (acc.proposals.length >= acc.maxSteps) {
@@ -968,9 +1008,7 @@ export function buildCisRemediationSteps(
   const maxSteps = validateMaxSteps(options.maxSteps);
   const routerosVersion = resolveEffectiveVersion(auditReport, options.routerosVersion);
   const { atLeast724 } = isVersionAtLeast724(routerosVersion);
-  const managementCidr =
-    validateOptionalManagementCidr(options.managementCidr) ??
-    inferManagementCidrFromReport(auditReport);
+  const managementCidr = validateOptionalManagementCidr(options.managementCidr);
   const ctx: RemediationContext = {
     isAtLeast724: atLeast724,
     routerosVersion,

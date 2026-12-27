@@ -169,6 +169,22 @@ function buildOnlineSummary(
   });
 }
 
+async function fetchResourceAndIdentity(client: MikrotikRestClient): Promise<{
+  readonly resource: Record<string, unknown>;
+  readonly identity: Record<string, unknown>;
+}> {
+  if (readClientCircuitSnapshot(client).state === 'HALF_OPEN') {
+    const resource = await client.get<Record<string, unknown>>('system/resource');
+    const identity = await client.get<Record<string, unknown>>('system/identity');
+    return { resource, identity };
+  }
+  const [resource, identity] = await Promise.all([
+    client.get<Record<string, unknown>>('system/resource'),
+    client.get<Record<string, unknown>>('system/identity'),
+  ]);
+  return { resource, identity };
+}
+
 async function probeSingleRouter(
   router: RouterMetadata,
   clients: MikrotikClientRegistry,
@@ -177,10 +193,7 @@ async function probeSingleRouter(
   let client: MikrotikRestClient | undefined;
   try {
     client = clients.getClient(router.router_id);
-    const [resource, identity] = await Promise.all([
-      client.get<Record<string, unknown>>('system/resource'),
-      client.get<Record<string, unknown>>('system/identity'),
-    ]);
+    const { resource, identity } = await fetchResourceAndIdentity(client);
     const circuit = readCircuitAfterProbe(router.router_id, client, circuitLookup);
     return buildOnlineSummary(router, resource, identity, circuit);
   } catch (err) {

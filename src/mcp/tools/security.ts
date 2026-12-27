@@ -3,17 +3,12 @@
 
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
-import type { MikrotikRestClient } from '../../mikrotik/client.js';
 import { principalHasScope } from '../../security/rbac.js';
-import {
-  auditRouterCertificates,
-  type CertificateLifecycleFinding,
-} from '../../services/certLifecycle.js';
 import { CIS_METADATA_ALLOWLIST, runCisAudit } from '../../services/cisAudit.js';
 import {
+  auditCertificatesForCompliance,
   ComplianceExportError,
   exportFleetCompliance,
-  type ComplianceCertificateFinding,
   type ExportFleetComplianceOptions,
 } from '../../services/complianceExport.js';
 import { diffRouterConfig, type DiffConfigParams } from '../../services/configDiff.js';
@@ -90,31 +85,7 @@ const EXPORT_COMPLIANCE_SCHEMA = z
   })
   .strict();
 
-function toComplianceCertFinding(
-  routerId: string,
-  finding: CertificateLifecycleFinding
-): ComplianceCertificateFinding {
-  return {
-    router_id: routerId,
-    name: finding.name,
-    severity: finding.severity,
-    reasons: finding.reasons,
-    ...(finding.common_name !== null ? { common_name: finding.common_name } : {}),
-    days_remaining: finding.days_until_expiry,
-    usage: finding.usage,
-    key_size: finding.key_size_bits,
-    expired: finding.expired,
-    revoked: finding.revoked,
-  };
-}
-
-export async function auditCertificatesForCompliance(
-  client: MikrotikRestClient,
-  routerId: string
-): Promise<readonly ComplianceCertificateFinding[]> {
-  const report = await auditRouterCertificates(client, routerId);
-  return report.findings.map((finding) => toComplianceCertFinding(routerId, finding));
-}
+export { auditCertificatesForCompliance };
 
 function assertMutateScope(ctx: ToolRuntimeContext, actionLabel: string): void {
   if (!principalHasScope(ctx.principal, 'mikrotik:mutate')) {
