@@ -179,7 +179,14 @@ export function createDefaultMockState(): MockRouterState {
         },
       ],
       'snmp/community': [
-        { '.id': '*1', name: 'secret-snmp-str', addresses: '10.10.0.0/24', security: 'private' },
+        {
+          '.id': '*1',
+          name: 'secret-snmp-str',
+          addresses: '10.10.0.0/24',
+          security: 'private',
+          'authentication-protocol': 'sha256',
+          'encryption-protocol': 'aes-128',
+        },
       ],
       interface: [
         {

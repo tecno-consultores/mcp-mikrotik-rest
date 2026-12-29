@@ -12,6 +12,8 @@ export interface TrafficAnomalyParams {
 }
 
 const MAX_CONNTRACK_SAMPLE_ROWS = 2000;
+const DEFAULT_THRESHOLD_PACKETS = 1000;
+const DEFAULT_THRESHOLD_CONNS = 500;
 const NON_UNICAST_NOISE_IPS: ReadonlySet<string> = new Set([
   '0.0.0.0',
   '255.255.255.255',
@@ -145,27 +147,31 @@ function buildSpikeEntry(ip: string, agg: IpAggregate, measuredPps: number | und
   };
 }
 
+interface ResolvedAnomalyThresholds {
+  readonly packets: number | undefined;
+  readonly pps: number | undefined;
+  readonly conns: number;
+}
+
+function meetsMinThreshold(value: number | undefined, threshold: number | undefined): boolean {
+  return value !== undefined && threshold !== undefined && value >= threshold;
+}
+
 function exceedsSpikeThreshold(
   agg: IpAggregate,
   measuredPps: number | undefined,
-  thresholds: { readonly conns: number; readonly packets: number; readonly pps: number | undefined }
+  thresholds: ResolvedAnomalyThresholds
 ): boolean {
-  if (agg.conns >= thresholds.conns) {
-    return true;
-  }
-  if (thresholds.pps !== undefined && measuredPps !== undefined) {
-    return measuredPps >= thresholds.pps;
-  }
-  return agg.packets >= thresholds.packets;
+  return (
+    agg.conns >= thresholds.conns ||
+    meetsMinThreshold(agg.packets, thresholds.packets) ||
+    meetsMinThreshold(measuredPps, thresholds.pps)
+  );
 }
 
 function extractSpikes(
   map: Map<string, IpAggregate>,
-  thresholds: {
-    readonly conns: number;
-    readonly packets: number;
-    readonly pps: number | undefined;
-  },
+  thresholds: ResolvedAnomalyThresholds,
   ppsByIp?: ReadonlyMap<string, number>
 ): SpikeRow[] {
   const spikes: SpikeRow[] = [];
@@ -202,9 +208,37 @@ function buildConntrackStats(
   };
 }
 
+interface FamilyConntrackSample {
+  readonly rows: readonly Record<string, unknown>[];
+  readonly sizeTruncated: boolean;
+}
+
+interface ConntrackSampleResult {
+  readonly rows: readonly Record<string, unknown>[];
+  readonly totalFetched: number;
+  readonly sizeTruncated: boolean;
+}
+
+async function fetchIpv4ConntrackSample(
+  client: MikrotikRestClient
+): Promise<FamilyConntrackSample> {
+  try {
+    const rows = await client.print<Record<string, unknown>>('ip/firewall/connection', {
+      proplist: CONNTRACK_PROPLIST,
+      timeoutTier: 'diagnostic',
+    });
+    return { rows, sizeTruncated: false };
+  } catch (err) {
+    if (err instanceof ResponseTooLargeError) {
+      return { rows: [], sizeTruncated: true };
+    }
+    throw err;
+  }
+}
+
 async function fetchOptionalIpv6ConntrackSample(
   client: MikrotikRestClient
-): Promise<{ readonly rows: readonly Record<string, unknown>[]; readonly sizeTruncated: boolean }> {
+): Promise<FamilyConntrackSample> {
   try {
     const rows = await client.print<Record<string, unknown>>('ipv6/firewall/connection', {
       proplist: CONNTRACK_PROPLIST,
@@ -219,24 +253,27 @@ async function fetchOptionalIpv6ConntrackSample(
   }
 }
 
-async function fetchConntrackSample(
-  client: MikrotikRestClient
-): Promise<{ readonly rows: readonly Record<string, unknown>[]; readonly sizeTruncated: boolean }> {
-  try {
-    const [v4Rows, v6Res] = await Promise.all([
-      client.print<Record<string, unknown>>('ip/firewall/connection', {
-        proplist: CONNTRACK_PROPLIST,
-        timeoutTier: 'diagnostic',
-      }),
-      fetchOptionalIpv6ConntrackSample(client),
-    ]);
-    return { rows: [...v4Rows, ...v6Res.rows], sizeTruncated: v6Res.sizeTruncated };
-  } catch (err) {
-    if (err instanceof ResponseTooLargeError) {
-      return { rows: [], sizeTruncated: true };
-    }
-    throw err;
-  }
+function combineBalancedConntrackRows(
+  v4Rows: readonly Record<string, unknown>[],
+  v6Rows: readonly Record<string, unknown>[]
+): readonly Record<string, unknown>[] {
+  const half = Math.floor(MAX_CONNTRACK_SAMPLE_ROWS / 2);
+  const v6Reserve = Math.min(v6Rows.length, half);
+  const v4Quota = Math.min(v4Rows.length, MAX_CONNTRACK_SAMPLE_ROWS - v6Reserve);
+  const v6Quota = Math.min(v6Rows.length, MAX_CONNTRACK_SAMPLE_ROWS - v4Quota);
+  return [...v4Rows.slice(0, v4Quota), ...v6Rows.slice(0, v6Quota)];
+}
+
+async function fetchConntrackSample(client: MikrotikRestClient): Promise<ConntrackSampleResult> {
+  const [v4Res, v6Res] = await Promise.all([
+    fetchIpv4ConntrackSample(client),
+    fetchOptionalIpv6ConntrackSample(client),
+  ]);
+  return {
+    rows: combineBalancedConntrackRows(v4Res.rows, v6Res.rows),
+    totalFetched: v4Res.rows.length + v6Res.rows.length,
+    sizeTruncated: v4Res.sizeTruncated || v6Res.sizeTruncated,
+  };
 }
 
 function computeDeltaPpsMap(
@@ -258,6 +295,12 @@ function waitBriefDeltaMs(ms: number): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
 
+interface MeasuredPpsMaps {
+  readonly srcPps?: ReadonlyMap<string, number>;
+  readonly dstPps?: ReadonlyMap<string, number>;
+  readonly secondTruncated: boolean;
+}
+
 async function maybeMeasurePpsMaps(
   client: MikrotikRestClient,
   firstAgg: {
@@ -266,38 +309,51 @@ async function maybeMeasurePpsMaps(
   },
   params: TrafficAnomalyParams,
   sizeTruncated: boolean
-): Promise<{
-  readonly srcPps?: ReadonlyMap<string, number>;
-  readonly dstPps?: ReadonlyMap<string, number>;
-}> {
-  if (
-    params.threshold_pps === undefined ||
-    params.threshold_packets !== undefined ||
-    sizeTruncated
-  ) {
-    return {};
+): Promise<MeasuredPpsMaps> {
+  if (params.threshold_pps === undefined || sizeTruncated) {
+    return { secondTruncated: false };
   }
   const t0 = Date.now();
   await waitBriefDeltaMs(150);
   const second = await fetchConntrackSample(client);
+  if (second.sizeTruncated) {
+    return { secondTruncated: true };
+  }
   const elapsedSeconds = (Date.now() - t0) / 1000;
-  const secondAgg = aggregateConnections(second.rows.slice(0, MAX_CONNTRACK_SAMPLE_ROWS));
+  const secondAgg = aggregateConnections(second.rows);
   return {
     srcPps: computeDeltaPpsMap(firstAgg.bySrc, secondAgg.bySrc, elapsedSeconds),
     dstPps: computeDeltaPpsMap(firstAgg.byDst, secondAgg.byDst, elapsedSeconds),
+    secondTruncated: false,
   };
 }
 
-function resolveAnomalyThresholds(params: TrafficAnomalyParams): {
-  readonly packets: number;
-  readonly pps: number | undefined;
-  readonly conns: number;
-} {
+function resolveAnomalyThresholds(params: TrafficAnomalyParams): ResolvedAnomalyThresholds {
+  const hasExplicitPacketOrPps =
+    params.threshold_packets !== undefined || params.threshold_pps !== undefined;
   return {
-    packets: params.threshold_packets ?? params.threshold_pps ?? 1000,
-    pps: params.threshold_packets === undefined ? params.threshold_pps : undefined,
-    conns: params.threshold_conns ?? 500,
+    packets: hasExplicitPacketOrPps ? params.threshold_packets : DEFAULT_THRESHOLD_PACKETS,
+    pps: params.threshold_pps,
+    conns: params.threshold_conns ?? DEFAULT_THRESHOLD_CONNS,
   };
+}
+
+function buildTruncationMeta(sizeTruncated: boolean): Record<string, unknown> {
+  return sizeTruncated
+    ? {
+        sample_truncated_by_size_limit: true,
+        warning: 'CONNTRACK_TRUNCATED_OVER_5MIB_UNDER_LOAD',
+      }
+    : {};
+}
+
+function isConntrackSampled(
+  totalEntries: number,
+  totalFetched: number,
+  sampleLength: number,
+  sizeTruncated: boolean
+): boolean {
+  return totalEntries > sampleLength || totalFetched > sampleLength || sizeTruncated;
 }
 
 export async function detectTrafficAnomalies(
@@ -309,22 +365,22 @@ export async function detectTrafficAnomalies(
     client.get<Record<string, unknown>>('ip/firewall/connection/tracking'),
     fetchConntrackSample(client),
   ]);
-  const conntrack = buildConntrackStats(tracking, sampleRes.rows.length);
-  const sample = sampleRes.rows.slice(0, MAX_CONNTRACK_SAMPLE_ROWS);
+  const conntrack = buildConntrackStats(tracking, sampleRes.totalFetched);
+  const sample = sampleRes.rows;
   const agg = aggregateConnections(sample);
   const ppsMaps = await maybeMeasurePpsMaps(client, agg, params, sampleRes.sizeTruncated);
-  const truncatedMeta = sampleRes.sizeTruncated
-    ? {
-        sample_truncated_by_size_limit: true,
-        warning: 'CONNTRACK_TRUNCATED_OVER_5MIB_UNDER_LOAD',
-      }
-    : {};
+  const sizeTruncated = sampleRes.sizeTruncated || ppsMaps.secondTruncated;
   return {
     router_id: client.router.router_id,
     conntrack,
     sample_size: sample.length,
-    sampled: conntrack.total_entries > sample.length || sampleRes.sizeTruncated,
-    ...truncatedMeta,
+    sampled: isConntrackSampled(
+      conntrack.total_entries,
+      sampleRes.totalFetched,
+      sample.length,
+      sizeTruncated
+    ),
+    ...buildTruncationMeta(sizeTruncated),
     ignored_broadcast_entries: agg.ignoredBroadcastEntries,
     protocol_breakdown: agg.protocolBreakdown,
     tcp_state_breakdown: agg.tcpStateBreakdown,

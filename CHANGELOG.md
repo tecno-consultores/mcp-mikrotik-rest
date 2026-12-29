@@ -6,6 +6,24 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Security
+
+- **Convergence Round 1 (`CRITICAL`/`HIGH` Hardening):**
+  - Tightened `matchesPermittedOrigin` (`src/server.ts`) so configuring `MCP_HTTP_PUBLIC_URL` never falls through to hostname-only/loopback checks (blocking scheme downgrades, port mismatches, and arbitrary loopback origins with HTTP `403`).
+  - Hardened `isValidHostname` (`src/services/changeBlueprints.ts`) to reject non-canonical IPv4 literals (`127.1`, `0177.0.0.1`, `2130706433`, `0`, `0x7f000001`) in `remote_syslog_siem` and `CIS-1.15`.
+  - Blocked `.sig`, `.sha256`, `.pem`, `.pub`, and `.key` targets in `saveGoldenSnapshot` (`src/services/configDiff.ts`) so golden snapshot writes cannot overwrite detached signatures or verification keys.
+  - Enforced fail-closed SNMPv3 crypto verification in `CIS-2.08` (`src/services/cis/rulesIsp.ts`, unanimous Curia verdict `OPT-A`): enabled `security=private` communities omitting `authentication-protocol` or `encryption-protocol` (RouterOS v7 MD5/DES defaults) now fail closed.
+
+### Fixed
+
+- **Convergence Round 1 Runtime, Safe Mode, CIS, UI & QA Pipeline Fixes:**
+  - Added optional `warning` to `TOOL_OUTPUT_SCHEMAS.mikrotik_detect_traffic_anomalies` (`src/mcp/outputSchemas.ts`) to prevent `additionalProperties: false` crashes on `> 5 MiB` conntrack truncation, and upgraded `src/services/diagnostics/conntrack.ts` for balanced IPv4/IPv6 quota sharing, 2nd-sample truncation propagation, and independent `threshold_packets`/`threshold_pps` evaluation.
+  - Normalized `AbortController.abort()` during `MikrotikRestClient` retry backoff (`src/mikrotik/client.ts`) to `CLIENT_DISCONNECTED` without tripping `RouterCircuitBreaker`.
+  - Fixed active LIFO REST compensation in `src/mikrotik/safeMode.ts` to use empty-string `PATCH` for `ip/service` (avoiding unsupported `/unset`) and preserve `place-before` anchor lookups on 2-rule tail-chain multi-DELETE rollbacks.
+  - Fixed HTML5 `<header>` prefix collision in `src/services/docsGrounding.ts` (`stripPairedHtmlBlock`), atomic `maxSteps` deferral and existing-action collision avoidance in `CIS-1.15` (`src/services/cis/remediation.ts`), and scoped forward-accept / narrow invalid-drop / `accept invalid` shadowing in `CIS-3.10` (`src/services/cis/rulesCorp.ts`).
+  - Adjusted L2 Topology SVG geometry (`src/mcp/uiWidgets.ts`) so `sameRowSpan` Bezier curves and edge labels clear middle node boxes on every row (verified via Chromium `getBoundingClientRect()` E2E).
+  - Hardened `scripts/certify-11x.sh` and `scripts/publicar-mcp.sh` `.tgz` smoke checks (`set -eu` + safe `"*.tgz"` quoting), fixed `Makefile` `qa-zap` teardown on failure, enabled mutations in `ai-evals/mcpOfflineProvider.mjs` LLM06 so `viewer` RBAC is truly exercised, strengthened real-world SDK/HALF_OPEN/streaming proofs, and reconciled EN/ES docs (`README`, `docs/TOOLS_REFERENCE`, `docs/SAFE_MODE_AND_SECURITY`, `assets/SKILL.md`).
+
 ## [3.0.0] - 2026-12-27
 
 > **Release note:** Major Zero-Trust security, RouterOS v7 domain fidelity, Safe Mode/CIS reliability, real-world QA & Thin-Repo QA-11X v3.27 governance release implementing `REQ-301..REQ-314` (`docs/specs/features/v300-enterprise-audit-remediation.spec.md`).

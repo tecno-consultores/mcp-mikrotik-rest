@@ -998,9 +998,21 @@ function parseOriginHeaderUrl(rawOrigin: string): URL | null {
   }
 }
 
-function matchesPermittedOrigin(parsed: URL, sec: HttpSecurityState): boolean {
-  if (sec.publicUrl !== undefined && parsed.origin.toLowerCase() === sec.publicUrl.toLowerCase()) {
+function matchesPublicUrlOrigin(
+  parsed: URL,
+  publicUrl: string,
+  allowedHosts: ReadonlySet<string>
+): boolean {
+  if (parsed.origin.toLowerCase() === publicUrl.toLowerCase()) {
     return true;
+  }
+  const originHost = extractNormalizedUrlHostname(parsed.origin);
+  return originHost !== extractNormalizedUrlHostname(publicUrl) && allowedHosts.has(originHost);
+}
+
+function matchesPermittedOrigin(parsed: URL, sec: HttpSecurityState): boolean {
+  if (sec.publicUrl !== undefined) {
+    return matchesPublicUrlOrigin(parsed, sec.publicUrl, sec.allowedHosts);
   }
   return isHostPermittedForBind(extractNormalizedUrlHostname(parsed.origin), sec);
 }

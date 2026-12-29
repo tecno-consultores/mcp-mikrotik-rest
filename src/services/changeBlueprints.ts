@@ -53,6 +53,7 @@ const DIGITS_ONLY_RE = /^\d{1,5}$/;
 const MAC_OCTET_RE = /^[0-9A-Fa-f]{2}$/;
 const WIREGUARD_B64_RE = /^[A-Za-z0-9+/]{43}=$/;
 const HOSTNAME_LABEL_RE = /^[A-Za-z0-9-]+$/;
+const NUMERIC_OR_HEX_LABEL_RE = /^(?:0x[0-9a-f]*|\d+)$/i;
 const DURATION_RE = /^\d{1,6}[smhdw]$/;
 const HMS_DURATION_RE = /^([01]?\d|2[0-3]):[0-5]\d:[0-5]\d$/;
 const ROS_INJECTION_RE = /[$;\\"`{}[\]]/;
@@ -176,7 +177,12 @@ export function isValidHostname(value: string): boolean {
   if (!hasValidHostnameBounds(value) || isValidStrictIpv4(value)) {
     return false;
   }
-  return value.split('.').every(isValidHostnameLabel);
+  const labels = value.split('.');
+  const lastLabel = labels[labels.length - 1]!;
+  if (NUMERIC_OR_HEX_LABEL_RE.test(lastLabel)) {
+    return false;
+  }
+  return labels.every(isValidHostnameLabel);
 }
 
 function isPortInRange(num: number): boolean {

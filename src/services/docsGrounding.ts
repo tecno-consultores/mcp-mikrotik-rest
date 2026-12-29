@@ -310,13 +310,37 @@ export async function searchMikrotikDocs(
   };
 }
 
+const HTML_TAG_BOUNDARY_CHARS: ReadonlySet<string> = new Set([
+  '>',
+  '/',
+  ' ',
+  '\t',
+  '\n',
+  '\r',
+  '\f',
+]);
+
+function findHtmlOpenTagStart(lower: string, openToken: string): number {
+  let cursor = 0;
+  while (true) {
+    const idx = lower.indexOf(openToken, cursor);
+    if (idx === -1) {
+      return -1;
+    }
+    if (HTML_TAG_BOUNDARY_CHARS.has(lower.charAt(idx + openToken.length))) {
+      return idx;
+    }
+    cursor = idx + openToken.length;
+  }
+}
+
 function stripPairedHtmlBlock(text: string, tagName: string): string {
   const openToken = `<${tagName}`;
   const closeToken = `</${tagName}>`;
   let out = text;
   while (true) {
     const lower = out.toLowerCase();
-    const start = lower.indexOf(openToken);
+    const start = findHtmlOpenTagStart(lower, openToken);
     if (start === -1) {
       return out;
     }

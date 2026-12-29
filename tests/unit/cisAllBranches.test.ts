@@ -222,4 +222,113 @@ describe('CIS 36-Directive Comprehensive FAIL / NA / Edge Branch Coverage', () =
       await reg.closeAll();
     }
   });
+
+  it('enforces CIS-3.10 forward scope/shadowing semantics and CIS-2.08 fail-closed SNMPv3 crypto', async () => {
+    const { client, reg } = makeClient();
+    try {
+      // CIS-3.10 (a): protocol/port-scoped accept before drop invalid -> PASS
+      mock.state.tables['ip/firewall/filter'] = [
+        {
+          '.id': '*1',
+          chain: 'forward',
+          action: 'accept',
+          protocol: 'tcp',
+          'dst-port': '443',
+          disabled: 'false',
+        },
+        {
+          '.id': '*2',
+          chain: 'forward',
+          action: 'drop',
+          'connection-state': 'invalid',
+          disabled: 'false',
+        },
+      ];
+      let corp = await runCisAudit(client, 'corp');
+      expect(corp.findings.find((f) => f.id === 'CIS-3.10')?.status).toBe('PASS');
+
+      // CIS-3.10 (b): narrowly scoped src-address drop invalid -> FAIL
+      mock.state.tables['ip/firewall/filter'] = [
+        {
+          '.id': '*1',
+          chain: 'forward',
+          action: 'drop',
+          'connection-state': 'invalid',
+          'src-address': '192.0.2.1',
+          disabled: 'false',
+        },
+      ];
+      corp = await runCisAudit(client, 'corp');
+      expect(corp.findings.find((f) => f.id === 'CIS-3.10')?.status).toBe('FAIL');
+
+      // CIS-3.10 (c): earlier accept connection-state=invalid shadows drop invalid -> FAIL
+      mock.state.tables['ip/firewall/filter'] = [
+        {
+          '.id': '*1',
+          chain: 'forward',
+          action: 'accept',
+          'connection-state': 'invalid',
+          disabled: 'false',
+        },
+        {
+          '.id': '*2',
+          chain: 'forward',
+          action: 'drop',
+          'connection-state': 'invalid',
+          disabled: 'false',
+        },
+      ];
+      corp = await runCisAudit(client, 'corp');
+      expect(corp.findings.find((f) => f.id === 'CIS-3.10')?.status).toBe('FAIL');
+      expect(corp.findings.find((f) => f.id === 'CIS-3.10')?.reason).toContain('shadowed');
+
+      // CIS-2.08 Curia OPT-A: omitted auth or encryption protocol fails closed
+      mock.state.singletons.snmp = {
+        enabled: 'true',
+        'trap-target': '0.0.0.0',
+        'trap-version': '3',
+      };
+      mock.state.tables['snmp/community'] = [
+        {
+          '.id': '*1',
+          name: 'noc-ro',
+          security: 'private',
+          'write-access': 'false',
+          addresses: '10.10.0.0/24',
+          'encryption-protocol': 'aes-128',
+        },
+      ];
+      let isp = await runCisAudit(client, 'isp');
+      expect(isp.findings.find((f) => f.id === 'CIS-2.08')?.status).toBe('FAIL');
+
+      mock.state.tables['snmp/community'] = [
+        {
+          '.id': '*1',
+          name: 'noc-ro',
+          security: 'private',
+          'write-access': 'false',
+          addresses: '10.10.0.0/24',
+          'authentication-protocol': 'sha256',
+        },
+      ];
+      isp = await runCisAudit(client, 'isp');
+      expect(isp.findings.find((f) => f.id === 'CIS-2.08')?.status).toBe('FAIL');
+
+      mock.state.tables['snmp/community'] = [
+        {
+          '.id': '*1',
+          name: 'noc-ro',
+          security: 'private',
+          'write-access': 'false',
+          addresses: '10.10.0.0/24',
+          'authentication-protocol': 'sha256',
+          'encryption-protocol': 'aes-128',
+        },
+      ];
+      isp = await runCisAudit(client, 'isp');
+      expect(isp.findings.find((f) => f.id === 'CIS-2.08')?.status).toBe('PASS');
+    } finally {
+      await reg.closeAll();
+    }
+  });
 });

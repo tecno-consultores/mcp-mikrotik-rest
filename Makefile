@@ -100,8 +100,8 @@ qa-zap: qa-build
 	mkdir -p reports
 	@set -eu; \
 		export BDD_BEARER_TOKEN="fake-bdd-fixture-bearer-token-0123456789abcdef"; \
-		$(COMPOSE_QA) up -d --wait qa-bdd-sut && $(COMPOSE_QA) --profile dast run --rm -T zap; \
-		rc=$$?; \
+		rc=0; \
+		$(COMPOSE_QA) up -d --wait qa-bdd-sut && $(COMPOSE_QA) --profile dast run --rm -T zap || rc=$$?; \
 		$(COMPOSE_QA) --profile dast down --remove-orphans >/dev/null 2>&1 || true; \
 		if [ "$$rc" -ne 0 ]; then exit "$$rc"; fi; \
 		$(COMPOSE_RUN) qa-runner node -e 'const fs=require("node:fs");const r=JSON.parse(fs.readFileSync("reports/zap-dast-report.json","utf8"));const alerts=(r.site||[]).flatMap((s)=>s.alerts||[]);const blocking=alerts.filter((a)=>Number(a.riskcode)>=2);if(blocking.length>0){console.error("ZAP_BLOCKING_ALERTS:",JSON.stringify(blocking.map((a)=>({name:a.name,risk:a.riskdesc,count:a.count}))));process.exit(1);}console.log("ZAP DAST report verified OK (0 Medium/High alerts, total informational/low:",alerts.length,")");'

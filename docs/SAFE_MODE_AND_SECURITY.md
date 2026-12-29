@@ -14,7 +14,7 @@ Every generic read request passes through five independent barriers in `src/mikr
 
 1. **Canonical Path & Traversal Barrier:** Up to 3 rounds of `decodeURIComponent()` + Unicode `NFKC` normalization; rejects control characters, `?`, `#`, `\`, `..`, `.`, empty segments, `rest/` prefix/suffix, and anything outside `^[a-z0-9-]+(?:/[a-z0-9-]+)*$`.
 2. **41-Path Sensitive Denylist:** Blocks credential stores, certificates, files, scripts, schedulers, backups, firmware, traffic generators, and shell/export menus (prefix-matched):
-   - `user`, `user-manager`, `certificate`, `file`, `snmp/community`, `container/envs`, `ip/ipsec/key`, `ip/ipsec/installed-sa`
+   - `user`, `user-manager`, `certificate`, `file`, `snmp/community`, `container/envs`, `ip/ipsec/key`, `ip/ipsec/identity`, `ip/ipsec/installed-sa`, `ppp/secret`, `radius`, `ip/hotspot/user`, `interface/wifi/security`, `interface/wireless/security-profiles`
    - `system/script`, `system/scheduler`, `system/license`, `system/reset-configuration`, `system/reboot`, `system/shutdown`, `system/backup`, `system/package`, `system/routerboard/settings`, `disk/format-drive`
    - `ip/ssh`, `ip/cloud`, `ip/service`
    - `tool/fetch`, `tool/sniffer`, `tool/e-mail`, `tool/user-manager`, `tool/sms`, `tool/bandwidth-test`, `tool/flood-ping`, `tool/traffic-generator`, `tool/mac-scan`, `tool/ping-speed`

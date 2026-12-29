@@ -314,6 +314,7 @@ interface RemediationContext {
 interface ControlTranslationOutput {
   readonly proposals: readonly CisRemediationProposal[];
   readonly manualDirectives: readonly ManualRemediationDirective[];
+  readonly atomic?: boolean;
 }
 
 function makeManualDirective(
@@ -589,12 +590,87 @@ function remediateCis114(
   );
 }
 
-function describeCis115Step(step: SafeModeStepInput, idx: number, ctx: RemediationContext): string {
-  if (idx === 0) {
+const SYSLOG_ACTION_NAME_RE = /^[A-Za-z0-9]{1,64}$/;
+
+function readExistingSyslogActionNames(finding: CisDirectiveFinding): Set<string> {
+  const names = new Set<string>();
+  for (const row of getFindingFullEvidence(finding)) {
+    const name = readStr(row, 'name');
+    if (name.length > 0) {
+      names.add(name);
+    }
+  }
+  return names;
+}
+
+function matchesRequestedSyslogAction(
+  row: Record<string, unknown>,
+  syslogServer: string,
+  syslogPort: number
+): boolean {
+  const name = readStr(row, 'name');
+  if (!SYSLOG_ACTION_NAME_RE.test(name)) {
+    return false;
+  }
+  const remote = readStr(row, 'remote').toLowerCase();
+  const port = readStr(row, 'remote-port') || '514';
+  return remote === syslogServer.toLowerCase() && port === String(syslogPort);
+}
+
+function findMatchingSyslogActionName(
+  finding: CisDirectiveFinding,
+  syslogServer: string,
+  syslogPort: number
+): string | undefined {
+  const match = getFindingFullEvidence(finding).find((row) =>
+    matchesRequestedSyslogAction(row, syslogServer, syslogPort)
+  );
+  return match ? readStr(match, 'name') : undefined;
+}
+
+function pickUniqueSyslogActionName(existingNames: ReadonlySet<string>): string {
+  if (!existingNames.has('siem')) {
+    return 'siem';
+  }
+  let suffix = 2;
+  while (existingNames.has(`siem${suffix}`)) {
+    suffix += 1;
+  }
+  return `siem${suffix}`;
+}
+
+function describeCis115Step(step: SafeModeStepInput, ctx: RemediationContext): string {
+  if (step.rosPath === 'system/logging/action') {
     return `Create remote syslog action pointing to ${ctx.syslogServer}:${ctx.syslogPort}.`;
   }
   const topic = typeof step.payload.topics === 'string' ? step.payload.topics : 'security';
   return `Bind '${topic}' logging topic to remote SIEM action (OR rule).`;
+}
+
+function buildCis115Proposals(
+  finding: CisDirectiveFinding,
+  ctx: RemediationContext,
+  syslogServer: string
+): readonly CisRemediationProposal[] {
+  const matchedName = findMatchingSyslogActionName(finding, syslogServer, ctx.syslogPort);
+  const actionName =
+    matchedName ?? pickUniqueSyslogActionName(readExistingSyslogActionNames(finding));
+  const compiled = compileChangeBlueprint(
+    'remote_syslog_siem',
+    {
+      action_name: actionName,
+      remote_address: syslogServer,
+      remote_port: ctx.syslogPort,
+    },
+    { routerosVersion: ctx.routerosVersion }
+  );
+  const steps = matchedName !== undefined ? compiled.steps.slice(1) : compiled.steps;
+  return steps.map((step) => ({
+    control_id: finding.id,
+    title: finding.title,
+    description: describeCis115Step(step, ctx),
+    step,
+  }));
 }
 
 function remediateCis115(
@@ -614,22 +690,10 @@ function remediateCis115(
       ],
     };
   }
-  const compiled = compileChangeBlueprint(
-    'remote_syslog_siem',
-    {
-      remote_address: ctx.syslogServer,
-      remote_port: ctx.syslogPort,
-    },
-    { routerosVersion: ctx.routerosVersion }
-  );
   return {
-    proposals: compiled.steps.map((step, idx) => ({
-      control_id: finding.id,
-      title: finding.title,
-      description: describeCis115Step(step, idx, ctx),
-      step,
-    })),
+    proposals: buildCis115Proposals(finding, ctx, ctx.syslogServer),
     manualDirectives: [],
+    atomic: true,
   };
 }
 
@@ -943,6 +1007,20 @@ function recordProposalIntoBatch(
   acc.proposals.push(proposal);
 }
 
+function recordTranslatedProposals(
+  translated: ControlTranslationOutput,
+  finding: CisDirectiveFinding,
+  acc: BatchAccumulator
+): void {
+  if (translated.atomic && acc.proposals.length + translated.proposals.length > acc.maxSteps) {
+    acc.deferredControls.add(finding.id);
+    return;
+  }
+  for (const proposal of translated.proposals) {
+    recordProposalIntoBatch(proposal, finding, acc);
+  }
+}
+
 function processSingleFinding(
   finding: CisDirectiveFinding,
   ctx: RemediationContext,
@@ -962,9 +1040,7 @@ function processSingleFinding(
   }
   const translated = translateFailedControl(finding, ctx);
   acc.manualDirectives.push(...translated.manualDirectives);
-  for (const proposal of translated.proposals) {
-    recordProposalIntoBatch(proposal, finding, acc);
-  }
+  recordTranslatedProposals(translated, finding, acc);
   return false;
 }
 

@@ -296,11 +296,31 @@ describe('Wave 3 Real-World Suites, All 29/10/6 SDK Sweep, Spawned CLI, HTTP Dra
       MIKROTIK_ROUTER_ID: 'sweep-r1',
       MIKROTIK_TLS_FINGERPRINT_SHA256: mock.fingerprintSha256,
       MIKROTIK_ENABLE_MUTATIONS: 'true',
-      MIKROTIK_OFFLINE: 'true',
+      MIKROTIK_OFFLINE: 'false',
       MIKROTIK_BASELINES_DIR: tmpDir,
     };
+    const mockDocsFetch: typeof fetch = async (input) => {
+      let url: string;
+      if (typeof input === 'string') {
+        url = input;
+      } else if (input instanceof URL) {
+        url = input.toString();
+      } else {
+        url = input.url;
+      }
+      if (url.endsWith('/llms.txt')) {
+        return new Response(
+          '- [BGP](https://manual.mikrotik.com/docs/spaces/ROS/pages/328220/BGP): RouterOS v7 BGP guide\n',
+          { status: 200, headers: { 'content-type': 'text/plain' } }
+        );
+      }
+      return new Response(
+        '<!doctype html><html><head><title>BGP</title></head><body><header>Nav</header><main><p>RouterOS v7 BGP routing reference.</p></main></body></html>',
+        { status: 200, headers: { 'content-type': 'text/html' } }
+      );
+    };
     const inv = loadFleetInventory(parseRuntimeEnv(env), env);
-    const bundle = createMikrotikRuntimeBundle(inv);
+    const bundle = createMikrotikRuntimeBundle(inv, { externalFetchFn: mockDocsFetch });
     const server = bundle.createMcpServer({ transportMode: 'stdio' });
     const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
     const client = new Client({ name: 'w3-sweep', version: '3.0.0' }, { capabilities: {} });
@@ -360,12 +380,16 @@ describe('Wave 3 Real-World Suites, All 29/10/6 SDK Sweep, Spawned CLI, HTTP Dra
       },
     });
     const planSc = planRes.structuredContent as { proposal_id: string; confirmation_code: string };
+    expect(planRes.isError).not.toBe(true);
+    expect(planRes.structuredContent).toBeDefined();
     expect(planSc.proposal_id).toBeTruthy();
 
-    await client.callTool({
+    const cisRes = await client.callTool({
       name: 'mikrotik_run_cis_audit',
       arguments: { router_id: 'sweep-r1', profile: 'all' },
     });
+    expect(cisRes.isError).not.toBe(true);
+    expect(cisRes.structuredContent).toBeDefined();
 
     const toolCalls: readonly (readonly [string, Record<string, unknown>])[] = [
       ['mikrotik_list_routers', {}],
@@ -389,12 +413,17 @@ describe('Wave 3 Real-World Suites, All 29/10/6 SDK Sweep, Spawned CLI, HTTP Dra
       ['mikrotik_router_triage_snapshot', { router_id: 'sweep-r1' }],
       [
         'mikrotik_diff_config',
-        { router_id: 'sweep-r1', save_golden_snapshot: true, source: 'rest_snapshot' },
+        {
+          router_id: 'sweep-r1',
+          baseline_file_path: 'sweep-r1.rsc',
+          save_golden_snapshot: true,
+          source: 'rest_snapshot',
+        },
       ],
       ['mikrotik_search_docs', { query: 'bgp' }],
       [
         'mikrotik_get_doc_topic',
-        { doc_path_or_url: 'https://help.mikrotik.com/docs/spaces/ROS/pages/328185/BGP' },
+        { doc_path_or_url: 'https://manual.mikrotik.com/docs/spaces/ROS/pages/328220/BGP' },
       ],
       [
         'mikrotik_export_compliance_sarif',
@@ -423,10 +452,41 @@ describe('Wave 3 Real-World Suites, All 29/10/6 SDK Sweep, Spawned CLI, HTTP Dra
     for (const [name, args] of toolCalls) {
       calledSet.add(name);
       const res = await client.callTool({ name, arguments: args });
+      expect(res.isError).not.toBe(true);
+      expect(res.structuredContent).toBeDefined();
       expect((res.content as unknown[]).length).toBeGreaterThan(0);
       expect(JSON.stringify(res)).not.toContain(mock.password);
     }
     expect(calledSet.size).toBe(29);
+
+    // Real >5 MiB conntrack response over MCP SDK passes outputSchema validation with warning & preserved IPv6 row
+    mock.state.tables['ipv6/firewall/connection'] = [
+      {
+        'src-address': '[2001:db8::50]:44321',
+        'dst-address': '[2001:db8::1]:443',
+        protocol: 'tcp',
+        'orig-packets': '10',
+        'repl-packets': '10',
+      },
+    ];
+    mock.customPostHandlers.set('ip/firewall/connection/print', () => [
+      {
+        'src-address': '10.0.0.1:1234',
+        'dst-address': '10.0.0.2:443',
+        protocol: 'tcp',
+        pad: 'x'.repeat(5 * 1024 * 1024 + 4096),
+      },
+    ]);
+    const truncRes = await client.callTool({
+      name: 'mikrotik_detect_traffic_anomalies',
+      arguments: { router_id: 'sweep-r1' },
+    });
+    mock.customPostHandlers.delete('ip/firewall/connection/print');
+    expect(truncRes.isError).not.toBe(true);
+    const truncSc = truncRes.structuredContent as Record<string, unknown>;
+    expect(truncSc.sample_truncated_by_size_limit).toBe(true);
+    expect(truncSc.warning).toBe('CONNTRACK_TRUNCATED_OVER_5MIB_UNDER_LOAD');
+    expect(truncSc.sample_size).toBe(1);
   });
 
   it('REQ-312: delivers real UDP and TCP syslog packets from OR rules while blocking broken multi-severity AND rules', async () => {

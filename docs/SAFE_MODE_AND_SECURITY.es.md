@@ -14,7 +14,7 @@ Cada consulta REST genérica atraviesa cinco barreras independientes en `src/mik
 
 1. **Barrera de Ruta Canónica y Traversal:** Hasta 3 rondas de `decodeURIComponent()` + normalización Unicode `NFKC`; rechaza caracteres de control, `?`, `#`, `\`, `..`, `.`, segmentos vacíos, prefijo/sufijo `rest/` y cualquier valor fuera de `^[a-z0-9-]+(?:/[a-z0-9-]+)*$`.
 2. **Lista de Denegación Sensible de 41 Rutas:** Bloquea credenciales, certificados, archivos, scripts, schedulers, backups, firmware, generadores de tráfico y menús de consola/exportación (coincidencia exacta o por prefijo):
-   - `user`, `user-manager`, `certificate`, `file`, `snmp/community`, `container/envs`, `ip/ipsec/key`, `ip/ipsec/installed-sa`
+   - `user`, `user-manager`, `certificate`, `file`, `snmp/community`, `container/envs`, `ip/ipsec/key`, `ip/ipsec/identity`, `ip/ipsec/installed-sa`, `ppp/secret`, `radius`, `ip/hotspot/user`, `interface/wifi/security`, `interface/wireless/security-profiles`
    - `system/script`, `system/scheduler`, `system/license`, `system/reset-configuration`, `system/reboot`, `system/shutdown`, `system/backup`, `system/package`, `system/routerboard/settings`, `disk/format-drive`
    - `ip/ssh`, `ip/cloud`, `ip/service`
    - `tool/fetch`, `tool/sniffer`, `tool/e-mail`, `tool/user-manager`, `tool/sms`, `tool/bandwidth-test`, `tool/flood-ping`, `tool/traffic-generator`, `tool/mac-scan`, `tool/ping-speed`

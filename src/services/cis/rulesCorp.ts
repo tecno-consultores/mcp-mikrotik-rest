@@ -319,60 +319,58 @@ function hasExactInvalidConnState(rule: Record<string, unknown>): boolean {
     .includes('invalid');
 }
 
+const FORWARD_SCOPE_KEYS: readonly string[] = [
+  'src-address',
+  'dst-address',
+  'src-address-list',
+  'dst-address-list',
+  'in-interface',
+  'in-interface-list',
+  'out-interface',
+  'out-interface-list',
+  'protocol',
+  'dst-port',
+  'src-port',
+  'packet-mark',
+  'limit',
+  'src-mac-address',
+  'time',
+];
+
+function hasNoForwardTrafficScope(rule: Record<string, unknown>): boolean {
+  return FORWARD_SCOPE_KEYS.every((key) => readStr(rule, key) === '');
+}
+
+function isActiveForwardAction(rule: Record<string, unknown>, action: string): boolean {
+  return (
+    isNonDynamicActive(rule) &&
+    readStr(rule, 'chain') === 'forward' &&
+    readStr(rule, 'action') === action
+  );
+}
+
 function isForwardInvalidDrop(rule: Record<string, unknown>): boolean {
   return (
-    isNonDynamicActive(rule) &&
-    readStr(rule, 'chain') === 'forward' &&
-    readStr(rule, 'action') === 'drop' &&
-    hasExactInvalidConnState(rule)
+    isActiveForwardAction(rule, 'drop') &&
+    hasExactInvalidConnState(rule) &&
+    hasNoForwardTrafficScope(rule)
   );
 }
 
-function hasNoForwardAddressScope(rule: Record<string, unknown>): boolean {
-  return (
-    readStr(rule, 'src-address') === '' &&
-    readStr(rule, 'dst-address') === '' &&
-    readStr(rule, 'src-address-list') === '' &&
-    readStr(rule, 'dst-address-list') === ''
-  );
+function acceptsInvalidConnState(rule: Record<string, unknown>): boolean {
+  return readStr(rule, 'connection-state') === '' || hasExactInvalidConnState(rule);
 }
 
-function hasNoForwardInterfaceScope(rule: Record<string, unknown>): boolean {
+function isShadowingForwardAccept(rule: Record<string, unknown>): boolean {
   return (
-    readStr(rule, 'in-interface') === '' &&
-    readStr(rule, 'in-interface-list') === '' &&
-    readStr(rule, 'out-interface') === '' &&
-    readStr(rule, 'out-interface-list') === ''
-  );
-}
-
-function hasNoForwardScope(rule: Record<string, unknown>): boolean {
-  return (
-    readStr(rule, 'connection-state') === '' &&
-    hasNoForwardAddressScope(rule) &&
-    hasNoForwardInterfaceScope(rule)
-  );
-}
-
-function isUnscopedForwardAccept(rule: Record<string, unknown>): boolean {
-  return (
-    isNonDynamicActive(rule) &&
-    readStr(rule, 'chain') === 'forward' &&
-    readStr(rule, 'action') === 'accept' &&
-    hasNoForwardScope(rule)
+    isActiveForwardAction(rule, 'accept') &&
+    hasNoForwardTrafficScope(rule) &&
+    acceptsInvalidConnState(rule)
   );
 }
 
 function isForwardDropShadowed(dropIdx: number, acceptAllIdx: number): boolean {
   return dropIdx !== -1 && acceptAllIdx !== -1 && acceptAllIdx < dropIdx;
-}
-
-function isActiveForwardAccept(rule: Record<string, unknown>): boolean {
-  return (
-    isNonDynamicActive(rule) &&
-    readStr(rule, 'chain') === 'forward' &&
-    readStr(rule, 'action') === 'accept'
-  );
 }
 
 function buildCis310FailEvidence(
@@ -382,7 +380,7 @@ function buildCis310FailEvidence(
   if (dropIdx !== -1) {
     return [];
   }
-  const firstForwardAccept = rules.find(isActiveForwardAccept);
+  const firstForwardAccept = rules.find((rule) => isActiveForwardAction(rule, 'accept'));
   return firstForwardAccept ? [firstForwardAccept] : [];
 }
 
@@ -392,7 +390,7 @@ async function evalCis310(
 ): Promise<CisDirectiveFinding> {
   const rules = await ctx.client.print<Record<string, unknown>>('ip/firewall/filter');
   const dropIdx = rules.findIndex(isForwardInvalidDrop);
-  const acceptAllIdx = rules.findIndex(isUnscopedForwardAccept);
+  const acceptAllIdx = rules.findIndex(isShadowingForwardAccept);
   const shadowed = isForwardDropShadowed(dropIdx, acceptAllIdx);
   if (dropIdx !== -1 && !shadowed) {
     return makeFinding(

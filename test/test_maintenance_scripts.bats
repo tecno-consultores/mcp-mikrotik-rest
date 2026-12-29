@@ -114,6 +114,40 @@ EOF
   [ "${status}" -ne 0 ]
 }
 
+@test "certify-11x.sh run_pack_smoke enforces set -eu and avoids host glob breakout on *.tgz" {
+  PACK_SH_FILE="${TMP_DIR}/pack-smoke-sh.txt"
+  cat >"${FAKE_BIN}/docker" <<EOF
+#!/usr/bin/env bash
+while [[ \$# -gt 0 ]]; do
+  if [[ "\$1" == "-c" && \$# -ge 2 && "\$2" == *"pnpm pack --pack-destination"* ]]; then
+    printf '%s\n' "\$2" > "${PACK_SH_FILE}"
+  fi
+  shift
+done
+exit 0
+EOF
+  chmod +x "${FAKE_BIN}/docker"
+
+  mkdir -p "${FAKE_REPO}/scripts" "${FAKE_REPO}/reports"
+  touch "${FAKE_REPO}/decoy-host.tgz"
+  for s in qa-docker-smoke.sh verificar-secretos.sh auditar-infra.sh generar-sbom-cyclonedx.sh; do
+    cat >"${FAKE_REPO}/scripts/${s}" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+    chmod +x "${FAKE_REPO}/scripts/${s}"
+  done
+
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${REPO_ROOT}/scripts/certify-11x.sh" --skip-mutation
+  [ "${status}" -eq 0 ]
+  [ -f "${PACK_SH_FILE}" ]
+  grep -Fq 'set -eu' "${PACK_SH_FILE}"
+  grep -Fq -- '-name "*.tgz"' "${PACK_SH_FILE}"
+  grep -Eq '^[[:space:]]*test -n "\$SYM_VER"[[:space:]]*$' "${PACK_SH_FILE}"
+  run grep -Fq 'decoy-host.tgz' "${PACK_SH_FILE}"
+  [ "${status}" -ne 0 ]
+}
+
 @test "generar-sbom-cyclonedx.sh, qa-docker-smoke.sh, and live-chr-suite.mjs support --help and reject unknown flags" {
   run bash "${REPO_ROOT}/scripts/generar-sbom-cyclonedx.sh" --help
   [ "${status}" -eq 0 ]

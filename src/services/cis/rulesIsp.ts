@@ -272,9 +272,7 @@ const DEFAULT_SNMP_NAMES = new Set(['', 'public', 'private']);
 function hasStrongSnmpCrypto(row: Record<string, unknown>): boolean {
   const authProto = readStr(row, 'authentication-protocol').toLowerCase();
   const encProto = readStr(row, 'encryption-protocol').toLowerCase();
-  const authOk = authProto === '' || authProto.startsWith('sha');
-  const encOk = encProto === '' || encProto.startsWith('aes');
-  return authOk && encOk;
+  return authProto.startsWith('sha') && encProto.startsWith('aes');
 }
 
 function isSnmpCommunityHardened(row: Record<string, unknown>): boolean {

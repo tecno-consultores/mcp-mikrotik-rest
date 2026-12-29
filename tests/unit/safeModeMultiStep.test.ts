@@ -1010,4 +1010,105 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
       await client.close();
     }
   });
+
+  it('compensates ip/service via PATCH and 2-rule tail DELETE via place-before', async () => {
+    const client = makeClient();
+    try {
+      // (a) ip/service has no /unset in RouterOS v7 -> active REST compensation uses empty PATCH
+      mock.state.tables['ip/service'] = [
+        { '.id': '*8', name: 'winbox', disabled: 'true', port: '8291', address: '' },
+      ];
+      const svcPlan = await prepareMultiStepRollbackPlan(client, {
+        shortId: 'ipsvc001',
+        steps: [
+          {
+            rosPath: 'ip/service/*8',
+            httpMethod: 'PATCH',
+            payload: { 'available-from': '10.10.0.0/24' },
+          },
+          {
+            rosPath: 'ip/firewall/filter/*1',
+            httpMethod: 'PATCH',
+            payload: { comment: 'Trigger 400' },
+          },
+        ],
+      });
+      mock.forcedStatusByPath.set('ip/service/unset', 400);
+      mock.forcedStatusByPath.set('ip/firewall/filter/*1', 400);
+      const reqStartSvc = mock.requests.length;
+
+      await expect(
+        executeMultiStepSafeMode(client, {
+          steps: [
+            { httpMethod: 'PATCH', plan: svcPlan.steps[0]! },
+            { httpMethod: 'PATCH', plan: svcPlan.steps[1]! },
+          ],
+          combinedRollbackScript: svcPlan.combinedRollbackScript,
+          shortId: 'ipsvc001',
+          safemodeSeconds: 60,
+        })
+      ).rejects.toMatchObject({
+        name: 'SafeModeError',
+        code: 'SAFE_MODE_MULTI_STEP_COMPENSATED',
+        details: { failed_step_index: 1, compensated_steps: 1, scheduler_disarmed: true },
+      });
+
+      const svcReqs = mock.requests.slice(reqStartSvc);
+      expect(svcReqs.some((r) => r.path === 'ip/service/unset')).toBe(false);
+      expect(
+        svcReqs.some(
+          (r) =>
+            r.method === 'PATCH' &&
+            r.path === 'ip/service/*8' &&
+            (r.body as Record<string, unknown>)['available-from'] === ''
+        )
+      ).toBe(true);
+      expect(mock.state.tables['ip/service'][0]?.['available-from']).toBe('');
+      expect(mock.state.tables['system/scheduler']).toHaveLength(0);
+      mock.forcedStatusByPath.clear();
+
+      // (b) 2-rule tail-chain [*1, *2] multi-DELETE where step 2 fails 400 restores *1 before *2
+      mock.state.tables['ip/firewall/filter'] = [
+        { '.id': '*1', chain: 'input', action: 'accept', comment: 'tail-first' },
+        { '.id': '*2', chain: 'input', action: 'drop', comment: 'tail-second' },
+      ];
+      const tailPlan = await prepareMultiStepRollbackPlan(client, {
+        shortId: 'taildel1',
+        steps: [
+          { rosPath: 'ip/firewall/filter/*1', httpMethod: 'DELETE', payload: {} },
+          { rosPath: 'ip/firewall/filter/*2', httpMethod: 'DELETE', payload: {} },
+        ],
+      });
+      expect(tailPlan.steps[0]?.placeBeforeId).toBeUndefined();
+      expect(tailPlan.steps[0]?.candidatePlaceBeforeIds).toEqual(['*2']);
+
+      mock.forcedStatusByPath.set('ip/firewall/filter/*2', 400);
+      const reqStartTail = mock.requests.length;
+
+      await expect(
+        executeMultiStepSafeMode(client, {
+          steps: tailPlan.steps.map((plan) => ({ httpMethod: 'DELETE' as const, plan })),
+          combinedRollbackScript: tailPlan.combinedRollbackScript,
+          shortId: 'taildel1',
+          safemodeSeconds: 60,
+        })
+      ).rejects.toMatchObject({
+        name: 'SafeModeError',
+        code: 'SAFE_MODE_MULTI_STEP_COMPENSATED',
+        details: { failed_step_index: 1, compensated_steps: 1, scheduler_disarmed: true },
+      });
+
+      const tailReqs = mock.requests.slice(reqStartTail);
+      const addReq = tailReqs.find((r) => r.path === 'ip/firewall/filter/add');
+      expect(addReq).toBeDefined();
+      expect((addReq?.body as Record<string, unknown>)['place-before']).toBe('*2');
+      expect(mock.state.tables['ip/firewall/filter'].map((r) => r.comment)).toEqual([
+        'tail-first',
+        'tail-second',
+      ]);
+      expect(mock.state.tables['system/scheduler']).toHaveLength(0);
+    } finally {
+      await client.close();
+    }
+  });
 });

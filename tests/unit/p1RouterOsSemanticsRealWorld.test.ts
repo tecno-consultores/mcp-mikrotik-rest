@@ -835,6 +835,8 @@ describe('Wave 2 P1 Real-World RouterOS v7 Semantics', () => {
           security: 'private',
           'write-access': 'false',
           addresses: '10.10.0.0/24',
+          'authentication-protocol': 'sha256',
+          'encryption-protocol': 'aes-128',
         },
       ];
       srv.state.tables['routing/bgp/connection'] = [

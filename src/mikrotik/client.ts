@@ -475,20 +475,18 @@ function isRetryableRestError(err: unknown): boolean {
   );
 }
 
-function readAbortReason(signal: AbortSignal): Error {
-  return signal.reason instanceof Error
-    ? signal.reason
-    : Object.assign(new Error('Client request aborted'), { code: 'CLIENT_DISCONNECTED' });
+function readAbortReason(signal: AbortSignal, routerId: string): MikrotikRestError {
+  return mapClientTransportError(normalizeCallerAbortReason(signal.reason, routerId), routerId);
 }
 
-function sleepMs(ms: number, signal?: AbortSignal): Promise<void> {
+function sleepMs(ms: number, routerId: string, signal?: AbortSignal): Promise<void> {
   if (signal?.aborted) {
-    return Promise.reject(readAbortReason(signal));
+    return Promise.reject(readAbortReason(signal, routerId));
   }
   return new Promise((resolve, reject) => {
     const onAbort = (): void => {
       clearTimeout(timer);
-      reject(readAbortReason(signal!));
+      reject(readAbortReason(signal!, routerId));
     };
     const timer = setTimeout(() => {
       signal?.removeEventListener('abort', onAbort);
@@ -732,7 +730,7 @@ export class MikrotikRestClient {
       if (attempt >= maxAttempts || !isRetryableRestError(err)) {
         throw err;
       }
-      await sleepMs(RETRY_BASE_DELAY_MS * attempt, params.signal);
+      await sleepMs(RETRY_BASE_DELAY_MS * attempt, this.router.router_id, params.signal);
       return this.executeWithRetry(params, maxAttempts, attempt + 1);
     }
   }

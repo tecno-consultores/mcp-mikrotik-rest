@@ -4,12 +4,14 @@
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as http from 'node:http';
+import * as https from 'node:https';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { execFileSync } from 'node:child_process';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { afterEach, describe, expect, it } from 'vitest';
+import { Agent, fetch as undiciFetch } from 'undici';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runCli } from '../../src/cli.js';
 import { runCompletionCli } from '../../src/cli/completion.js';
 import { runDoctorCli } from '../../src/cli/doctor.js';
@@ -46,6 +48,7 @@ import {
   assertAllowedNvdUrl,
   createPinnedDnsAgent,
   createPinnedLookup,
+  ResponseTooLargeError,
   safeExternalFetch,
   SsrfGuardError,
 } from '../../src/security/ssrfGuard.js';
@@ -129,6 +132,70 @@ function signEs256(privateKey: crypto.KeyObject, payload: Record<string, unknown
   return `${head}.${body}.${sig}`;
 }
 
+function createLocalStreamFetch(port: number, dispatcher: Agent): typeof fetch {
+  return async (_input, init) => {
+    const res = await undiciFetch(`http://pinned-stream.test:${port}/data`, {
+      method: 'GET',
+      ...(init?.signal ? { signal: init.signal } : {}),
+      dispatcher,
+    });
+    return res;
+  };
+}
+
+function scheduleAbortOnFinish(
+  res: http.ServerResponse,
+  ac: AbortController,
+  reason: unknown
+): void {
+  res.once('finish', () => {
+    setTimeout(() => {
+      if (reason !== undefined) {
+        ac.abort(reason);
+      } else {
+        ac.abort();
+      }
+    }, 15);
+  });
+}
+
+async function startRetryBackoff503Server(cert: {
+  readonly cert: string;
+  readonly key: string;
+}): Promise<{
+  readonly port: number;
+  readonly getAttempts: () => number;
+  readonly armNextAbort: (ac: AbortController, reason?: unknown) => void;
+  close: () => Promise<void>;
+}> {
+  let attempts = 0;
+  let nextAc: AbortController | null = null;
+  let nextReason: unknown;
+  const server = https.createServer({ key: cert.key, cert: cert.cert }, (_req, res) => {
+    attempts += 1;
+    if (nextAc) {
+      const ac = nextAc;
+      const reason = nextReason;
+      nextAc = null;
+      nextReason = undefined;
+      scheduleAbortOnFinish(res, ac, reason);
+    }
+    res.writeHead(503, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: 503, detail: 'busy' }));
+  });
+  await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve));
+  const port = (server.address() as { port: number }).port;
+  return {
+    port,
+    getAttempts: () => attempts,
+    armNextAbort: (ac: AbortController, reason?: unknown) => {
+      nextAc = ac;
+      nextReason = reason;
+    },
+    close: () => new Promise<void>((resolve) => server.close(() => resolve())),
+  };
+}
+
 afterEach(async () => {
   while (closables.length > 0) {
     await closables
@@ -142,7 +209,7 @@ afterEach(async () => {
 });
 
 describe('Wave 1 P0 Security, Runtime & CLI Real-World Contracts (REQ-301..REQ-306)', () => {
-  it('REQ-301: undici pinned-DNS Agent streams large chunked responses without agent.close() deadlock', async () => {
+  it('REQ-301: safeExternalFetch streams chunked body without close deadlock', async () => {
     const chunkA = 'A'.repeat(128 * 1024);
     const chunkB = 'B'.repeat(128 * 1024);
     const srv = http.createServer((_req, res) => {
@@ -158,21 +225,36 @@ describe('Wave 1 P0 Security, Runtime & CLI Real-World Contracts (REQ-301..REQ-3
     });
     const port = (srv.address() as { port: number }).port;
 
-    // Exercise createPinnedDnsAgent + real streaming response body over non-IP hostname
-    const agent = createPinnedDnsAgent([{ address: '127.0.0.1', family: 4 }]);
-    const { fetch: undiciFetch } = await import('undici');
+    // Exercise safeExternalFetch end-to-end streaming 256 KiB chunked body via pinned-DNS Agent
+    const publicDnsLookup = async () => [{ address: '203.0.113.10' }];
+    const pinnedAgent = createPinnedDnsAgent([{ address: '127.0.0.1', family: 4 }]);
+    let streamed: { readonly status: number; readonly body: string };
     try {
-      const response = await undiciFetch(`http://pinned-stream.test:${port}/data`, {
-        dispatcher: agent,
+      streamed = await safeExternalFetch(new URL('https://manual.mikrotik.com/llms.txt'), {
+        dnsLookupFn: publicDnsLookup,
+        fetchFn: createLocalStreamFetch(port, pinnedAgent),
       });
-      const text = await response.text();
-      expect(response.status).toBe(200);
-      expect(text.length).toBe(256 * 1024);
     } finally {
-      await agent.close();
+      await pinnedAgent.close();
+    }
+    expect(streamed.status).toBe(200);
+    expect(streamed.body.length).toBe(256 * 1024);
+    expect(streamed.body).toBe(`${chunkA}${chunkB}`);
+
+    // Verify safeExternalFetch mid-stream maxBytes cap cancels cleanly without deadlock
+    const capAgent = createPinnedDnsAgent([{ address: '127.0.0.1', family: 4 }]);
+    try {
+      await expect(
+        safeExternalFetch(new URL('https://manual.mikrotik.com/llms.txt'), {
+          maxBytes: 128 * 1024,
+          dnsLookupFn: publicDnsLookup,
+          fetchFn: createLocalStreamFetch(port, capAgent),
+        })
+      ).rejects.toThrow(ResponseTooLargeError);
+    } finally {
+      await capAgent.close();
     }
 
-    // Exercise safeExternalFetch end-to-end with real streaming body (using custom fetchFn absent -> pinned path)
     // Verify createPinnedLookup handles opts === null without TypeError
     const lookup = createPinnedLookup([{ address: '203.0.113.10', family: 4 }]);
     await new Promise<void>((resolve, reject) => {
@@ -187,13 +269,27 @@ describe('Wave 1 P0 Security, Runtime & CLI Real-World Contracts (REQ-301..REQ-3
       });
     });
 
-    // Verify safeExternalFetch does NOT deadlock when streaming body via undiciFetch
-    // (mocked DNS returns loopback which must be rejected fail-closed!)
-    await expect(
-      safeExternalFetch(new URL('https://manual.mikrotik.com/llms.txt'), {
-        dnsLookupFn: async () => [{ address: '127.0.0.1' }],
-      })
-    ).rejects.toThrow(SsrfGuardError);
+    // Verify safeExternalFetch default pinned-Agent path blocks loopback DNS and closes Agent
+    const closeSpy = vi.spyOn(Agent.prototype, 'close');
+    try {
+      await expect(
+        safeExternalFetch(new URL('https://manual.mikrotik.com/llms.txt'), {
+          dnsLookupFn: async () => [{ address: '127.0.0.1' }],
+        })
+      ).rejects.toThrow(SsrfGuardError);
+      expect(closeSpy).not.toHaveBeenCalled();
+
+      await expect(
+        safeExternalFetch(new URL('https://manual.mikrotik.com/llms.txt'), {
+          dnsLookupFn: async () => [{ address: '203.0.113.10' }],
+          timeoutMs: 200,
+        })
+      ).rejects.toThrow();
+      const closedAgents = new Set(closeSpy.mock.instances.filter((inst) => inst instanceof Agent));
+      expect(closedAgents.size).toBe(1);
+    } finally {
+      closeSpy.mockRestore();
+    }
   });
 
   it('REQ-301 & REQ-306: blocks extended IPv6 SSRF prefixes, unparseable DNS records, raw traversal, and http:// protocol', async () => {
@@ -270,6 +366,56 @@ describe('Wave 1 P0 Security, Runtime & CLI Real-World Contracts (REQ-301..REQ-3
       code: 'CLIENT_DISCONNECTED',
     });
     expect(client.getCircuitSnapshot().consecutiveFailures).toBe(0);
+
+    // Abort during retry backoff after HTTP 503 normalizes to CLIENT_DISCONNECTED without tripping breaker
+    const backoffCert = generateSelfSignedPair('127.0.0.1');
+    const backoffSrv = await startRetryBackoff503Server(backoffCert);
+    closables.push(backoffSrv);
+    const backoffClient = new MikrotikRestClient(
+      {
+        router_id: 'r1-backoff',
+        name: 'r1-backoff',
+        host: '127.0.0.1',
+        port: backoffSrv.port,
+        origin: `https://127.0.0.1:${backoffSrv.port}`,
+        username: mock.username,
+        role: 'CORP',
+        tags: [],
+        tls_mode: 'tofu_pin',
+        tls_fingerprint_sha256: backoffCert.fp256,
+        allow_insecure_tls: false,
+        allow_writes: false,
+      },
+      { username: mock.username, password: mock.password }
+    );
+    closables.push(backoffClient);
+
+    const backoffAc = new AbortController();
+    backoffSrv.armNextAbort(backoffAc);
+    let backoffErr: unknown;
+    try {
+      await backoffClient.get('system/identity', 'standard', backoffAc.signal);
+    } catch (err) {
+      backoffErr = err;
+    }
+    expect(backoffErr).toBeInstanceOf(MikrotikRestError);
+    expect(backoffErr).toMatchObject({ code: 'CLIENT_DISCONNECTED', routerId: 'r1-backoff' });
+    expect(backoffSrv.getAttempts()).toBe(1);
+    expect(backoffClient.getCircuitSnapshot().consecutiveFailures).toBe(0);
+
+    // Custom MikrotikRestError abort reason during retry backoff is preserved untouched
+    const customAbortErr = new MikrotikRestError({
+      code: 'CLIENT_DISCONNECTED',
+      message: 'Custom caller cancel',
+      routerId: 'r1-backoff',
+    });
+    const customBackoffAc = new AbortController();
+    backoffSrv.armNextAbort(customBackoffAc, customAbortErr);
+    await expect(
+      backoffClient.get('system/identity', 'standard', customBackoffAc.signal)
+    ).rejects.toBe(customAbortErr);
+    expect(backoffSrv.getAttempts()).toBe(2);
+    expect(backoffClient.getCircuitSnapshot().consecutiveFailures).toBe(0);
 
     // verifyPinnedFingerprint normalizes uppercase/colon expected pins
     expect(
@@ -434,13 +580,16 @@ describe('Wave 1 P0 Security, Runtime & CLI Real-World Contracts (REQ-301..REQ-3
     await httpBundle.otlpRecorder.flush();
     expect(receivedOtlp).toHaveLength(0);
 
-    // Cross-origin & malformed Origin headers rejected with 403
+    // Cross-origin, scheme downgrade, port mismatch & malformed Origin headers rejected with 403
     for (const badOrigin of [
       'https://evil.attacker.example',
       'not-a-valid-origin',
       'ftp://[::1]:8443',
       'https://user:pass@[::1]:8443',
       'https://[::1]:8443/path',
+      'http://[::1]:8443',
+      'https://[::1]:9999',
+      'http://localhost:5173',
     ]) {
       const rejected = await fetch(`http://[::1]:${started.port}/mcp`, {
         method: 'POST',
@@ -468,6 +617,83 @@ describe('Wave 1 P0 Security, Runtime & CLI Real-World Contracts (REQ-301..REQ-3
     });
     expect(goodOrigin.status).toBe(200);
 
+    // MCP_HTTP_PUBLIC_URL=https://mcp.corp.example:8443 rejects downgrade, port mismatch & loopback
+    const corpPublicEnv: NodeJS.ProcessEnv = {
+      ...customEnv,
+      MCP_HTTP_HOST: '127.0.0.1',
+      MCP_HTTP_PUBLIC_URL: 'https://mcp.corp.example:8443',
+    };
+    const corpBundle = createMikrotikRuntimeBundle(
+      loadFleetInventory(parseRuntimeEnv(corpPublicEnv), corpPublicEnv)
+    );
+    closables.push(corpBundle);
+    const corpSrv = await startStatelessHttpMcpServer(corpBundle, 0, corpPublicEnv);
+    closables.push(corpSrv);
+
+    const corpGoodOrigin = await fetch(`http://127.0.0.1:${corpSrv.port}/mcp`, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://mcp.corp.example:8443',
+        Authorization: `Bearer ${'I'.repeat(40)}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 21, method: 'tools/list', params: {} }),
+    });
+    expect(corpGoodOrigin.status).toBe(200);
+
+    for (const badCorpOrigin of [
+      'http://mcp.corp.example:8443',
+      'https://mcp.corp.example:9999',
+      'http://mcp.corp.example:9999',
+      'http://localhost:5173',
+      'http://127.0.0.1:8443',
+    ]) {
+      const deniedCorp = await fetch(`http://127.0.0.1:${corpSrv.port}/mcp`, {
+        method: 'POST',
+        headers: {
+          Origin: badCorpOrigin,
+          Authorization: `Bearer ${'I'.repeat(40)}`,
+          'Content-Type': 'application/json',
+          Accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({ jsonrpc: '2.0', id: 22, method: 'tools/list', params: {} }),
+      });
+      expect(deniedCorp.status, `corp Origin=${badCorpOrigin}`).toBe(403);
+    }
+
+    // Without MCP_HTTP_PUBLIC_URL, loopback bind permits loopback Origin and blocks external Origin
+    const loopbackOnlyEnv: NodeJS.ProcessEnv = { ...customEnv, MCP_HTTP_HOST: '127.0.0.1' };
+    delete loopbackOnlyEnv.MCP_HTTP_PUBLIC_URL;
+    const loBundle = createMikrotikRuntimeBundle(
+      loadFleetInventory(parseRuntimeEnv(loopbackOnlyEnv), loopbackOnlyEnv)
+    );
+    closables.push(loBundle);
+    const loSrv = await startStatelessHttpMcpServer(loBundle, 0, loopbackOnlyEnv);
+    closables.push(loSrv);
+    const loGood = await fetch(`http://127.0.0.1:${loSrv.port}/mcp`, {
+      method: 'POST',
+      headers: {
+        Origin: 'http://localhost:5173',
+        Authorization: `Bearer ${'I'.repeat(40)}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 24, method: 'tools/list', params: {} }),
+    });
+    expect(loGood.status).toBe(200);
+    const loBad = await fetch(`http://127.0.0.1:${loSrv.port}/mcp`, {
+      method: 'POST',
+      headers: {
+        Origin: 'https://evil.attacker.example',
+        Authorization: `Bearer ${'I'.repeat(40)}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 25, method: 'tools/list', params: {} }),
+    });
+    expect(loBad.status).toBe(403);
+
     // Bracketed IPv6 in MCP_HTTP_ALLOWED_HOSTS works and empty '[]' fails closed
     const allowedHostsEnv: NodeJS.ProcessEnv = {
       ...customEnv,
@@ -490,6 +716,17 @@ describe('Wave 1 P0 Security, Runtime & CLI Real-World Contracts (REQ-301..REQ-3
       body: JSON.stringify({ jsonrpc: '2.0', id: 3, method: 'tools/list', params: {} }),
     });
     expect(ahRes.status).toBe(200);
+    const ahDowngrade = await fetch(`http://[::1]:${ahSrv.port}/mcp`, {
+      method: 'POST',
+      headers: {
+        Origin: 'http://[::1]:8443',
+        Authorization: `Bearer ${'I'.repeat(40)}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      body: JSON.stringify({ jsonrpc: '2.0', id: 23, method: 'tools/list', params: {} }),
+    });
+    expect(ahDowngrade.status).toBe(403);
 
     const badHostsEnv: NodeJS.ProcessEnv = { ...customEnv, MCP_HTTP_ALLOWED_HOSTS: '[]' };
     const badHostsBundle = createMikrotikRuntimeBundle(

@@ -236,6 +236,7 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
       sample_size: INT,
       sampled: BOOL,
       sample_truncated_by_size_limit: BOOL,
+      warning: STR,
       ignored_broadcast_entries: INT,
       protocol_breakdown: OBJ,
       tcp_state_breakdown: OBJ,

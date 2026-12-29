@@ -125,26 +125,26 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
       ],
     });
 
-    // Exact grid placements: col 0=(24,24), col 1=(298,24), col 2=(572,24), row 1=(24,152)
-    expect(html).toContain('data-node-box="R0" transform="translate(24,24)"');
-    expect(html).toContain('data-node-box="R1" transform="translate(298,24)"');
-    expect(html).toContain('data-node-box="R2" transform="translate(572,24)"');
-    expect(html).toContain('data-node-box="R3" transform="translate(24,152)"');
+    // Exact grid placements: col 0=(24,72), col 1=(298,72), col 2=(572,72), row 1=(24,224)
+    expect(html).toContain('data-node-box="R0" transform="translate(24,72)"');
+    expect(html).toContain('data-node-box="R1" transform="translate(298,72)"');
+    expect(html).toContain('data-node-box="R2" transform="translate(572,72)"');
+    expect(html).toContain('data-node-box="R3" transform="translate(24,224)"');
     expect(html).toContain(
       'width="232" height="76" rx="8" fill="var(--svg-node-fill)" stroke="#38bdf8"'
     );
     expect(html).toContain(
       'width="232" height="76" rx="8" fill="var(--svg-ext-fill)" stroke="#94a3b8"'
     );
-    // Straight <line> from R0(140,62) -> R1(414,62) with PoE style
+    // Straight <line> from R0(140,110) -> R1(414,110) with PoE style
     expect(html).toContain(
-      '<line x1="140" y1="62" x2="414" y2="62" stroke="#38bdf8" stroke-width="2.5">'
+      '<line x1="140" y1="110" x2="414" y2="110" stroke="#38bdf8" stroke-width="2.5">'
     );
     expect(html).toContain('[PoE 12.5W]');
     expect(html).toContain('ether1 12.5W');
-    // Curved <path> from R0(140,62) -> R2(688,62) with mx=414, my=max(8, 62-54)=8
+    // Curved <path> from R0(140,110) -> R2(688,110) with mx=414, my=110-108=2 (apex clears middle box)
     expect(html).toContain(
-      '<path d="M 140 62 Q 414 8 688 62" fill="none" stroke="#64748b" stroke-width="1.75">'
+      '<path d="M 140 110 Q 414 2 688 110" fill="none" stroke="#64748b" stroke-width="1.75">'
     );
     expect(html).toContain('[L2]');
     // Truncation boundary: 22 chars untouched, 23 chars -> 21 + ellipsis
@@ -697,7 +697,14 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
       'trap-version': '3',
     };
     mock.state.tables['snmp/community'] = [
-      { '.id': '*1', name: 'custom-ro', addresses: '10.0.0.0/24', security: 'private' },
+      {
+        '.id': '*1',
+        name: 'custom-ro',
+        addresses: '10.0.0.0/24',
+        security: 'private',
+        'authentication-protocol': 'sha256',
+        'encryption-protocol': 'aes-128',
+      },
     ];
     const passRep = await runCisAudit(client, 'all');
     const pById = (id: string) => passRep.findings.find((f) => f.id === id)!;
@@ -895,7 +902,7 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
       ],
       unreachable_routers: [{ router_id: 'r-down', error: 'conn refused' }],
     });
-    expect(singleEmpty).toContain('viewBox="0 0 834 152"');
+    expect(singleEmpty).toContain('viewBox="0 0 834 200"');
     expect(singleEmpty).not.toContain('<line ');
     expect(singleEmpty).not.toContain('<path ');
     expect(singleEmpty).toContain('<li><strong>r-down</strong>: conn refused</li>');
@@ -947,10 +954,10 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
         { router_id: 'D4', identity: 'D4', poe_supported: false, edges: [] },
       ],
     });
-    // 4 fleet + 1 external = 5 nodes -> rows=ceil(5/3)=2 -> height=2*128+24=280
-    expect(richHtml).toContain('viewBox="0 0 834 280"');
-    // Straight line A1(140,62)->B2(414,62): mx=277, my=58
-    expect(richHtml).toContain('<text x="277" y="58" text-anchor="middle"');
+    // 4 fleet + 1 external = 5 nodes -> rows=ceil(5/3)=2 -> height=72+(1*152+76)+52=352
+    expect(richHtml).toContain('viewBox="0 0 834 352"');
+    // Straight line A1(140,110)->B2(414,110): mx=277, my=106
+    expect(richHtml).toContain('<text x="277" y="106" text-anchor="middle"');
     expect(richHtml).toContain('<td><span class="badge poe">PoE 8.5W</span></td>');
     expect(richHtml).toContain('<td><span class="badge poe">PoE</span></td>');
     expect(richHtml).toContain('<td>unknown</td>');

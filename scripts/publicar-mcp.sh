@@ -460,10 +460,13 @@ printf '%s\n' "${PACK_SUMMARY}" | sed 's/^/  /'
 
 # shellcheck disable=SC2016
 run_docker_offline sh -c '
+  set -eu
   TMP_DIR="$(mktemp -d /tmp/mcp-mikrotik-smoke.XXXXXX)"
   trap "rm -rf \"$TMP_DIR\"" EXIT
   pnpm pack --pack-destination "$TMP_DIR" >/dev/null
-  TGZ="$(basename "$(find "$TMP_DIR" -maxdepth 1 -name '*.tgz' | head -n 1)")"
+  TGZ_PATH="$(find "$TMP_DIR" -maxdepth 1 -name "*.tgz" | head -n 1)"
+  test -n "$TGZ_PATH"
+  TGZ="$(basename "$TGZ_PATH")"
   mkdir -p "$TMP_DIR/extract"
   tar -xzf "$TMP_DIR/$TGZ" -C "$TMP_DIR/extract"
   test -f "$TMP_DIR/extract/package/dist/cli.js"

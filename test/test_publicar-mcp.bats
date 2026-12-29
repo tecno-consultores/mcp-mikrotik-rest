@@ -326,3 +326,34 @@ EOF
   [[ "$output" == *"DRY-RUN PASSED"* ]]
   grep -Fq 'mcp-publisher validate' "${LOG_FILE}"
 }
+
+@test "publicar-mcp.sh pre-publish .tgz smoke enforces set -eu and avoids host glob breakout on *.tgz" {
+  FAKE_REPO="${TMP_DIR}/pub-pack-smoke"
+  setup_valid_publish_fixture "${FAKE_REPO}"
+  touch "${FAKE_REPO}/decoy-host.tgz"
+  PACK_SH_FILE="${TMP_DIR}/pub-pack-sh.txt"
+  cat >"${FAKE_BIN}/docker" <<EOF
+#!/usr/bin/env bash
+if [[ "\$*" == *"pack --dry-run"* ]]; then
+  echo "dist/cli.js"
+  exit 0
+fi
+while [[ \$# -gt 0 ]]; do
+  if [[ "\$1" == "-c" && \$# -ge 2 && "\$2" == *"pnpm pack --pack-destination"* ]]; then
+    printf '%s\n' "\$2" > "${PACK_SH_FILE}"
+  fi
+  shift
+done
+exit 0
+EOF
+  chmod +x "${FAKE_BIN}/docker"
+
+  run bash -c 'cd "$1" && PATH="$2" MCP_MIKROTIK_REPO_ROOT="$1" bash "$3" --dry-run --skip-tests' _ \
+    "${FAKE_REPO}" "${FAKE_BIN}:${PATH}" "${SCRIPT}"
+  [ "$status" -eq 0 ]
+  [ -f "${PACK_SH_FILE}" ]
+  grep -Fq 'set -eu' "${PACK_SH_FILE}"
+  grep -Fq -- '-name "*.tgz"' "${PACK_SH_FILE}"
+  run grep -Fq 'decoy-host.tgz' "${PACK_SH_FILE}"
+  [ "$status" -ne 0 ]
+}

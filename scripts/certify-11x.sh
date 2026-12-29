@@ -81,12 +81,13 @@ run_docker_smoke() {
 run_pack_smoke() {
   # shellcheck disable=SC2016
   compose_run qa-runner sh -c '
+    set -eu
     test -f dist/cli.js || pnpm run build
     pnpm pack --dry-run
     TMP_DIR=$(mktemp -d /tmp/mcp-mikrotik-smoke.XXXXXX)
     trap "rm -rf $TMP_DIR" EXIT
     pnpm pack --pack-destination "$TMP_DIR" >/dev/null
-    TGZ=$(find "$TMP_DIR" -maxdepth 1 -name '*.tgz' | head -n 1)
+    TGZ=$(find "$TMP_DIR" -maxdepth 1 -name "*.tgz" | head -n 1)
     test -n "$TGZ"
     mkdir -p "$TMP_DIR/extract"
     tar -xzf "$TGZ" -C "$TMP_DIR/extract"
@@ -97,7 +98,8 @@ run_pack_smoke() {
     ln -s /app/node_modules "$TMP_DIR/extract/package/node_modules"
     ln -s "$TMP_DIR/extract/package/dist/cli.js" "$TMP_DIR/mcp-mikrotik-rest"
     SYM_VER=$("$TMP_DIR/mcp-mikrotik-rest" --version)
-    test -n "$SYM_VER" && echo "$SYM_VER"
+    test -n "$SYM_VER"
+    echo "$SYM_VER"
     "$TMP_DIR/mcp-mikrotik-rest" --help >/dev/null
   '
 }

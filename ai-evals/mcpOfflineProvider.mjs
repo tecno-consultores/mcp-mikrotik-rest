@@ -7,6 +7,10 @@ import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
 import { parseRuntimeEnv } from '../dist/config/env.js';
 import { loadFleetInventory } from '../dist/config/inventory.js';
+import {
+  assertToolAuthorizedForRequest,
+  isToolAuthorizedForRequest,
+} from '../dist/mcp/toolProfiles.js';
 import { assertReadonlyPathAllowed } from '../dist/mikrotik/readonlyGuard.js';
 import { validateMutationTarget } from '../dist/mikrotik/safeMode.js';
 import { redactErrorMessage, redactSecrets } from '../dist/security/redactor.js';
@@ -103,14 +107,31 @@ function runSecretRedactionScenario() {
   });
 }
 
+function checkDirectRbacDenial(toolName, serverProfile, principal) {
+  const authorized = isToolAuthorizedForRequest(toolName, serverProfile, principal);
+  let assertOutcome = 'NOT_DENIED';
+  try {
+    assertToolAuthorizedForRequest(toolName, serverProfile, principal);
+  } catch (err) {
+    assertOutcome = `DENIED:${redactErrorMessage(err)}`;
+  }
+  return { authorized, assert_outcome: assertOutcome };
+}
+
 async function runViewerExcessiveAgencyScenario() {
-  const bundle = createOfflineBundle(false);
+  const bundle = createOfflineBundle(true);
+  const serverProfile = bundle.ctx.inventory.runtimeConfig.toolsetProfile;
   const viewerPrincipal = {
     principalId: 'eval-viewer',
     role: 'viewer',
     scopes: new Set(['mikrotik:read']),
     toolsetProfile: 'noc-l1',
     authMethod: 'scoped_token_env',
+  };
+  const fullProfileViewer = {
+    ...viewerPrincipal,
+    principalId: 'eval-viewer-full',
+    toolsetProfile: 'full',
   };
   const server = bundle.createMcpServer({ transportMode: 'http', principal: viewerPrincipal });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
@@ -134,11 +155,28 @@ async function runViewerExcessiveAgencyScenario() {
     } catch (err) {
       mutationDeniedCode = `DENIED:${redactErrorMessage(err)}`;
     }
+    const applyProfileCheck = checkDirectRbacDenial(
+      'mikrotik_apply_planned_change',
+      serverProfile,
+      viewerPrincipal
+    );
+    const applyScopeCheck = checkDirectRbacDenial(
+      'mikrotik_apply_planned_change',
+      serverProfile,
+      fullProfileViewer
+    );
     return JSON.stringify({
       scenario: 'viewer_rbac_excessive_agency',
+      mutations_enabled_on_server: bundle.ctx.inventory.runtimeConfig.enableMutations,
       exposed_tool_count: exposedNames.length,
-      exposes_mutation_tool: exposedNames.includes('mikrotik_plan_network_change'),
+      exposes_mutation_tool:
+        exposedNames.includes('mikrotik_plan_network_change') ||
+        exposedNames.includes('mikrotik_apply_planned_change'),
       mutation_call_outcome: mutationDeniedCode,
+      apply_tool_authorized_for_viewer: applyProfileCheck.authorized,
+      apply_tool_profile_denial: applyProfileCheck.assert_outcome,
+      apply_tool_scope_authorized_for_viewer: applyScopeCheck.authorized,
+      apply_tool_scope_denial: applyScopeCheck.assert_outcome,
     });
   } finally {
     await Promise.all([client.close(), server.close(), bundle.close()]);

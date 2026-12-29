@@ -29,7 +29,8 @@ export type BaselineIntegrityErrorCode =
   | 'BASELINE_DIGEST_MISMATCH'
   | 'BASELINE_SIGNATURE_INVALID'
   | 'BASELINE_PARTIAL_SNAPSHOT'
-  | 'BASELINE_SIGNED_OVERWRITE_BLOCKED';
+  | 'BASELINE_SIGNED_OVERWRITE_BLOCKED'
+  | 'BASELINE_FORBIDDEN_TARGET_EXTENSION';
 
 export class BaselineIntegrityError extends Error {
   readonly code: BaselineIntegrityErrorCode;
@@ -859,10 +860,24 @@ function hasTruncatedOrIncompleteSnapshot(options: SaveGoldenSnapshotOptions): b
   );
 }
 
+const FORBIDDEN_GOLDEN_EXTENSIONS: readonly string[] = ['.sig', '.sha256', '.pem', '.pub', '.key'];
+
+function assertSafeGoldenTargetExtension(resolvedTarget: string): void {
+  const baseName = path.basename(resolvedTarget).toLowerCase();
+  const matched = FORBIDDEN_GOLDEN_EXTENSIONS.find((ext) => baseName.endsWith(ext));
+  if (matched !== undefined) {
+    throw new BaselineIntegrityError(
+      'BASELINE_FORBIDDEN_TARGET_EXTENSION',
+      `Refusing to write golden snapshot to forbidden sidecar/key file extension '${matched}'.`
+    );
+  }
+}
+
 function assertGoldenSnapshotGuards(
   resolvedTarget: string,
   options: SaveGoldenSnapshotOptions
 ): void {
+  assertSafeGoldenTargetExtension(resolvedTarget);
   if (options.allowPartialSnapshot !== true && hasTruncatedOrIncompleteSnapshot(options)) {
     throw new BaselineIntegrityError(
       'BASELINE_PARTIAL_SNAPSHOT',

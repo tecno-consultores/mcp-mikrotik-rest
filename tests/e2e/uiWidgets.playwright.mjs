@@ -412,6 +412,16 @@ function buildBidirectionalAndNoPoeTopologyHtml() {
           edges: [
             {
               source_router_id: 'r3',
+              local_interface: 'sfp2',
+              neighbor_identity: 'r1',
+              neighbor_address: '10.0.0.1',
+              neighbor_mac: '00:00:00:00:00:01',
+              neighbor_board: 'CHR',
+              poe_powered: false,
+              poe_power_w: null,
+            },
+            {
+              source_router_id: 'r3',
               local_interface: 'ether3',
               neighbor_identity: 'ext-non-poe',
               neighbor_address: '10.0.0.99',
@@ -719,32 +729,78 @@ async function verifyBidirectionalAndEmptyFilterWave3(browser) {
         );
         assert.equal(svgBg, 'rgb(248, 250, 252)', `Expected light SVG canvas, got ${svgBg}`);
       }
-      // Curved <path> count = 3 (bidirectional r1<->r2 + sameRowSpan r1->r3) with non-overlapping labels
+      // Curved <path> count = 4 (bidirectional r1<->r2 + bidirectional sameRowSpan r1<->r3) with zero overlap
       const geom = await page.evaluate(() => {
+        const svgEl = document.querySelector('svg');
+        const svgRect = svgEl.getBoundingClientRect();
+        const midBox = document.querySelector('svg g[data-node-box="r2"] rect');
+        const midRect = midBox.getBoundingClientRect();
         const paths = document.querySelectorAll('svg path').length;
-        const labels = Array.from(document.querySelectorAll('svg g[data-edge-poe] text')).map(
-          (el) => {
-            const b = el.getBoundingClientRect();
+        const edgeGroups = Array.from(document.querySelectorAll('svg g[data-edge-poe]')).map(
+          (group) => {
+            const textEl = group.querySelector('text');
+            const pathEl = group.querySelector('path');
+            const tb = textEl.getBoundingClientRect();
+            const pb = pathEl ? pathEl.getBoundingClientRect() : null;
             return {
-              text: el.textContent,
-              top: b.top,
-              bottom: b.bottom,
-              left: b.left,
-              right: b.right,
+              text: textEl.textContent,
+              top: tb.top,
+              bottom: tb.bottom,
+              left: tb.left,
+              right: tb.right,
+              pathTop: pb ? pb.top : null,
+              pathBottom: pb ? pb.bottom : null,
             };
           }
         );
-        const r1r2 = labels.filter((l) => l.text === 'ether1 12.5W' || l.text === 'ether2');
+        const r1r2 = edgeGroups.filter((l) => l.text === 'ether1 12.5W' || l.text === 'ether2');
         const separated =
           r1r2.length === 2 &&
           (r1r2[0].bottom <= r1r2[1].top + 2 || r1r2[1].bottom <= r1r2[0].top + 2);
-        return { paths, separated, labels };
+        const upperSpan = edgeGroups.find((l) => l.text === 'sfp1');
+        const lowerSpan = edgeGroups.find((l) => l.text === 'sfp2');
+        return {
+          paths,
+          separated,
+          labels: edgeGroups,
+          svgRect: { top: svgRect.top, bottom: svgRect.bottom },
+          midRect: { top: midRect.top, bottom: midRect.bottom },
+          upperSpan,
+          lowerSpan,
+        };
       });
-      assert.equal(geom.paths, 3, `Expected 3 curved <path> edges, got ${geom.paths}`);
+      assert.equal(geom.paths, 4, `Expected 4 curved <path> edges, got ${geom.paths}`);
       assert.equal(
         geom.separated,
         true,
         `Bidirectional A<->B labels overlapped: ${JSON.stringify(geom.labels)}`
+      );
+      assert.ok(geom.upperSpan, 'Expected upper sameRowSpan edge sfp1');
+      assert.ok(
+        geom.upperSpan.bottom < geom.midRect.top,
+        `Upper sameRowSpan label overlaps middle node r2: ${JSON.stringify(geom)}`
+      );
+      assert.ok(
+        geom.upperSpan.pathTop < geom.midRect.top,
+        `Upper sameRowSpan path apex overlaps middle node r2: ${JSON.stringify(geom)}`
+      );
+      assert.ok(
+        geom.upperSpan.top >= geom.svgRect.top && geom.upperSpan.pathTop >= geom.svgRect.top,
+        `Upper sameRowSpan clipped outside top of SVG: ${JSON.stringify(geom)}`
+      );
+      assert.ok(geom.lowerSpan, 'Expected lower sameRowSpan edge sfp2');
+      assert.ok(
+        geom.lowerSpan.top > geom.midRect.bottom,
+        `Lower sameRowSpan label overlaps middle node r2: ${JSON.stringify(geom)}`
+      );
+      assert.ok(
+        geom.lowerSpan.pathBottom > geom.midRect.bottom,
+        `Lower sameRowSpan path apex overlaps middle node r2: ${JSON.stringify(geom)}`
+      );
+      assert.ok(
+        geom.lowerSpan.bottom <= geom.svgRect.bottom &&
+          geom.lowerSpan.pathBottom <= geom.svgRect.bottom,
+        `Lower sameRowSpan clipped outside bottom of SVG: ${JSON.stringify(geom)}`
       );
 
       // Combined Router (r3, no PoE) + PoE Only filter -> 0 matching rows & explicit empty-filter row visible!

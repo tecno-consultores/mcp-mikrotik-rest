@@ -1812,7 +1812,7 @@ function classifyCompensationAttr(
     out.restoreSet[key] = 'false';
     return;
   }
-  if (target.isSingleton) {
+  if (usesEmptyStringSetFallback(target)) {
     out.restoreSet[key] = '';
     return;
   }
@@ -1905,12 +1905,22 @@ function buildDeleteRestorePayload(
   return payload;
 }
 
+function hasUnresolvedAnchorCandidate(
+  candidates: readonly string[] | undefined,
+  fallbackId: string | undefined
+): candidates is readonly string[] {
+  if (!candidates?.length) {
+    return false;
+  }
+  return candidates.length > 1 || candidates[0] !== fallbackId;
+}
+
 async function resolveLiveDeleteCompensationAnchor(
   client: MikrotikRestClient,
   record: AppliedStepRecord
 ): Promise<string | undefined> {
   const candidates = record.plan.candidatePlaceBeforeIds;
-  if (!candidates || candidates.length <= 1) {
+  if (!hasUnresolvedAnchorCandidate(candidates, record.plan.placeBeforeId)) {
     return record.plan.placeBeforeId;
   }
   const rows = await client.print<Record<string, unknown>>(record.plan.target.menuPath, {

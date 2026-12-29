@@ -15,8 +15,11 @@ const INITIAL_FINDINGS_PAGE_SIZE = 50;
 const SVG_BOX_WIDTH = 232;
 const SVG_BOX_HEIGHT = 76;
 const SVG_COL_STEP = 274;
-const SVG_ROW_STEP = 128;
+const SVG_ROW_STEP = 152;
 const SVG_PADDING = 24;
+const SVG_TOP_PADDING = 72;
+const SVG_BOTTOM_PADDING = 52;
+const SVG_SPAN_ARC_OFFSET = 108;
 const SVG_VIEWBOX_WIDTH = 834;
 
 const HTML_ESCAPE_MAP: Readonly<Record<string, string>> = Object.freeze({
@@ -260,7 +263,7 @@ function placeNodeAtGridIndex(
   idx: number
 ): SvgPlacedNode {
   const x = SVG_PADDING + (idx % 3) * SVG_COL_STEP;
-  const y = SVG_PADDING + Math.floor(idx / 3) * SVG_ROW_STEP;
+  const y = SVG_TOP_PADDING + Math.floor(idx / 3) * SVG_ROW_STEP;
   return {
     ...seed,
     x,
@@ -413,14 +416,21 @@ interface EdgeGeometryResult {
   readonly labelY: number;
 }
 
+interface CurvedControlPoint {
+  readonly cx: number;
+  readonly cy: number;
+  readonly labelOffsetY?: number;
+}
+
 function buildCurvedEdgeGeometry(
   src: SvgPlacedNode,
   dst: SvgPlacedNode,
-  ctrl: { readonly cx: number; readonly cy: number },
+  ctrl: CurvedControlPoint,
   style: { readonly stroke: string; readonly width: string; readonly title: string }
 ): EdgeGeometryResult {
   const labelX = Math.round(0.25 * src.cx + 0.5 * ctrl.cx + 0.25 * dst.cx);
-  const labelY = Math.round(0.25 * src.cy + 0.5 * ctrl.cy + 0.25 * dst.cy) - 5;
+  const midY = Math.round(0.25 * src.cy + 0.5 * ctrl.cy + 0.25 * dst.cy);
+  const labelY = midY + (ctrl.labelOffsetY ?? -5);
   const element = `<path d="M ${src.cx} ${src.cy} Q ${ctrl.cx} ${ctrl.cy} ${dst.cx} ${dst.cy}" fill="none" stroke="${style.stroke}" stroke-width="${style.width}"><title>${style.title}</title></path>`;
   return { element, labelX, labelY };
 }
@@ -450,8 +460,10 @@ function buildSameRowSpanGeometry(
   isBidirectional: boolean
 ): EdgeGeometryResult {
   const mx = Math.round((src.cx + dst.cx) / 2);
-  const arcY = isBidirectional && src.cx > dst.cx ? src.cy + 54 : Math.max(8, src.cy - 54);
-  return buildCurvedEdgeGeometry(src, dst, { cx: mx, cy: arcY }, style);
+  const isLower = isBidirectional && src.cx > dst.cx;
+  const arcY = isLower ? src.cy + SVG_SPAN_ARC_OFFSET : src.cy - SVG_SPAN_ARC_OFFSET;
+  const labelOffsetY = isLower ? 14 : -6;
+  return buildCurvedEdgeGeometry(src, dst, { cx: mx, cy: arcY, labelOffsetY }, style);
 }
 
 function buildEdgeGeometryElement(
@@ -549,7 +561,8 @@ function renderTopologySvg(nodes: readonly RouterL2Topology[]): string {
   const allEdges = nodes.flatMap((n) => n.edges);
   const directedKeys = collectDirectedEdgeKeys(allEdges, graph.fleetLookup);
   const rows = Math.max(1, Math.ceil(graph.placed.length / 3));
-  const height = Math.max(140, rows * SVG_ROW_STEP + SVG_PADDING);
+  const contentHeight = (rows - 1) * SVG_ROW_STEP + SVG_BOX_HEIGHT;
+  const height = SVG_TOP_PADDING + contentHeight + SVG_BOTTOM_PADDING;
   const edgesSvg = allEdges.map((e) => buildSvgEdgeMarkup(e, { ...graph, directedKeys })).join('');
   const boxesSvg = graph.placed.map(buildSvgNodeBox).join('');
   return `<svg viewBox="0 0 ${SVG_VIEWBOX_WIDTH} ${height}" role="img" aria-label="MikroTik L2 Topology">${edgesSvg}${boxesSvg}</svg>`;

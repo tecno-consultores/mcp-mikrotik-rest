@@ -200,6 +200,108 @@ describe('Wave 2 Safe Mode, Syslog OR, CIS, RouterOS v7 Services & UI Widgets (R
     ];
     const failAudit = await runCisAudit(client, 'base');
     expect(failAudit.findings.find((f) => f.id === 'CIS-1.15')?.status).toBe('FAIL');
+
+    // Non-canonical IPv4 literals rejected in remote_syslog_siem and CIS-1.15; valid hostnames pass
+    for (const badHost of [
+      '127.1',
+      '0177.0.0.1',
+      '2130706433',
+      '0',
+      '0x7f000001',
+      '0x7f.1',
+      '127.0.1',
+    ]) {
+      expect(() =>
+        compileChangeBlueprint('remote_syslog_siem', { remote_address: badHost })
+      ).toThrow(/non-loopback|hostname/i);
+      expect(() =>
+        buildCisRemediationSteps(failAudit, { controlIds: ['CIS-1.15'], syslogServer: badHost })
+      ).toThrow(/INVALID_SYSLOG_SERVER|non-loopback/i);
+      mock.state.tables['system/logging/action'] = [
+        { '.id': '*5', name: 'badsiem', target: 'remote', remote: badHost },
+      ];
+      mock.state.tables['system/logging'] = [
+        { '.id': '*6', topics: 'critical', action: 'badsiem', disabled: 'false' },
+      ];
+      const badSyslogAudit = await runCisAudit(client, 'base');
+      expect(badSyslogAudit.findings.find((f) => f.id === 'CIS-1.15')?.status).toBe('FAIL');
+    }
+    for (const okHost of [
+      'siem1.corp.internal',
+      'syslog-01.example.com',
+      '10-log.corp.local',
+      'syslog',
+    ]) {
+      const okCompiled = compileChangeBlueprint('remote_syslog_siem', { remote_address: okHost });
+      expect(okCompiled.steps).toHaveLength(4);
+    }
+
+    // CIS-1.15 atomic batching under maxSteps=3 defers all 4 steps (0 orphan siem action)
+    mock.state.tables['system/logging/action'] = [];
+    mock.state.tables['system/logging'] = [];
+    const emptySyslogAudit = await runCisAudit(client, 'base');
+    const deferredCis115 = buildCisRemediationSteps(emptySyslogAudit, {
+      controlIds: ['CIS-1.15'],
+      syslogServer: '198.51.100.20',
+      maxSteps: 3,
+    });
+    expect(deferredCis115.steps).toHaveLength(0);
+    expect(deferredCis115.deferred_controls).toContain('CIS-1.15');
+
+    // Existing 'siem' action matching target emits only 3 topic rules and avoids ACTION_NAME_ALREADY_EXISTS
+    mock.state.tables['system/logging/action'] = [
+      {
+        '.id': '*10',
+        name: 'siem',
+        target: 'remote',
+        remote: '198.51.100.20',
+        'remote-port': '514',
+      },
+    ];
+    mock.state.tables['system/logging'] = [];
+    const existingSameAudit = await runCisAudit(client, 'base');
+    const reusePlan = buildCisRemediationSteps(existingSameAudit, {
+      controlIds: ['CIS-1.15'],
+      syslogServer: '198.51.100.20',
+      syslogPort: 514,
+    });
+    expect(reusePlan.steps).toHaveLength(3);
+    expect(reusePlan.steps.every((s) => s.rosPath === 'system/logging')).toBe(true);
+    const plannerReuse = await planner.planCisRemediation('default', {
+      audit_report: existingSameAudit,
+      control_ids: ['CIS-1.15'],
+      syslog_server: '198.51.100.20',
+      syslog_port: 514,
+    });
+    expect(plannerReuse.status).toBe('PLANNED');
+
+    // Existing 'siem' + 'siem2' on different targets & non-alnum 'siem-bad' choose non-colliding 'siem3'
+    mock.state.tables['system/logging/action'] = [
+      { '.id': '*10', name: 'siem', target: 'remote', remote: '192.0.2.99', 'remote-port': '514' },
+      { '.id': '*11', name: 'siem2', target: 'remote', remote: '192.0.2.98' },
+      {
+        '.id': '*12',
+        name: 'siem-bad',
+        target: 'remote',
+        remote: '198.51.100.20',
+        'remote-port': '514',
+      },
+    ];
+    const existingDiffAudit = await runCisAudit(client, 'base');
+    const uniquePlan = buildCisRemediationSteps(existingDiffAudit, {
+      controlIds: ['CIS-1.15'],
+      syslogServer: '198.51.100.20',
+      syslogPort: 514,
+    });
+    expect(uniquePlan.steps).toHaveLength(4);
+    expect(uniquePlan.steps[0]?.payload.name).toBe('siem3');
+    const plannerUnique = await planner.planCisRemediation('default', {
+      audit_report: existingDiffAudit,
+      control_ids: ['CIS-1.15'],
+      syslog_server: '198.51.100.20',
+      syslog_port: 514,
+    });
+    expect(plannerUnique.status).toBe('PLANNED');
     planner.close();
   });
 
@@ -634,6 +736,26 @@ describe('Wave 2 Safe Mode, Syslog OR, CIS, RouterOS v7 Services & UI Widgets (R
       })
     ).toThrow(BaselineIntegrityError);
     expect(fs.existsSync(path.join(baseDir, 'nested2'))).toBe(false);
+
+    // Forbidden sidecar/key extensions rejected fail-closed even with forceOverwriteSigned=true
+    for (const badTarget of [
+      'router.rsc.sig',
+      'router.rsc.SIG',
+      'router.rsc.sha256',
+      'signing.pem',
+      'signing.pub',
+      'private.key',
+    ]) {
+      expect(() =>
+        saveGoldenSnapshot({
+          baselinesDir: baseDir,
+          targetPath: badTarget,
+          content: '/system identity\nset name=r1',
+          forceOverwriteSigned: true,
+        })
+      ).toThrow(BaselineIntegrityError);
+      expect(fs.existsSync(path.join(baseDir, badTarget))).toBe(false);
+    }
   });
 
   it('REQ-310: RouterOS v7 domain services (BGP, RPKI/IPsec/WG, NVD, SFP, probes, conntrack PPS/IPv6, L1, triage, topology, certs, docs, compliance, logs, inventory, profile)', async () => {
@@ -920,6 +1042,11 @@ describe('Wave 2 Safe Mode, Syslog OR, CIS, RouterOS v7 Services & UI Widgets (R
       '<html><body><!-- secret comment --><p>A &amp;lt; B</p></body></html>'
     );
     expect(cleanedHtml).toBe('A &lt; B');
+    const html5Doc = extractReadableDocText(
+      '<!doctype html><html><head><title>x</title></head><body><header>Nav</header><main>BGP Routing Details</main></body></html>'
+    );
+    expect(html5Doc).toContain('BGP Routing Details');
+    expect(html5Doc).not.toContain('x');
 
     // 10. Topology MNDP/LLDP bridge port dedup; logs exact tokens; profile duration clamp; compliance SARIF resource/offline/symlinked baseDir; inventory HALF_OPEN
     mock.state.tables['ip/neighbor'] = [
@@ -969,9 +1096,29 @@ describe('Wave 2 Safe Mode, Syslog OR, CIS, RouterOS v7 Services & UI Widgets (R
     expect(sarifRun.results[0]?.locations[0]?.logicalLocations[0]?.kind).toBe('resource');
 
     // HALF_OPEN sequential probe recovers without dual-call collision
+    const halfOpenClient = new MikrotikRestClient(
+      inv.getRouter('default'),
+      inv.getCredentials('default'),
+      undefined,
+      { circuitBreaker: { failureThreshold: 2, openDurationMs: 30 } }
+    );
+    closables.push(halfOpenClient);
+    mock.forcedStatusByPath.set('system/resource', 500);
+    await expect(halfOpenClient.get('system/resource')).rejects.toThrow();
+    await expect(halfOpenClient.get('system/resource')).rejects.toThrow();
+    expect(halfOpenClient.getCircuitSnapshot().state).toBe('OPEN');
+    mock.forcedStatusByPath.delete('system/resource');
+    await new Promise((r) => setTimeout(r, 50));
+    expect(halfOpenClient.getCircuitSnapshot().state).toBe('HALF_OPEN');
+
+    const halfOpenClients = Object.assign(Object.create(clients) as MikrotikClientRegistry, {
+      getClient: () => halfOpenClient,
+    });
     const statusCache = new FleetStatusCache();
-    const listRes = await listFleetRouters(inv, clients, statusCache);
+    const listRes = await listFleetRouters(inv, halfOpenClients, statusCache);
     expect(listRes.routers[0]?.status).toBe('online');
+    expect(listRes.routers[0]?.circuit_breaker.state).toBe('CLOSED');
+    expect(halfOpenClient.getCircuitSnapshot().state).toBe('CLOSED');
   });
 
   it('REQ-311: uiWidgets render empty-filter rows, aria-expanded/aria-live pagination, light-theme SVG vars, curved bidirectional A<->B edges, and arc apex labels', () => {
@@ -1149,6 +1296,134 @@ describe('Wave 2 Safe Mode, Syslog OR, CIS, RouterOS v7 Services & UI Widgets (R
     expect(ctV6Missing.sample_truncated_by_size_limit).toBeUndefined();
     expect(ctV6Missing.warning).toBeUndefined();
     mock.forcedStatusByPath.delete('ipv6/firewall/connection/print');
+
+    // 3b. conntrack.ts: IPv6 non-starvation with 2100 IPv4 rows, IPv4 >5MiB preserves IPv6, 2nd-sample >5MiB truncation, independent threshold_packets + threshold_pps
+    const manyV4Rows = Array.from({ length: 2100 }, (_, i) => ({
+      'src-address': `198.51.100.${(i % 200) + 1}:${1000 + i}`,
+      'dst-address': '203.0.113.10:443',
+      protocol: 'tcp',
+      'orig-packets': '1',
+      'repl-packets': '1',
+    }));
+    const v6SpikeRows = [
+      {
+        'src-address': '[2001:db8::99]:54321',
+        'dst-address': '[2001:db8::1]:443',
+        protocol: 'tcp',
+        'orig-packets': '5000',
+        'repl-packets': '500',
+      },
+    ];
+    mock.customPostHandlers.set('ip/firewall/connection/print', () => manyV4Rows);
+    mock.customPostHandlers.set('ipv6/firewall/connection/print', () => v6SpikeRows);
+    const ctBalanced = await detectTrafficAnomalies(client, {
+      threshold_packets: 2000,
+      threshold_conns: 9999,
+    });
+    expect(ctBalanced.sample_size).toBe(2000);
+    expect(ctBalanced.sampled).toBe(true);
+    expect(
+      (ctBalanced.source_spikes as { ip: string }[]).some((s) => s.ip === '2001:db8::99')
+    ).toBe(true);
+
+    // IPv4 ResponseTooLargeError preserves IPv6 rows while setting size-limit warning; non-size error still throws
+    const v4TooLargeClient = Object.assign(Object.create(client) as MikrotikRestClient, {
+      print: async <T = unknown>(menu: string, opts?: Record<string, unknown>) => {
+        if (menu === 'ip/firewall/connection') {
+          throw new ResponseTooLargeError(5 * 1024 * 1024);
+        }
+        return origPrint<T>(menu, opts);
+      },
+    });
+    const ctV4Trunc = await detectTrafficAnomalies(v4TooLargeClient, {
+      threshold_packets: 2000,
+      threshold_conns: 9999,
+    });
+    expect(ctV4Trunc.sample_truncated_by_size_limit).toBe(true);
+    expect(ctV4Trunc.warning).toBe('CONNTRACK_TRUNCATED_OVER_5MIB_UNDER_LOAD');
+    expect(ctV4Trunc.sample_size).toBe(1);
+    expect((ctV4Trunc.source_spikes as { ip: string }[])[0]?.ip).toBe('2001:db8::99');
+
+    const v4HardErrClient = Object.assign(Object.create(client) as MikrotikRestClient, {
+      print: async <T = unknown>(menu: string, opts?: Record<string, unknown>) => {
+        if (menu === 'ip/firewall/connection') {
+          throw new MikrotikRestError({
+            code: 'ROUTEROS_HTTP_ERROR',
+            status: 500,
+            message: 'conntrack failed',
+            routerId: 'default',
+          });
+        }
+        return origPrint<T>(menu, opts);
+      },
+    });
+    await expect(detectTrafficAnomalies(v4HardErrClient)).rejects.toThrow(/conntrack failed/);
+
+    // 2nd-sample ResponseTooLargeError sets truncation warning & does NOT falsely compare cumulative packets against threshold_pps
+    let secondSampleCalls = 0;
+    const secondTruncClient = Object.assign(Object.create(client) as MikrotikRestClient, {
+      print: async <T = unknown>(menu: string, opts?: Record<string, unknown>) => {
+        if (menu === 'ip/firewall/connection') {
+          secondSampleCalls += 1;
+          if (secondSampleCalls === 1) {
+            return [
+              {
+                'src-address': '198.51.100.77:1234',
+                'dst-address': '203.0.113.77:443',
+                protocol: 'tcp',
+                'orig-packets': '5000',
+                'repl-packets': '100',
+              },
+            ] as unknown as T[];
+          }
+          throw new ResponseTooLargeError(5 * 1024 * 1024);
+        }
+        if (menu === 'ipv6/firewall/connection') {
+          return [];
+        }
+        return origPrint<T>(menu, opts);
+      },
+    });
+    const ctSecondTrunc = await detectTrafficAnomalies(secondTruncClient, {
+      threshold_pps: 100,
+      threshold_conns: 999,
+    });
+    expect(ctSecondTrunc.sample_truncated_by_size_limit).toBe(true);
+    expect(ctSecondTrunc.warning).toBe('CONNTRACK_TRUNCATED_OVER_5MIB_UNDER_LOAD');
+    expect(ctSecondTrunc.source_spikes).toEqual([]);
+
+    // Independent threshold_packets + threshold_pps both evaluated simultaneously
+    let dualCalls = 0;
+    mock.customPostHandlers.set('ip/firewall/connection/print', () => {
+      dualCalls += 1;
+      return [
+        {
+          'src-address': '198.51.100.10:1000',
+          'dst-address': '203.0.113.10:443',
+          protocol: 'tcp',
+          'orig-packets': '6000',
+          'repl-packets': '0',
+        },
+        {
+          'src-address': '198.51.100.20:2000',
+          'dst-address': '203.0.113.20:443',
+          protocol: 'tcp',
+          'orig-packets': String(dualCalls === 1 ? 100 : 400),
+          'repl-packets': '0',
+        },
+      ];
+    });
+    mock.customPostHandlers.set('ipv6/firewall/connection/print', () => []);
+    const ctDual = await detectTrafficAnomalies(client, {
+      threshold_packets: 5000,
+      threshold_pps: 200,
+      threshold_conns: 999,
+    });
+    const dualIps = (ctDual.source_spikes as { ip: string }[]).map((s) => s.ip);
+    expect(dualIps).toContain('198.51.100.10');
+    expect(dualIps).toContain('198.51.100.20');
+    mock.customPostHandlers.delete('ip/firewall/connection/print');
+    mock.customPostHandlers.delete('ipv6/firewall/connection/print');
 
     // 4. l1.ts: batch monitor-traffic error with partial single-interface failure; ethernet/monitor error & missing rate; ethernet/print stats fallback
     mock.state.tables.interface = [
