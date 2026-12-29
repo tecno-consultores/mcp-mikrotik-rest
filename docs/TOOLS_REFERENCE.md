@@ -13,7 +13,7 @@
 #### 1. `mikrotik_list_routers`
 
 - **Annotations:** `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`
-- **Parameters:** `status_filter?: "online" | "offline"`, `role_filter?: "EDGE_BGP" | "CORE" | "BRAS" | "ACCESS" | "CAPSMAN" | "CORP"`, `tag?: string`
+- **Parameters:** `status_filter?: "online" | "offline" | "all"`, `role_filter?: "EDGE_BGP" | "CORE" | "BRAS" | "ACCESS" | "CAPSMAN" | "CORP"`, `tag?: string`
 - **Behavior:** Runs bounded concurrent HTTPS probes (max concurrency `5`) against `/rest/system/resource` and `/rest/system/identity` across the configured fleet (filtered by HTTP RBAC `ScopedPrincipal` `allowed_roles` / `allowed_tags` when active), returning reachability, RouterOS version, board model, TLS mode (`tofu_pin | ca_bundle | system_ca | insecure_lab`), per-router **`circuit_breaker`** snapshot (`CLOSED | OPEN | HALF_OPEN`), and tags without ever exposing credentials.
 
 #### 2. `mikrotik_get_router_health`
@@ -24,7 +24,7 @@
 #### 3. `mikrotik_check_sfp_optical_ddm`
 
 - **Parameters:** `router_id: string`, `interface_name?: string`
-- **Behavior:** Auto-discovers up to 16 SFP/SFP+/QSFP interfaces and runs optical DDM monitor queries, classifying Rx/Tx power (dBm), bias current, and module temperature into `OPTIMAL | WARNING | CRITICAL | NO_SIGNAL`. Gracefully degrades on virtual CHRs without SFP hardware.
+- **Behavior:** Auto-discovers up to 16 SFP/SFP+/QSFP interfaces and runs optical DDM monitor queries (supporting JSON array lanes), classifying Rx/Tx power (dBm), bias current, and module temperature into `OPTIMAL | WARNING | CRITICAL | NO_SIGNAL` (prioritizing `NO_SIGNAL` above `WARNING`). Gracefully degrades on virtual CHRs without SFP hardware.
 
 #### 4. `mikrotik_inspect_interfaces_and_l1`
 
@@ -49,7 +49,7 @@
 #### 7. `mikrotik_query_readonly`
 
 - **Parameters:** `router_id: string`, `ros_path: string`, `filters?: Record<string, string>`, `proplist?: string[]`, `limit?: int [1..100] (default 50)`, `offset?: int [>= 0] (default 0)`, `compact?: boolean (default false)`
-- **Behavior:** Universal zero-trust RouterOS v7 `POST /rest/<menu>/print` (plus read-only singleton fallback) engine protected by 5 mandatory barriers (3x `decodeURIComponent` + NFKC, **41 denylisted paths**, **44 mutating verbs + 12 prefixes**, **11** high-cardinality anti-OOM tables capped at `limit <= 100` with mandatory `filters` on `ip/route`, `ipv6/route`, `routing/route`, and `ip/firewall/connection`, 28-substring recursive `[REDACTED]` preserving allowlisted BGP communities). Returns `total_available`, `offset`, `returned_count`, `has_more`, optional `proplist_hint` on wide rows, and strips volatile live counters when `compact: true`.
+- **Behavior:** Universal zero-trust RouterOS v7 `POST /rest/<menu>/print` (plus read-only singleton fallback) engine protected by 5 mandatory barriers (3x `decodeURIComponent` + NFKC, **41 denylisted paths**, **44 mutating verbs + 12 prefixes**, **13** high-cardinality anti-OOM tables capped at `limit <= 100` with mandatory `filters` on `ip/route`, `ipv6/route`, `routing/route`, and `ip/firewall/connection`, 27-substring + 5 bounded-token recursive `[REDACTED]` preserving allowlisted BGP communities). Returns `total_available`, `offset`, `returned_count`, `has_more`, optional `proplist_hint` on wide rows, and strips volatile live counters when `compact: true`.
 
 #### 8. `mikrotik_inspect_menu_schema`
 
@@ -61,11 +61,11 @@
 - **Parameters:** `router_id: string`, `domain: "certificates" | "wireguard_vpn" | "ipsec_ikev2" | "containers" | "netwatch_v7" | "bgp_evpn_rpki"`, `stale_handshake_seconds?: int (default 180)`
 - **Behavior:** Deep read-only audit of modern RouterOS `v7.13–v7.25+` subsystems:
   - `certificates`: TLS `/certificate` lifecycle (`WARN < 30d`, `CRITICAL < 7d`/expired, RSA `< 2048`-bit, usages `www-ssl`/`api-ssl`/`ipsec`/`acme`, zero private keys via strict `.proplist`).
-  - `wireguard_vpn`: interface/peer inventory, stale handshakes (`> stale_handshake_seconds`), and overlapping `allowed-address` CIDRs (redacting keys).
-  - `ipsec_ikev2`: IKEv2 profiles, proposals, active peers, and weak-cipher flagging (`des`, `3des`, `md5`, `sha1`, `modp768`, `modp1024`).
+  - `wireguard_vpn`: active interface/peer inventory (skipping disabled interfaces), stale handshakes (`> stale_handshake_seconds`), and overlapping `allowed-address` CIDRs (redacting keys).
+  - `ipsec_ikev2`: IKEv2 profiles, proposals, policies (`ip/ipsec/policy`), active peers, and weak-cipher flagging (`des`, `3des`, `blowfish`, `md5`, `sha1`, `modp768`, `modp1024`, `pfs-group=none`, IKEv1 `main`/`aggressive` mode).
   - `containers`: `/container` status/config/mounts audit (never touching `/container/envs`).
   - `netwatch_v7`: `/tool/netwatch` probe types (`icmp`, `http-get`, `https-get`, `tcp-conn`, `dns`, `simple`) and down alerts.
-  - `bgp_evpn_rpki`: BGP EVPN instances/VPNs and RPKI/ROA validation state.
+  - `bgp_evpn_rpki`: BGP EVPN instances/VPNs and RPKI validation sessions/state (`/routing/rpki/session`).
   - Degrades cleanly with `status: "UNSUPPORTED_ON_HARDWARE"` when optional packages are not installed.
 
 #### 10. `mikrotik_inspect_routing_bgp_ospf`
@@ -91,7 +91,7 @@
 #### 14. `mikrotik_run_360_diagnostics`
 
 - **Parameters:** `router_id: string`, `target_ip: string`, `interface?: string`
-- **Behavior:** Single-call 360° triage: multi-MTU DF pings (`64`, `512`, `1500 B` total IPv4 frame -> `mtu_blackhole_detected`), target/egress-filtered `/rest/log` correlation, and bounded 2s `/rest/tool/torch` on dynamically resolved egress interface (gracefully degrading when `sniff` policy is absent).
+- **Behavior:** Single-call 360° triage: multi-MTU DF pings (`64`, `512`, `1500 B` total IPv4 frame -> `mtu_blackhole_detected`), target/egress-filtered `/rest/log` correlation, and bounded 2s `/rest/tool/torch` on the egress interface dynamically resolved via bounded LPM over `ip/route`/`ipv6/route` (gracefully degrading when `sniff` policy is absent).
 
 #### 15. `mikrotik_profile_router_performance`
 
@@ -110,7 +110,7 @@
 #### 17. `mikrotik_inspect_isp_services`
 
 - **Parameters:** `router_id: string`, `scope: "ppp_bras" | "ipam_pools" | "qos_queues" | "switching_rogue_dhcp" | "sdwan_tunnels" | "wifi_rf"`, `limit?: int [1..100] (default 50)`
-- **Behavior:** Inspects specialized ISP/enterprise subsystems with automatic `[REDACTED]` scrubbing and CHR graceful degradation.
+- **Behavior:** Inspects specialized ISP/enterprise subsystems (using a secret-free `.proplist` on `ppp/secret`) with automatic `[REDACTED]` scrubbing and CHR graceful degradation.
 
 #### 18. `mikrotik_get_router_logs`
 
@@ -120,19 +120,19 @@
 #### 19. `mikrotik_run_cis_audit`
 
 - **Parameters:** `router_id: string`, `profile?: "all" | "base" | "isp" | "corp" (default "all")`
-- **Behavior:** Evaluates the canonical **36-directive RouterOS v7 CIS Benchmark** (`16 Base + 10 ISP + 10 CORP`) with per-audit REST read deduplication, RouterOS `>= 7.24` `available-from` awareness, exclusion of `dynamic="true"` entries, CHR auto-exemption on `CIS-1.13`, `FAIL_CLOSED` on HTTP `403` or `/certificate/print`/`/routing/bgp/template` errors, and sanitized `evidence[]`.
+- **Behavior:** Evaluates the canonical **36-directive RouterOS v7 CIS Benchmark** (`16 Base + 10 ISP + 10 CORP`) with per-audit REST read deduplication, RouterOS `>= 7.24` `available-from` awareness, exclusion of `dynamic="true"` entries, CHR auto-exemption on `CIS-1.13`, rejection of broken multi-severity AND syslog rules on `CIS-1.15`, `FAIL_CLOSED` on HTTP `403` or `/certificate/print`/`/routing/bgp/template` errors, and sanitized `evidence[]`.
 
 #### 20. `mikrotik_check_fleet_cves`
 
 - **Annotations:** `openWorldHint: true` (cut off fail-closed when `MIKROTIK_OFFLINE=true` or `offline_only: true`)
 - **Parameters:** `router_id?: string`, `offline_only?: boolean (default false)`
-- **Behavior:** Queries NIST NVD v2.0 (`services.nvd.nist.gov`, paginated `cpeName`, SSRF-guarded, optional `NVD_API_KEY`, 24h positive + 5-min negative cache), prioritizes `Primary` CVSS `v4.0 -> v3.1 -> v3.0 -> v2.0`, filters `Rejected`/`negate` entries, handles RouterOS channels/pre-releases, reports `unanalyzed_cves`, and merges with the bundled **5-CVE NVD-verified RouterOS v7** offline catalog.
+- **Behavior:** Queries NIST NVD v2.0 (`services.nvd.nist.gov`, raw-count paginated `cpeName`, SSRF-guarded, optional `NVD_API_KEY`, 24h positive + 5-min negative cache), prioritizes `Primary` CVSS `v4.0 -> v3.1 -> v3.0 -> v2.0`, filters `Rejected`/`negate` entries, handles RouterOS channels/pre-releases, preserves curated CPE ranges when live NVD returns _Awaiting Analysis_ without ranges, reports `unanalyzed_cves`, and merges with the bundled **5-CVE NVD-verified RouterOS v7** offline catalog.
 
 #### 21. `mikrotik_export_compliance_sarif`
 
 - **Annotations:** `readOnlyHint: false`, `destructiveHint: false`, `idempotentHint: false`, `openWorldHint: true` (opt-in local `output_file` write + optional online NVD lookup)
 - **Parameters:** `format?: "sarif" | "rosgrid-bundle" (default "sarif")`, `router_id?: string`, `cis_profile?: "all" | "base" | "isp" | "corp" (default "all")`, `include_cve?: boolean (default true)`, `offline_cve_only?: boolean (default false)`, `output_file?: string`
-- **Behavior:** Aggregates fleet **36-directive CIS findings + NIST NVD v2.0 CVE matches + TLS `/certificate` expiry alerts** into valid **SARIF 2.1.0** (`sarif-2.1.0.json`) or **RoSGrid Federation Bundle v1** (`rosgrid-federation-bundle/v1`) JSON with a `sha256_digest`. Optional `output_file` (`.sarif` or `.json` only, rejecting `.rsc`/`.sha256`/`.sig`) writes strictly locally at POSIX mode `0600` (enforcing Zero-Trust symlink/workspace confinement guards) — **zero outbound push** to external backends.
+- **Behavior:** Aggregates fleet **36-directive CIS findings + NIST NVD v2.0 CVE matches + TLS `/certificate` expiry alerts** into valid **SARIF 2.1.0** (`sarif-2.1.0.json`, with `kind: "resource"` and `executionSuccessful`) or **RoSGrid Federation Bundle v1** (`rosgrid-federation-bundle/v1`) JSON with a `sha256_digest`. Optional `output_file` (`.sarif` or `.json` only, rejecting `.rsc`/`.sha256`/`.sig`) writes strictly locally at POSIX mode `0600` (enforcing Zero-Trust symlink/workspace confinement guards) — **zero outbound push** to external backends.
 
 #### 22. `mikrotik_router_triage_snapshot`
 
@@ -189,13 +189,13 @@ Disabled and hidden from `tools/list` unless `MIKROTIK_ENABLE_MUTATIONS=true` (w
 #### 28. `mikrotik_plan_cis_remediation`
 
 - **Parameters:** `router_id: string`, `profile?: "all" | "base" | "isp" | "corp" (default "all")`, `control_ids?: string[]`, `max_steps?: int [1..10]`, `management_cidr?: string`, `mgmt_interface_list?: string`, `ntp_servers?: string[]`, `syslog_server?: string`, `syslog_port?: int [1..65535]`, `justification?: string`, `verify_ping_target?: string`, `routeros_version?: string`, `strict_schema_validation?: boolean`
-- **Behavior:** Requires both `mikrotik:audit` and `mikrotik:mutate` scopes in RBAC mode. Runs or consumes a CIS audit (verifying `audit_report.router_id === router_id`) and compiles failed auto-remediable controls (`CIS-1.04`, `1.06` requiring explicit `management_cidr`, `1.08`, `1.09`, `1.10`, `1.11`, `1.12`, `1.14`, `1.15` emitting 1 OR rule per topic, merged `2.01..2.03`, `2.10`, `3.01`, `3.02`, `3.03`, `3.06`, `3.09`, `3.10`) into a RouterOS version-aware (`7.13–7.23` `address=` vs `>= 7.24` `available-from=`) multi-step Safe Mode proposal ready for review and `mikrotik_apply_planned_change`, while cleanly isolating protected/high-risk directives — including `CIS-1.05` (`certificate`), `CIS-1.16` (`ip/firewall/filter` default input drop), `user`/`user/settings`, `system/routerboard`, `ip/ssh`, and BGP/OSPF/SNMP/Wi-Fi/Bridge controls — plus unparameterized `CIS-1.06` in `manual_only_directives`.
+- **Behavior:** Requires both `mikrotik:audit` and `mikrotik:mutate` scopes in RBAC mode. Runs a fresh CIS audit internally (while the internal service helper validates `audit_report.router_id === router_id` when an audit report is supplied programmatically) and compiles failed auto-remediable controls (`CIS-1.04`, `1.06` requiring explicit `management_cidr`, `1.08`, `1.09`, `1.10`, `1.11`, `1.12`, `1.14`, `1.15` emitting 1 OR rule per topic, merged `2.01..2.03`, `2.10`, `3.01`, `3.02`, `3.03`, `3.06`, `3.09`, `3.10`) into a RouterOS version-aware (`7.13–7.23` `address=` vs `>= 7.24` `available-from=`) multi-step Safe Mode proposal ready for review and `mikrotik_apply_planned_change`, while cleanly isolating protected/high-risk directives — including `CIS-1.05` (`certificate`), `CIS-1.16` (`ip/firewall/filter` default input drop), `user`/`user/settings`, `system/routerboard`, `ip/ssh`, and BGP/OSPF/SNMP/Wi-Fi/Bridge controls — plus unparameterized `CIS-1.06` in `manual_only_directives`.
 
 #### 29. `mikrotik_reconnect_pppoe_session`
 
 - **Annotations:** `destructiveHint: true`
 - **Parameters:** `router_id: string`, `pppoe_username: string`, `reason: string`, `confirm?: boolean (default false)`
-- **Behavior:** Previews the active PPPoE session when `confirm !== true`; dynamically resolves `.id` in `/rest/ppp/active` and disconnects only when `confirm === true`.
+- **Behavior:** Previews the active PPPoE session when `confirm !== true`; re-verifies and dynamically resolves `.id` in `/rest/ppp/active` inside the per-router mutex and disconnects only when `confirm === true`.
 
 ---
 

@@ -9,6 +9,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
+import { fetch as undiciFetch } from 'undici';
 import { afterAll, describe, expect, it } from 'vitest';
 import { parseRuntimeEnv } from '../../src/config/env.js';
 import { loadFleetInventory } from '../../src/config/inventory.js';
@@ -21,6 +22,7 @@ import {
 } from '../../src/security/ssrfGuard.js';
 import { createMikrotikRuntimeBundle, startStatelessHttpMcpServer } from '../../src/server.js';
 import { OtlpSpanRecorder } from '../../src/utils/otlpExporter.js';
+import { startOtlpHttpCollector } from '../helpers/realNetworkHarnesses.js';
 
 const { privateKey: ES256_PRIV, publicKey: ES256_PUB } = crypto.generateKeyPairSync('ec', {
   namedCurve: 'P-256',
@@ -130,17 +132,79 @@ describe('Ola 0 Hardening & Mode 1 ($0) MCP Security (REQ-201..REQ-206)', () => 
     const agent = createPinnedDnsAgent(records);
     await agent.close();
 
+    const collector = await startOtlpHttpCollector();
+    const collectorUrl = new URL(collector.url);
+    const localPinnedAgent = createPinnedDnsAgent([{ address: '127.0.0.1', family: 4 }]);
+    try {
+      // Prove createPinnedDnsAgent routes an unresolvable hostname directly to the pinned IP
+      const pinnedUrl = `http://collector.pinned.invalid:${collectorUrl.port}/v1/traces`;
+      const pinnedResp = await undiciFetch(pinnedUrl, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json' },
+        body: JSON.stringify({ resourceSpans: [] }),
+        dispatcher: localPinnedAgent,
+      });
+      expect(pinnedResp.status).toBe(200);
+      await pinnedResp.text();
+      expect(collector.headersSeen[0]?.host).toBe(`collector.pinned.invalid:${collectorUrl.port}`);
+      expect(collector.batches).toHaveLength(1);
+
+      // Prove OtlpSpanRecorder delivers spans end-to-end to a real local OTLP HTTP collector
+      const localOtlp = new OtlpSpanRecorder({ endpoint: collector.url, timeoutMs: 1_000 });
+      try {
+        localOtlp.recordSpan({ name: 'mcp.otlp.local', startTimeMs: 10, endTimeMs: 20 });
+        expect(await localOtlp.flush()).toBe(true);
+        expect(localOtlp.getStats().exportedSpans).toBe(1);
+        expect(collector.batches).toHaveLength(2);
+      } finally {
+        await localOtlp.shutdown();
+      }
+    } finally {
+      await localPinnedAgent.close();
+      await collector.close();
+    }
+
+    const lookedUpHosts: string[] = [];
     const pinnedOtlp = new OtlpSpanRecorder({
       endpoint: 'https://otel.public.example/v1/traces',
       timeoutMs: 50,
-      dnsLookupFn: async () => [
-        { address: '93.184.216.34' },
-        { address: '2606:2800:220:1:248:1893:25c8:1946' },
-      ],
+      dnsLookupFn: async (hostname) => {
+        lookedUpHosts.push(hostname);
+        return [{ address: '93.184.216.34' }, { address: '2606:2800:220:1:248:1893:25c8:1946' }];
+      },
     });
-    pinnedOtlp.recordSpan({ name: 'mcp.pinned.dns', startTimeMs: 1, endTimeMs: 2 });
-    expect(await pinnedOtlp.flush()).toBe(false);
-    expect(pinnedOtlp.getStats().exportFailures).toBe(1);
+    try {
+      pinnedOtlp.recordSpan({ name: 'mcp.pinned.dns', startTimeMs: 1, endTimeMs: 2 });
+      expect(await pinnedOtlp.flush()).toBe(false);
+      expect(lookedUpHosts).toEqual(['otel.public.example']);
+      expect(pinnedOtlp.getStats().exportFailures).toBe(1);
+    } finally {
+      await pinnedOtlp.shutdown();
+    }
+
+    let rebindFetchCalled = false;
+    const rebindHosts: string[] = [];
+    const rebindOtlp = new OtlpSpanRecorder({
+      endpoint: 'https://rebind.public.example/v1/traces',
+      timeoutMs: 100,
+      fetchFn: async () => {
+        rebindFetchCalled = true;
+        return new Response('{}', { status: 200 });
+      },
+      dnsLookupFn: async (hostname) => {
+        rebindHosts.push(hostname);
+        return [{ address: '169.254.169.254' }];
+      },
+    });
+    try {
+      rebindOtlp.recordSpan({ name: 'mcp.rebind.blocked', startTimeMs: 1, endTimeMs: 2 });
+      expect(await rebindOtlp.flush()).toBe(false);
+      expect(rebindHosts).toEqual(['rebind.public.example']);
+      expect(rebindFetchCalled).toBe(false);
+      expect(rebindOtlp.getStats().exportFailures).toBe(1);
+    } finally {
+      await rebindOtlp.shutdown();
+    }
   });
 
   it('SEG-15: JWT authenticator rejects role/scope mismatches (admin without mutate, viewer with mutate) (REQ-203)', () => {
@@ -208,6 +272,12 @@ describe('Ola 0 Hardening & Mode 1 ($0) MCP Security (REQ-201..REQ-206)', () => 
         Host: 'evil.attacker.example',
       });
       expect(evilRes.status).toBe(400);
+
+      // REQ-204 (Curia OPT-A): with MCP_HTTP_PUBLIC_URL set, loopback Host must also return 400
+      const loopbackRes = await rawHttpGet(started.port, '/.well-known/oauth-protected-resource', {
+        Host: '127.0.0.1',
+      });
+      expect(loopbackRes.status).toBe(400);
 
       const goodRes = await rawHttpGet(started.port, '/.well-known/oauth-protected-resource', {
         Host: 'mcp.corp.example',

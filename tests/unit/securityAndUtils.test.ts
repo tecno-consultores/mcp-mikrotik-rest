@@ -5,6 +5,9 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { runInitInventoryCli } from '../../src/cli/initInventory.js';
+import { runInstallSkillCli } from '../../src/cli/installSkill.js';
+import { sanitizePromptArg } from '../../src/mcp/prompts.js';
 import {
   HttpAuditLogger,
   HttpRequestAuthenticator,
@@ -55,6 +58,7 @@ import {
   assertNoNullByte,
   assertNoSymlinkSegments,
   assertParentSegmentsNoSymlink,
+  copyFileAtomic0600Sync,
   isPathInsideRoot,
   resolveContainedRealPath,
 } from '../../src/utils/pathGuard.js';
@@ -558,5 +562,86 @@ describe('utils (logger, version, pathGuard, ideConfigPaths)', () => {
     expect(detected).toContain('antigravity');
     expect(detected).toContain('cursor');
     expect(detected).toContain('claude-code');
+  });
+
+  it('hardens redactor against __proto__, copyFileAtomic0600Sync against symlinks, prompt C1/LS/PS stripping, external ancestor symlinks, and gemini-cli auto-detect', () => {
+    // 1. redactSecrets must never pollute prototype when input contains own "__proto__" from JSON.parse
+    const parsedProto = JSON.parse('{"__proto__":{"polluted":true},"password":"raw"}') as Record<
+      string,
+      unknown
+    >;
+    const redactedProto = redactSecrets(parsedProto);
+    expect(Object.getPrototypeOf(redactedProto)).toBe(Object.prototype);
+    expect('polluted' in redactedProto).toBe(false);
+    expect(Object.hasOwn(redactedProto, '__proto__')).toBe(true);
+    expect(redactedProto.password).toBe(REDACTED_VALUE);
+    expect(({} as Record<string, unknown>).polluted).toBeUndefined();
+
+    // 2. copyFileAtomic0600Sync rejects symlinked source via O_NOFOLLOW + fstat.isFile()
+    const symDir = makeTempDir('mcp-copy-sym-');
+    const realSrc = path.join(symDir, 'real.txt');
+    const symSrc = path.join(symDir, 'link.txt');
+    const destCopy = path.join(symDir, 'dest.txt');
+    fs.writeFileSync(realSrc, 'secret-data', { mode: 0o600 });
+    fs.symlinkSync(realSrc, symSrc);
+    expect(() => copyFileAtomic0600Sync(symSrc, destCopy)).toThrow(PathGuardError);
+    expect(fs.existsSync(destCopy)).toBe(false);
+
+    // 3. sanitizePromptArg strips C1 controls (U+0085/U+009B) and Unicode LS/PS (U+2028/U+2029)
+    expect(sanitizePromptArg('edge\u0085\u009b-01\u2028\u2029ok')).toBe('edge-01ok');
+
+    // 4. initInventory & installSkill reject external ancestor symlinks outside both homeDir and cwd
+    const isoHome = makeTempDir('mcp-iso-home-');
+    const isoCwd = makeTempDir('mcp-iso-cwd-');
+    const extBase = makeTempDir('mcp-iso-ext-');
+    const realExtTarget = path.join(extBase, 'real-dir');
+    fs.mkdirSync(realExtTarget);
+    const extSymlink = path.join(extBase, 'sym-ancestor');
+    fs.symlinkSync(realExtTarget, extSymlink);
+
+    const symOutPath = path.join(extSymlink, 'nested', 'routers.yaml');
+    const invSymRes = runInitInventoryCli(['--output', symOutPath], {
+      homeDir: isoHome,
+      cwd: isoCwd,
+    });
+    expect(invSymRes.exitCode).toBe(1);
+    expect(invSymRes.output).toMatch(/Symlink segment detected/);
+    expect(fs.existsSync(path.join(realExtTarget, 'nested', 'routers.yaml'))).toBe(false);
+
+    const symSkillTarget = path.join(extSymlink, 'nested-skills');
+    const skillSymRes = runInstallSkillCli(['--target', symSkillTarget], {
+      homeDir: isoHome,
+      cwd: isoCwd,
+    });
+    expect(skillSymRes.exitCode).toBe(1);
+    expect(skillSymRes.output).toMatch(/Symlink segment detected/);
+    expect(fs.existsSync(path.join(realExtTarget, 'nested-skills'))).toBe(false);
+
+    // 5. installSkill --target auto ignores gemini-cli on Antigravity-only ~/.gemini (requires settings.json)
+    const agHome = makeTempDir('mcp-ag-only-home-');
+    fs.mkdirSync(path.join(agHome, '.gemini', 'antigravity'), { recursive: true });
+    fs.mkdirSync(path.join(agHome, '.gemini', 'config'), { recursive: true });
+    const agOnlyAuto = runInstallSkillCli(['--target', 'auto', '--dry-run', '--json'], {
+      homeDir: agHome,
+      cwd: isoCwd,
+    });
+    expect(agOnlyAuto.exitCode).toBe(0);
+    const agOnlyParsed = JSON.parse(agOnlyAuto.output) as { installed: { target: string }[] };
+    const agOnlyTargets = agOnlyParsed.installed.map((item) => item.target);
+    expect(agOnlyTargets).toContain('antigravity');
+    expect(agOnlyTargets).not.toContain('gemini-cli');
+
+    fs.writeFileSync(path.join(agHome, '.gemini', 'settings.json'), '{}', { mode: 0o600 });
+    const withGeminiAuto = runInstallSkillCli(['--target', 'auto', '--dry-run', '--json'], {
+      homeDir: agHome,
+      cwd: isoCwd,
+    });
+    expect(withGeminiAuto.exitCode).toBe(0);
+    const withGeminiParsed = JSON.parse(withGeminiAuto.output) as {
+      installed: { target: string }[];
+    };
+    const withGeminiTargets = withGeminiParsed.installed.map((item) => item.target);
+    expect(withGeminiTargets).toContain('antigravity');
+    expect(withGeminiTargets).toContain('gemini-cli');
   });
 });

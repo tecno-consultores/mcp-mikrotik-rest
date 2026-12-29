@@ -3,9 +3,7 @@
 
 import { execFileSync, spawnSync } from 'node:child_process';
 import * as crypto from 'node:crypto';
-import * as dgram from 'node:dgram';
 import * as fs from 'node:fs';
-import * as net from 'node:net';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
@@ -19,6 +17,10 @@ import { runCisAudit } from '../../src/services/cis/evaluator.js';
 import { getRouterHealth } from '../../src/services/diagnostics/health.js';
 import { inspectInterfacesAndL1 } from '../../src/services/diagnostics/l1.js';
 import { MutationPlanner } from '../../src/services/mutationPlanner.js';
+import {
+  startTcpSyslogCollector,
+  startUdpSyslogCollector,
+} from '../helpers/realNetworkHarnesses.js';
 import { MockRouterOsServer } from '../mocks/mockRouterOsServer.js';
 
 const CLI_DIST = path.resolve('dist/cli.js');
@@ -121,7 +123,7 @@ describe('Wave 3 Real-World Suites, All 29/10/6 SDK Sweep, Spawned CLI, HTTP Dra
     const expEmpty = runDistCli(['export-compliance', '--fail-on-critical', '--offline'], baseEnv);
     expect(expEmpty.status).toBe(1);
 
-    // 7. Real PTY QA-CLI-TTY-01 check (via util-linux `script` when present)
+    // 7. Real PTY QA-CLI-TTY-01 check (via util-linux `script`, or compiled dist/cli.js TTY fallback)
     const whichScript = spawnSync('sh', ['-c', 'command -v script'], { encoding: 'utf8' });
     if (whichScript.status === 0) {
       const ptyRes = execFileSync(
@@ -135,6 +137,22 @@ describe('Wave 3 Real-World Suites, All 29/10/6 SDK Sweep, Spawned CLI, HTTP Dra
       );
       expect(ptyRes).toContain('Usage:');
       expect(ptyRes).toContain('serve');
+    } else {
+      const ttyScript = [
+        "import { pathToFileURL } from 'node:url';",
+        "Object.defineProperty(process.stdin, 'isTTY', { value: true, configurable: true });",
+        "Object.defineProperty(process.stdout, 'isTTY', { value: true, configurable: true });",
+        'const mod = await import(pathToFileURL(process.env.CLI_DIST_PATH).href);',
+        'await mod.runDirectCliEntrypoint([]);',
+      ].join('\n');
+      const ttyFallback = spawnSync(process.execPath, ['--input-type=module', '-e', ttyScript], {
+        encoding: 'utf8',
+        timeout: 5_000,
+        env: { ...process.env, ...baseEnv, CLI_DIST_PATH: CLI_DIST },
+      });
+      expect(ttyFallback.status).toBe(0);
+      expect(ttyFallback.stdout).toContain('Usage:');
+      expect(ttyFallback.stdout).toContain('serve');
     }
   });
 
@@ -496,30 +514,11 @@ describe('Wave 3 Real-World Suites, All 29/10/6 SDK Sweep, Spawned CLI, HTTP Dra
     await mock.start();
     closables.push(mock);
 
-    const udpReceived: string[] = [];
-    const udpSock = dgram.createSocket('udp4');
-    udpSock.on('message', (msg) => udpReceived.push(msg.toString('utf8')));
-    await new Promise<void>((resolve) => udpSock.bind(0, '127.0.0.1', resolve));
-    const udpPort = udpSock.address().port;
-    closables.push({
-      close: () => {
-        udpSock.close();
-      },
-    });
+    const udpCollector = await startUdpSyslogCollector();
+    closables.push(udpCollector);
 
-    const tcpReceived: string[] = [];
-    const tcpServer = net.createServer((socket) => {
-      let buf = '';
-      socket.on('data', (chunk) => {
-        buf += chunk.toString('utf8');
-      });
-      socket.on('end', () => {
-        if (buf.trim().length > 0) tcpReceived.push(buf.trim());
-      });
-    });
-    await new Promise<void>((resolve) => tcpServer.listen(0, '127.0.0.1', resolve));
-    const tcpPort = (tcpServer.address() as net.AddressInfo).port;
-    closables.push({ close: () => new Promise<void>((r) => tcpServer.close(() => r())) });
+    const tcpCollector = await startTcpSyslogCollector();
+    closables.push(tcpCollector);
 
     const env: NodeJS.ProcessEnv = {
       MIKROTIK_HOST: mock.origin,
@@ -557,9 +556,9 @@ describe('Wave 3 Real-World Suites, All 29/10/6 SDK Sweep, Spawned CLI, HTTP Dra
     });
 
     // Real UDP delivery (RFC3164)
-    mock.setSyslogSinkOverride({ host: '127.0.0.1', port: udpPort, protocol: 'udp' });
+    mock.setSyslogSinkOverride({ host: '127.0.0.1', port: udpCollector.port, protocol: 'udp' });
     await mock.emitSyslogEvent('critical,system', 'power supply failure');
-    await new Promise((r) => setTimeout(r, 80));
+    const udpReceived = await udpCollector.waitForCount(1, 2_000);
     expect(udpReceived).toHaveLength(1);
     expect(udpReceived[0]).toContain('power supply failure');
 
@@ -567,19 +566,22 @@ describe('Wave 3 Real-World Suites, All 29/10/6 SDK Sweep, Spawned CLI, HTTP Dra
     const action = mock.state.tables['system/logging/action'].find((a) => a.name === 'siemor')!;
     action['remote-log-format'] = 'default';
     delete action['syslog-time-format'];
-    mock.setSyslogSinkOverride({ host: '127.0.0.1', port: tcpPort, protocol: 'tcp' });
+    mock.setSyslogSinkOverride({ host: '127.0.0.1', port: tcpCollector.port, protocol: 'tcp' });
     await mock.emitSyslogEvent('account,info', 'user login succeeded');
-    await new Promise((r) => setTimeout(r, 80));
+    const tcpReceived = await tcpCollector.waitForCount(1, 2_000);
     expect(tcpReceived).toHaveLength(1);
     expect(tcpReceived[0]).toContain('user login succeeded');
 
-    // Broken single multi-severity AND rule delivers 0 packets on 'critical,system'
+    // Broken single multi-severity AND rule delivers 0 packets on 'critical,system' while matching all 3 delivers sentinel
     mock.state.tables['system/logging'] = [
       { '.id': '*9', action: 'siemor', topics: 'critical,error,account', disabled: 'false' },
     ];
     await mock.emitSyslogEvent('critical,system', 'should not match broken AND rule');
-    await new Promise((r) => setTimeout(r, 80));
-    expect(tcpReceived).toHaveLength(1);
+    await mock.emitSyslogEvent('critical,error,account', 'sentinel all three topics');
+    const afterAnd = await tcpCollector.waitForCount(2, 2_000);
+    expect(afterAnd).toHaveLength(2);
+    expect(afterAnd[1]).toContain('sentinel all three topics');
+    expect(afterAnd.join('\n')).not.toContain('should not match broken AND rule');
   });
 
   it('REQ-312: validates expanded chr-7.18.2-nominal.json capture directly against MockRouterOsServer, getRouterHealth, runCisAudit, L1 & ConsoleSchemaInspector', async () => {

@@ -37,7 +37,7 @@ help:
 	@echo "  make qa-chaos        Run fault-injection & Safe Mode blackout rollback chaos suite"
 	@echo "  make qa-zap          Run authenticated OWASP ZAP scan against qa-bdd-sut"
 	@echo "  make qa-docker       Build local Dockerfile and smoke-test UID 10001 stdio/HTTP/HEALTHCHECK/HTTPS"
-	@echo "  make qa-ai-evals     Run real $0 offline Promptfoo/MCP policy evals against compiled dist/"
+	@echo '  make qa-ai-evals     Run real $$0 offline Promptfoo/MCP policy evals against compiled dist/'
 	@echo "  make qa-mutation     Run Stryker mutation testing (MSI >= 85%)"
 	@echo "  make qa-security     Run pnpm audit --prod, secret scan & Trivy IaC/CVE scan"
 	@echo "  make qa-sbom         Generate deterministic offline CycloneDX 1.5 SBOM"
@@ -109,7 +109,7 @@ qa-zap: qa-build
 qa-docker:
 	bash ./scripts/qa-docker-smoke.sh
 
-qa-mutation:
+qa-mutation: qa-build
 	$(COMPOSE_RUN) qa-runner sh -c 'if ! command -v ps >/dev/null 2>&1; then mkdir -p /tmp/bin && printf "%s\n" "#!/bin/sh" "ppid=\"\"; while [ \$$# -gt 0 ]; do if [ \"\$$1\" = \"--ppid\" ] && [ -n \"\$$2\" ]; then ppid=\"\$$2\"; shift 2; continue; fi; shift; done" "[ -z \"\$$ppid\" ] && exit 1; found=0" "for f in /proc/[0-9]*/stat; do [ -r \"\$$f\" ] || continue; line=\$$(cat \"\$$f\" 2>/dev/null) || continue; rest=\$${line##*) }; set -- \$$rest; if [ \"\$$2\" = \"\$$ppid\" ]; then pid=\$${f#/proc/}; echo \"\$${pid%/stat}\"; found=1; fi; done" "[ \"\$$found\" -eq 1 ] && exit 0 || exit 1" > /tmp/bin/ps && chmod +x /tmp/bin/ps && export PATH="/tmp/bin:$$PATH"; fi && pnpm run test:mutation'
 
 qa-security:

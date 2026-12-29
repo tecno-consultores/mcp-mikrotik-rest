@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
@@ -26,15 +27,27 @@ import {
   prepareRollbackPlan,
 } from '../../src/mikrotik/safeMode.js';
 import { auditRouterCertificates } from '../../src/services/certLifecycle.js';
-import { compileChangeBlueprint } from '../../src/services/changeBlueprints.js';
+import {
+  ChangeBlueprintError,
+  compileChangeBlueprint,
+  isValidNonLoopbackSyslogTarget,
+} from '../../src/services/changeBlueprints.js';
 import { runCisAudit } from '../../src/services/cis/evaluator.js';
-import { hasNonEmptyRestriction } from '../../src/services/cis/helpers.js';
+import {
+  hasNonEmptyRestriction,
+  makeFailClosedFinding,
+  mergeNonEmptyAttrs,
+} from '../../src/services/cis/helpers.js';
 import { buildCisRemediationSteps } from '../../src/services/cis/remediation.js';
 import {
   exportFleetCompliance,
   writeComplianceExportFile,
 } from '../../src/services/complianceExport.js';
-import { BaselineIntegrityError, saveGoldenSnapshot } from '../../src/services/configDiff.js';
+import {
+  BaselineIntegrityError,
+  diffRouterConfig,
+  saveGoldenSnapshot,
+} from '../../src/services/configDiff.js';
 import { CveFeedCache, loadCveCatalog, parseNvdV2Response } from '../../src/services/cveMatcher.js';
 import { detectTrafficAnomalies } from '../../src/services/diagnostics/conntrack.js';
 import { FleetStatusCache, listFleetRouters } from '../../src/services/diagnostics/inventory.js';
@@ -473,7 +486,7 @@ describe('Wave 2 Safe Mode, Syslog OR, CIS, RouterOS v7 Services & UI Widgets (R
         safemodeSeconds: 45,
       })
     ).rejects.toMatchObject({ code: 'SAFE_MODE_ROLLBACK_TRIGGERED' });
-    mock.forcedStatusByPath.delete('ip/firewall/address-list/*999');
+    mock.forcedStatusByPath.delete('ip/firewall/address-list/*32');
     const narrowedSched = (mock.state.tables['system/scheduler'] ?? []).find(
       (s) => s.name === 'mcp-safemode-partcm01'
     );
@@ -832,7 +845,7 @@ describe('Wave 2 Safe Mode, Syslog OR, CIS, RouterOS v7 Services & UI Widgets (R
         if (pageCalls === 1) {
           return new Response(
             JSON.stringify({
-              totalResults: 201,
+              totalResults: 2,
               vulnerabilities: [{ cve: { id: 'CVE-2020-0001', vulnStatus: 'Rejected' } }],
             }),
             { status: 200 }
@@ -840,7 +853,7 @@ describe('Wave 2 Safe Mode, Syslog OR, CIS, RouterOS v7 Services & UI Widgets (R
         }
         return new Response(
           JSON.stringify({
-            totalResults: 201,
+            totalResults: 2,
             vulnerabilities: [
               {
                 cve: {
@@ -1583,10 +1596,470 @@ describe('Wave 2 Safe Mode, Syslog OR, CIS, RouterOS v7 Services & UI Widgets (R
         safemodeSeconds: 60,
       })
     ).rejects.toMatchObject({ code: 'SAFE_MODE_ROLLBACK_TRIGGERED' });
+    mock.forcedStatusByPath.delete('ip/firewall/address-list/*42');
     const restored40 = mock.state.tables['ip/firewall/address-list'].find(
       (r) => r.address === '198.51.100.40'
     );
     expect(restored40).toBeDefined();
     expect(restored40?.extra).toBeUndefined();
+  });
+
+  it('Round 2 regressions: CIS-1.15 action collision & topics, syslog target sanitization, Wi-Fi/BGP inheritance, HTTP 500 policy fail-closed, compliance allowlist, Ed25519 flags, L1 duplex & CVE pagination/cache', async () => {
+    const mock = new MockRouterOsServer({ identity: 'r2-edge', version: '7.18.2 (stable)' });
+    await mock.start();
+    closables.push(mock);
+    const baseDir = makeTempDir('r2-baselines-');
+    const { inv, clients, client } = createClientForMock(mock, {
+      MIKROTIK_BASELINES_DIR: baseDir,
+    });
+    const planner = new MutationPlanner(inv, clients);
+    closables.push({ close: () => planner.close() });
+
+    // 1. CIS-1.15: disabled remote 'siem' matching target MUST NOT be reused and MUST NOT collide
+    mock.state.tables['system/logging/action'] = [
+      {
+        '.id': '*10',
+        name: 'siem',
+        target: 'remote',
+        remote: '198.51.100.20',
+        'remote-port': '514',
+        disabled: 'true',
+      },
+    ];
+    mock.state.tables['system/logging'] = [];
+    const disabledSiemAudit = await runCisAudit(client, 'base');
+    const disabledFinding = disabledSiemAudit.findings.find((f) => f.id === 'CIS-1.15');
+    expect(disabledFinding?.status).toBe('FAIL');
+    expect(disabledFinding?.evidence.some((e) => e.name === 'siem')).toBe(true);
+    const disabledPlan = buildCisRemediationSteps(disabledSiemAudit, {
+      controlIds: ['CIS-1.15'],
+      syslogServer: '198.51.100.20',
+      syslogPort: 514,
+    });
+    expect(disabledPlan.steps).toHaveLength(4);
+    expect(disabledPlan.steps[0]?.payload.name).toBe('siem2');
+    const disabledPlanned = await planner.planCisRemediation('default', {
+      audit_report: disabledSiemAudit,
+      control_ids: ['CIS-1.15'],
+      syslog_server: '198.51.100.20',
+      syslog_port: 514,
+    });
+    expect(disabledPlanned.status).toBe('PLANNED');
+
+    // Disk/memory/loopback pre-existing actions named siem/siem2/siem3 are visible & avoided
+    mock.state.tables['system/logging/action'] = [
+      { '.id': '*1', name: 'siem', target: 'disk', disabled: 'false' },
+      { '.id': '*2', name: 'siem2', target: 'memory', disabled: 'false' },
+      { '.id': '*3', name: 'siem3', target: 'remote', remote: '127.0.0.1', disabled: 'false' },
+    ];
+    const diskSiemAudit = await runCisAudit(client, 'base');
+    const diskPlan = buildCisRemediationSteps(diskSiemAudit, {
+      controlIds: ['CIS-1.15'],
+      syslogServer: '198.51.100.20',
+    });
+    expect(diskPlan.steps).toHaveLength(4);
+    expect(diskPlan.steps[0]?.payload.name).toBe('siem4');
+
+    // Disk 'siem' alongside a DIFFERENT active remote action still avoids 'siem' collision
+    mock.state.tables['system/logging/action'] = [
+      { '.id': '*1', name: 'siem', target: 'disk', disabled: 'false' },
+      { '.id': '*2', name: 'otherlog', target: 'remote', remote: '192.0.2.50', disabled: 'false' },
+    ];
+    const mixedActionAudit = await runCisAudit(client, 'base');
+    const mixedPlan = buildCisRemediationSteps(mixedActionAudit, {
+      controlIds: ['CIS-1.15'],
+      syslogServer: '198.51.100.20',
+    });
+    expect(mixedPlan.steps[0]?.payload.name).toBe('siem2');
+
+    // CIS-1.15 topic tightening: system,!system and system,debug FAIL; system,info & account,debug PASS
+    mock.state.tables['system/logging/action'] = [
+      {
+        '.id': '*2',
+        name: 'siemprod',
+        target: 'remote',
+        remote: '198.51.100.20',
+        disabled: 'false',
+      },
+    ];
+    mock.state.tables['system/logging'] = [
+      { '.id': '*1', topics: 'system,!system', action: 'siemprod', disabled: 'false' },
+    ];
+    const negatedSysAudit = await runCisAudit(client, 'base');
+    expect(negatedSysAudit.findings.find((f) => f.id === 'CIS-1.15')?.status).toBe('FAIL');
+    mock.state.tables['system/logging'] = [
+      { '.id': '*1', topics: 'system,debug', action: 'siemprod', disabled: 'false' },
+    ];
+    const debugSysAudit = await runCisAudit(client, 'base');
+    expect(debugSysAudit.findings.find((f) => f.id === 'CIS-1.15')?.status).toBe('FAIL');
+    mock.state.tables['system/logging'] = [
+      { '.id': '*1', topics: 'system,info', action: 'siemprod', disabled: 'false' },
+    ];
+    const infoSysAudit = await runCisAudit(client, 'base');
+    expect(infoSysAudit.findings.find((f) => f.id === 'CIS-1.15')?.status).toBe('PASS');
+    mock.state.tables['system/logging'] = [
+      { '.id': '*1', topics: 'account,debug', action: 'siemprod', disabled: 'false' },
+    ];
+    const acctDebugAudit = await runCisAudit(client, 'base');
+    expect(acctDebugAudit.findings.find((f) => f.id === 'CIS-1.15')?.status).toBe('PASS');
+
+    // 2. Syslog target control characters and leading/trailing whitespace rejected fail-closed
+    for (const dirtyTarget of [' 10.0.0.5\r\n', '10.0.0.5\n', ' 10.0.0.5', '10.0.0.5 ']) {
+      expect(isValidNonLoopbackSyslogTarget(dirtyTarget)).toBe(false);
+      expect(() =>
+        compileChangeBlueprint('remote_syslog_siem', { remote_address: dirtyTarget })
+      ).toThrow(ChangeBlueprintError);
+      expect(() =>
+        buildCisRemediationSteps(diskSiemAudit, {
+          controlIds: ['CIS-1.15'],
+          syslogServer: dirtyTarget,
+        })
+      ).toThrow(/INVALID_SYSLOG_SERVER|non-loopback/i);
+    }
+    expect(isValidNonLoopbackSyslogTarget('10.0.0.5')).toBe(true);
+
+    // 3. Wi-Fi v7 security.encryption=tkip FAILS CIS-3.04; empty-string child props inherit parent config/security
+    mock.state.tables['interface/wifi/configuration'] = [
+      {
+        '.id': '*1',
+        name: 'corp-cfg',
+        security: 'corp-sec',
+        'security.management-protection': 'required',
+        'security.ft': 'false',
+      },
+    ];
+    mock.state.tables['interface/wifi/security'] = [
+      {
+        '.id': '*1',
+        name: 'corp-sec',
+        'authentication-types': 'wpa2-psk',
+        wps: 'disable',
+        encryption: 'ccmp,tkip',
+      },
+    ];
+    mock.state.tables['interface/wifi'] = [
+      {
+        '.id': '*1',
+        name: 'wifi1',
+        disabled: 'false',
+        configuration: 'corp-cfg',
+        'security.authentication-types': '',
+        'security.wps': '',
+        'security.encryption': '',
+        'security.management-protection': '',
+        'security.ft': '',
+      },
+    ];
+    const wifiTkipAudit = await runCisAudit(client, 'corp');
+    expect(wifiTkipAudit.findings.find((f) => f.id === 'CIS-3.04')?.status).toBe('FAIL');
+    expect(wifiTkipAudit.findings.find((f) => f.id === 'CIS-3.05')?.status).toBe('PASS');
+
+    mock.state.tables['interface/wifi/security'] = [
+      {
+        '.id': '*1',
+        name: 'corp-sec',
+        'authentication-types': 'wpa3-psk',
+        wps: 'disable',
+        encryption: 'ccmp',
+      },
+    ];
+    const wifiStrongAudit = await runCisAudit(client, 'corp');
+    expect(wifiStrongAudit.findings.find((f) => f.id === 'CIS-3.04')?.status).toBe('PASS');
+    expect(wifiStrongAudit.findings.find((f) => f.id === 'CIS-3.05')?.status).toBe('PASS');
+
+    // Direct mergeNonEmptyAttrs check: skips null/undefined and never clobbers parent with blank, while preserving own explicit ''
+    const mergeTarget: Record<string, unknown> = { a: 'keep', b: 'keep2', c: 'keep3' };
+    mergeNonEmptyAttrs(mergeTarget, { a: undefined, b: null, c: '   ', d: 'set', e: '' });
+    expect(mergeTarget).toEqual({ a: 'keep', b: 'keep2', c: 'keep3', d: 'set', e: '' });
+
+    // 4. BGP empty-string child props inherit parent template filters/BFD/limits/MD5
+    mock.state.tables['routing/bgp/template'] = [
+      {
+        '.id': '*1',
+        name: 'isp-tpl',
+        'use-bfd': 'true',
+        'input.limit-process-routes-ipv4': '500000',
+        'input.filter': 'isp-in',
+        'output.filter-chain': 'isp-out',
+        'tcp-md5-key': 'TemplateMd5!2026',
+      },
+    ];
+    mock.state.tables['routing/bgp/connection'] = [
+      {
+        '.id': '*1',
+        name: 'up-peer',
+        disabled: 'false',
+        templates: 'isp-tpl',
+        'use-bfd': '',
+        'input.limit-process-routes-ipv4': '',
+        'input.filter': '',
+        'output.filter-chain': '',
+        'tcp-md5-key': '',
+      },
+    ];
+    const bgpInheritAudit = await runCisAudit(client, 'isp');
+    expect(bgpInheritAudit.findings.find((f) => f.id === 'CIS-2.05')?.status).toBe('PASS');
+    expect(bgpInheritAudit.findings.find((f) => f.id === 'CIS-2.06')?.status).toBe('PASS');
+
+    // 5. RouterOS v7 HTTP 500 INSUFFICIENT_POLICY classified properly in CIS fail-closed findings
+    mock.setSimulatedPolicyDeniedPaths(['user/print']);
+    const polDeniedAudit = await runCisAudit(client, 'base');
+    mock.setSimulatedPolicyDeniedPaths([]);
+    const cis101Denied = polDeniedAudit.findings.find((f) => f.id === 'CIS-1.01');
+    expect(cis101Denied?.status).toBe('FAIL_CLOSED');
+    expect(cis101Denied?.reason).toContain('INSUFFICIENT_POLICY');
+    expect(cis101Denied?.reason).toContain('HTTP 500');
+    expect(cis101Denied?.remediation).toContain('read,policy,rest-api');
+
+    const statuslessPolicyFinding = makeFailClosedFinding(
+      { id: 'CIS-1.01', category: 'base', title: 'Admin', remediation: 'Fix admin.' },
+      new MikrotikRestError({ code: 'INSUFFICIENT_POLICY', message: 'denied', routerId: 'r1' })
+    );
+    expect(statuslessPolicyFinding.reason).toContain('INSUFFICIENT_POLICY');
+    expect(statuslessPolicyFinding.remediation).toContain('read,policy,rest-api');
+
+    // 6. complianceExport preserves CIS_METADATA_ALLOWLIST keys (minimum-password-length, always-allow-password-login)
+    mock.state.singletons['user/settings'] = {
+      'minimum-password-length': '6',
+      'minimum-categories': '1',
+    };
+    mock.state.singletons['ip/ssh'] = {
+      'strong-crypto': 'false',
+      'forwarding-enabled': 'no',
+      'always-allow-password-login': 'yes',
+    };
+    const bundleRes = await exportFleetCompliance(inv, clients, {
+      format: 'rosgrid-bundle',
+      cis_profile: 'base',
+      offline_cve_only: true,
+    });
+    const bundleRouters = (
+      bundleRes.document as {
+        routers: {
+          cis: {
+            non_passing_findings: { id: string; evidence: Record<string, unknown>[] }[];
+          };
+        }[];
+      }
+    ).routers;
+    const cis103Exported = bundleRouters[0]?.cis.non_passing_findings.find(
+      (f) => f.id === 'CIS-1.03'
+    );
+    const cis107Exported = bundleRouters[0]?.cis.non_passing_findings.find(
+      (f) => f.id === 'CIS-1.07'
+    );
+    expect(cis103Exported?.evidence[0]?.['minimum-password-length']).toBe('6');
+    expect(cis107Exported?.evidence[0]?.['always-allow-password-login']).toBe('yes');
+
+    const sarifExport = await exportFleetCompliance(inv, clients, {
+      format: 'sarif',
+      cis_profile: 'base',
+      offline_cve_only: true,
+    });
+    expect(sarifExport.findings_count).toBeGreaterThan(0);
+
+    // 7. configDiff loadEd25519PublicKey respects allowSymlinks and skipPermsCheck
+    const { publicKey, privateKey } = crypto.generateKeyPairSync('ed25519');
+    const signedBaselinePath = path.join(baseDir, 'signed.rsc');
+    const signedBytes = Buffer.from('/system/identity\nset name=r2-edge\n', 'utf8');
+    fs.writeFileSync(signedBaselinePath, signedBytes, { mode: 0o600 });
+    fs.writeFileSync(`${signedBaselinePath}.sig`, crypto.sign(null, signedBytes, privateKey), {
+      mode: 0o600,
+    });
+    const pubKeyDir = makeTempDir('r2-pubkey-');
+    const realPubKey = path.join(pubKeyDir, 'baseline.pub.pem');
+    const symPubKey = path.join(pubKeyDir, 'baseline-link.pub.pem');
+    fs.writeFileSync(realPubKey, publicKey.export({ type: 'spki', format: 'pem' }).toString(), {
+      mode: 0o600,
+    });
+    fs.chmodSync(realPubKey, 0o664);
+    fs.symlinkSync(realPubKey, symPubKey);
+
+    await expect(
+      diffRouterConfig(inv, client, {
+        baseline_file_path: 'signed.rsc',
+        baseline_pubkey_path: symPubKey,
+      })
+    ).rejects.toThrow(BaselineIntegrityError);
+    await expect(
+      diffRouterConfig(inv, client, {
+        baseline_file_path: 'signed.rsc',
+        baseline_pubkey_path: realPubKey,
+      })
+    ).rejects.toThrow(BaselineIntegrityError);
+
+    const { inv: permissiveInv, client: permissiveClient } = createClientForMock(mock, {
+      MIKROTIK_BASELINES_DIR: baseDir,
+      MIKROTIK_ALLOW_SYMLINKS: 'true',
+      MIKROTIK_SKIP_PERMS_CHECK: 'true',
+    });
+    const verifiedDiff = await diffRouterConfig(permissiveInv, permissiveClient, {
+      baseline_file_path: 'signed.rsc',
+      baseline_pubkey_path: symPubKey,
+    });
+    expect(verifiedDiff.baseline_integrity).toEqual({
+      sha256_verified: false,
+      signature_verified: true,
+    });
+
+    // 8. l1.ts: live negotiated full-duplex from /interface/ethernet/monitor overrides static eth['full-duplex']
+    mock.state.tables.interface = [
+      { '.id': '*1', name: 'ether1', type: 'ether', running: 'true', disabled: 'false' },
+      { '.id': '*2', name: 'ether2', type: 'ether', running: 'true', disabled: 'false' },
+      { '.id': '*3', name: 'ether3', type: 'ether', running: 'true', disabled: 'false' },
+    ];
+    mock.state.tables['interface/ethernet'] = [
+      { '.id': '*1', name: 'ether1', 'auto-negotiation': 'yes', 'full-duplex': 'false' },
+      { '.id': '*2', name: 'ether2', 'auto-negotiation': 'yes', 'full-duplex': 'true' },
+      { '.id': '*3', name: 'ether3', 'auto-negotiation': 'yes', 'full-duplex': 'true' },
+    ];
+    mock.customPostHandlers.set('interface/ethernet/monitor', () => [
+      { name: 'ether1', rate: '1Gbps', 'full-duplex': 'true' },
+      { name: 'ether2', rate: '100Mbps', 'full-duplex': 'false' },
+      { name: 'ether3', 'full-duplex': 'false' },
+    ]);
+    const l1LiveDuplex = await inspectInterfacesAndL1(client, { include_traffic_sample: false });
+    mock.customPostHandlers.delete('interface/ethernet/monitor');
+    const eth1Row = l1LiveDuplex.interfaces.find((i) => i.name === 'ether1');
+    const eth2Row = l1LiveDuplex.interfaces.find((i) => i.name === 'ether2');
+    const eth3Row = l1LiveDuplex.interfaces.find((i) => i.name === 'ether3');
+    expect(eth1Row?.speed).toBe('1Gbps');
+    expect(eth1Row?.anomalies).not.toContain('HALF_DUPLEX');
+    expect(eth2Row?.speed).toBe('100Mbps');
+    expect(eth2Row?.anomalies).toContain('DEGRADED_SPEED:100Mbps');
+    expect(eth2Row?.anomalies).toContain('HALF_DUPLEX');
+    expect(eth3Row?.speed).toBe('unknown');
+    expect(eth3Row?.anomalies).toContain('HALF_DUPLEX');
+
+    // 9. cveMatcher.ts: short-page startIndex+=rawCount pagination, CVSS fallback with non-empty ranges, empty-feed negative cache
+    const seenStartIndices: string[] = [];
+    const paginatedRes = await loadCveCatalog({
+      offlineOnly: false,
+      cache: new CveFeedCache(),
+      fetchFn: async (input) => {
+        let rawUrl: string;
+        if (typeof input === 'string') {
+          rawUrl = input;
+        } else if (input instanceof URL) {
+          rawUrl = input.href;
+        } else {
+          rawUrl = input.url;
+        }
+        const reqUrl = new URL(rawUrl);
+        const idx = reqUrl.searchParams.get('startIndex') ?? '0';
+        seenStartIndices.push(idx);
+        if (idx === '0') {
+          return new Response(
+            JSON.stringify({
+              totalResults: 3,
+              vulnerabilities: [
+                {
+                  cve: {
+                    id: 'CVE-2025-10948',
+                    descriptions: [{ lang: 'en', value: 'Live range without CVSS yet' }],
+                    metrics: {},
+                    configurations: [
+                      {
+                        nodes: [
+                          {
+                            cpeMatch: [
+                              {
+                                vulnerable: true,
+                                criteria: 'cpe:2.3:o:mikrotik:routeros:*:*:*:*:*:*:*:*',
+                                versionStartIncluding: '7.0',
+                                versionEndExcluding: '7.20.1',
+                              },
+                            ],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+                {
+                  cve: {
+                    id: 'CVE-2026-39042',
+                    descriptions: [{ lang: 'en', value: 'Live range with live CVSS' }],
+                    metrics: {
+                      cvssMetricV31: [{ cvssData: { baseScore: 8.1, baseSeverity: 'HIGH' } }],
+                    },
+                    configurations: [
+                      {
+                        nodes: [
+                          {
+                            cpeMatch: [
+                              {
+                                vulnerable: true,
+                                criteria: 'cpe:2.3:o:mikrotik:routeros:*:*:*:*:*:*:*:*',
+                                versionStartIncluding: '7.0',
+                                versionEndExcluding: '7.21.4',
+                              },
+                            ],
+                          },
+                        ],
+                      },
+                    ],
+                  },
+                },
+              ],
+            }),
+            { status: 200 }
+          );
+        }
+        return new Response(
+          JSON.stringify({
+            totalResults: 3,
+            vulnerabilities: [
+              {
+                cve: {
+                  id: 'CVE-2099-77777',
+                  descriptions: [{ lang: 'en', value: 'Page 2 short-page CVE' }],
+                  metrics: {
+                    cvssMetricV31: [{ cvssData: { baseScore: 6.5, baseSeverity: 'MEDIUM' } }],
+                  },
+                  configurations: [],
+                },
+              },
+            ],
+          }),
+          { status: 200 }
+        );
+      },
+    });
+    expect(seenStartIndices).toEqual(['0', '2']);
+    expect(paginatedRes.source).toBe('nvd_live');
+    const fallbackCvss = paginatedRes.records.find((r) => r.cve_id === 'CVE-2025-10948');
+    expect(fallbackCvss?.affected_ranges).toEqual([
+      { minInclusive: '7.0', maxExclusive: '7.20.1' },
+    ]);
+    expect(fallbackCvss?.cvss_version).toBe('4.0');
+    expect(fallbackCvss?.cvss_score).toBe(7.4);
+    expect(fallbackCvss?.severity).toBe('HIGH');
+    const liveCvss = paginatedRes.records.find((r) => r.cve_id === 'CVE-2026-39042');
+    expect(liveCvss?.cvss_score).toBe(8.1);
+    expect(paginatedRes.records.some((r) => r.cve_id === 'CVE-2099-77777')).toBe(true);
+
+    // Empty live feed triggers 5-minute negative cache (no repeated NVD hammering)
+    const emptyFeedCache = new CveFeedCache();
+    let emptyFeedCalls = 0;
+    const emptyFetch: typeof fetch = async () => {
+      emptyFeedCalls += 1;
+      return new Response(JSON.stringify({ totalResults: 0, vulnerabilities: [] }), {
+        status: 200,
+      });
+    };
+    const emptyFirst = await loadCveCatalog({
+      offlineOnly: false,
+      cache: emptyFeedCache,
+      fetchFn: emptyFetch,
+    });
+    const emptySecond = await loadCveCatalog({
+      offlineOnly: false,
+      cache: emptyFeedCache,
+      fetchFn: emptyFetch,
+    });
+    expect(emptyFirst.source).toBe('offline_seed');
+    expect(emptySecond.source).toBe('offline_seed');
+    expect(emptyFeedCalls).toBe(1);
   });
 });

@@ -144,9 +144,15 @@ function redactPlainObject(
 ): Record<string, unknown> {
   const output: Record<string, unknown> = {};
   for (const [key, val] of Object.entries(input)) {
-    output[key] = isSecretKey(key, options?.allowlistKeys)
+    const redacted = isSecretKey(key, options?.allowlistKeys)
       ? REDACTED_VALUE
       : redactInner(val, seen, options);
+    Object.defineProperty(output, key, {
+      value: redacted,
+      enumerable: true,
+      writable: true,
+      configurable: true,
+    });
   }
   return output;
 }

@@ -1,7 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
-import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest';
+import { afterAll, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 import { parseRuntimeEnv } from '../../src/config/env.js';
 import { loadFleetInventory } from '../../src/config/inventory.js';
 import {
@@ -44,6 +44,7 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
 
   beforeEach(() => {
     mock.forcedStatusByPath.clear();
+    mock.forcedDelayByPath.clear();
     mock.customPostHandlers.clear();
     mock.simulateBlackoutOnPath = null;
     mock.state.tables['system/scheduler'] = [];
@@ -1107,6 +1108,175 @@ describe('Safe Mode v1.3.0: Ordered DELETE place-before, Multi-Step LIFO, Compen
         'tail-second',
       ]);
       expect(mock.state.tables['system/scheduler']).toHaveLength(0);
+    } finally {
+      await client.close();
+    }
+  });
+
+  it('keeps narrowed rollback scheduler in true LIFO order, preserves interface/vlan arp-timeout, guards prototype menuPath, and codes TIMEOUT', async () => {
+    const client = makeClient();
+    try {
+      // 1. Narrowed rollback scheduler after partial REST compensation must remain in true LIFO order ([step 2, step 0])
+      mock.state.tables['ip/firewall/address-list'] = [];
+      const partialPlan = await prepareMultiStepRollbackPlan(client, {
+        shortId: 'lifo0001',
+        steps: [
+          {
+            rosPath: 'ip/firewall/address-list/add',
+            httpMethod: 'POST',
+            payload: { list: 'LIFO_A', address: '198.51.100.10' },
+          },
+          {
+            rosPath: 'ip/dns/set',
+            httpMethod: 'POST',
+            payload: { servers: '8.8.8.8' },
+          },
+          {
+            rosPath: 'ip/firewall/address-list/add',
+            httpMethod: 'POST',
+            payload: { list: 'LIFO_B', address: '198.51.100.20' },
+          },
+          {
+            rosPath: 'ip/firewall/filter/*1',
+            httpMethod: 'PATCH',
+            payload: { comment: 'Trigger 400' },
+          },
+        ],
+      });
+      mock.customPostHandlers.set('ip/firewall/address-list/add', () => ({}));
+      mock.forcedStatusByPath.set('ip/firewall/filter/*1', 400);
+      const reqStartLifo = mock.requests.length;
+
+      await expect(
+        executeMultiStepSafeMode(client, {
+          steps: [
+            { httpMethod: 'POST', plan: partialPlan.steps[0]! },
+            { httpMethod: 'POST', plan: partialPlan.steps[1]! },
+            { httpMethod: 'POST', plan: partialPlan.steps[2]! },
+            { httpMethod: 'PATCH', plan: partialPlan.steps[3]! },
+          ],
+          combinedRollbackScript: partialPlan.combinedRollbackScript,
+          shortId: 'lifo0001',
+          safemodeSeconds: 60,
+        })
+      ).rejects.toMatchObject({
+        name: 'SafeModeError',
+        code: 'SAFE_MODE_ROLLBACK_TRIGGERED',
+        details: { compensated_steps: 1, scheduler_disarmed: false },
+      });
+
+      const schedPatch = mock.requests
+        .slice(reqStartLifo)
+        .find((r) => r.method === 'PATCH' && r.path.startsWith('system/scheduler/'));
+      expect(schedPatch).toBeDefined();
+      const onEvent = String((schedPatch?.body as Record<string, unknown>)['on-event']);
+      const idxStep2 = onEvent.indexOf('mcp-sm:lifo0001-s03');
+      const idxStep0 = onEvent.indexOf('mcp-sm:lifo0001-s01');
+      expect(idxStep2).toBeGreaterThan(-1);
+      expect(idxStep0).toBeGreaterThan(idxStep2);
+      expect(onEvent).not.toContain('/ip/dns set');
+      mock.forcedStatusByPath.clear();
+      mock.customPostHandlers.clear();
+      mock.state.tables['system/scheduler'] = [];
+
+      // 2. interface/vlan DELETE rollback preserves writable arp-timeout while still excluding mac-address & running
+      expect(READONLY_MENU_ATTRS['interface/vlan']?.has('arp-timeout')).toBe(false);
+      expect(READONLY_MENU_ATTRS['interface/vlan']?.has('running')).toBe(false);
+      expect(READONLY_MENU_ATTRS['interface/vlan']?.has('mac-address')).toBe(true);
+      mock.state.tables['interface/vlan'] = [
+        {
+          '.id': '*A1',
+          name: 'vlan100',
+          'vlan-id': '100',
+          interface: 'bridge-lan',
+          'arp-timeout': '1m',
+          'mac-address': 'AA:BB:CC:DD:EE:FF',
+          running: 'true',
+        },
+      ];
+      const vlanDel = await prepareRollbackPlan(client, {
+        rosPath: 'interface/vlan/*A1',
+        httpMethod: 'DELETE',
+        payload: {},
+        shortId: 'vlan0001',
+      });
+      expect(vlanDel.rollbackScript).toContain('arp-timeout="1m"');
+      expect(vlanDel.rollbackScript).not.toContain('mac-address=');
+      expect(vlanDel.rollbackScript).not.toContain('running=');
+
+      // 3. Prototype property menuPath='constructor' does not throw TypeError in safeMode or consoleInspect
+      Object.defineProperty(mock.state.tables, 'constructor', {
+        value: [{ '.id': '*C1', name: 'ctor-item', comment: 'original' }],
+        enumerable: true,
+        writable: true,
+        configurable: true,
+      });
+      const ctorDel = await prepareRollbackPlan(client, {
+        rosPath: 'constructor/*C1',
+        httpMethod: 'DELETE',
+        payload: {},
+        shortId: 'ctor0001',
+      });
+      expect(ctorDel.rollbackScript).toContain('/constructor add ');
+      const ctorPatch = await prepareRollbackPlan(client, {
+        rosPath: 'constructor/*C1',
+        httpMethod: 'PATCH',
+        payload: { comment: 'updated' },
+        shortId: 'ctor0002',
+      });
+      expect(ctorPatch.rollbackScript).toContain('/constructor set ');
+
+      mock.customPostHandlers.set('console/inspect', (body) =>
+        body.request === 'syntax' ? [{ type: 'arg', name: 'comment' }] : []
+      );
+      const inspector = new ConsoleSchemaInspector();
+      const ctorValidation = await inspector.validateMutationPayload(
+        client,
+        'constructor',
+        { unknown_attr: 'x' },
+        '7.24.1'
+      );
+      expect(ctorValidation.valid).toBe(false);
+      expect(ctorValidation.unknownKeys).toEqual(['unknown_attr']);
+      mock.customPostHandlers.clear();
+
+      // 4. Safe Mode verification timeout aborts with coded TIMEOUT MikrotikRestError (not CLIENT_DISCONNECTED)
+      const timeoutPlan = await prepareRollbackPlan(client, {
+        rosPath: 'ip/dns/set',
+        httpMethod: 'POST',
+        payload: { servers: '1.1.1.1' },
+        shortId: 'tmout001',
+      });
+      const getSpy = vi.spyOn(client, 'get');
+      mock.forcedDelayByPath.set('system/identity', 350);
+      try {
+        await expect(
+          executeSafeModeMutation(client, {
+            httpMethod: 'POST',
+            plan: timeoutPlan,
+            shortId: 'tmout001',
+            safemodeSeconds: 15,
+            maxVerifyTimeoutMs: 50,
+          })
+        ).rejects.toMatchObject({
+          name: 'SafeModeError',
+          code: 'SAFE_MODE_ROLLBACK_TRIGGERED',
+        });
+        const identityCall = getSpy.mock.calls.find((call) => call[0] === 'system/identity');
+        const capturedSignal = identityCall?.[2];
+        expect(capturedSignal?.aborted).toBe(true);
+        expect(capturedSignal?.reason).toBeInstanceOf(MikrotikRestError);
+        expect(capturedSignal?.reason).toMatchObject({
+          code: 'TIMEOUT',
+          routerId: 'sm-multi-01',
+        });
+        await new Promise((r) => setTimeout(r, 20));
+        expect(client.getCircuitSnapshot().consecutiveFailures).toBeGreaterThanOrEqual(1);
+      } finally {
+        getSpy.mockRestore();
+        mock.forcedDelayByPath.clear();
+        mock.state.tables['system/scheduler'] = [];
+      }
     } finally {
       await client.close();
     }

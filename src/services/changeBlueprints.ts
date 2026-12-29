@@ -272,11 +272,13 @@ function isLoopbackOrUnspecifiedTarget(lower: string): boolean {
 }
 
 export function isValidNonLoopbackSyslogTarget(value: string): boolean {
-  const trimmed = value.trim();
-  if (!isValidIpOrHostname(trimmed)) {
+  if (hasControlCharacters(value) || value !== value.trim()) {
     return false;
   }
-  return !isLoopbackOrUnspecifiedTarget(trimmed.toLowerCase());
+  if (!isValidIpOrHostname(value)) {
+    return false;
+  }
+  return !isLoopbackOrUnspecifiedTarget(value.toLowerCase());
 }
 
 const SAFE_IDENT_SCHEMA = z

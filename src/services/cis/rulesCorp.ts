@@ -2,7 +2,13 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import { parseRouterOsBool } from '../../mikrotik/normalizers.js';
-import { isEnabledOrAuto, isNonDynamicActive, makeFinding, readStr } from './helpers.js';
+import {
+  isEnabledOrAuto,
+  isNonDynamicActive,
+  makeFinding,
+  mergeNonEmptyAttrs,
+  readStr,
+} from './helpers.js';
 import type {
   CisAuditContext,
   CisDirectiveFinding,
@@ -89,11 +95,11 @@ function resolveWifiSecurityRow(
 ): Record<string, unknown> {
   const cfg = configs.get(readStr(iface, 'configuration'));
   const secName = readStr(iface, 'security') || (cfg ? readStr(cfg, 'security') : '');
-  return {
-    ...(cfg ?? {}),
-    ...prefixSecurityFields(secProfiles.get(secName)),
-    ...iface,
-  };
+  const merged: Record<string, unknown> = {};
+  mergeNonEmptyAttrs(merged, cfg);
+  mergeNonEmptyAttrs(merged, prefixSecurityFields(secProfiles.get(secName)));
+  mergeNonEmptyAttrs(merged, iface);
+  return merged;
 }
 
 function extractOptionalArray(res: {
@@ -169,7 +175,12 @@ function hasInsecureLegacyModeOrCipher(row: Record<string, unknown>): boolean {
   if (mode !== '' && mode !== 'dynamic-keys') {
     return true;
   }
-  const ciphers = `${readStr(row, 'security.unicast-ciphers')} ${readStr(row, 'security.group-ciphers')}`;
+  const ciphers = [
+    readStr(row, 'security.unicast-ciphers'),
+    readStr(row, 'security.group-ciphers'),
+    readStr(row, 'security.encryption'),
+    readStr(row, 'encryption'),
+  ].join(' ');
   return ciphers.toLowerCase().includes('tkip');
 }
 

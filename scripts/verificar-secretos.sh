@@ -62,6 +62,17 @@ while IFS= read -r -d '' local_env; do
 done < <(find "${REPO_ROOT}" -maxdepth 3 \( -name '.env' -o -name '.env.*' \) -type f \
   -not -path '*/.git/*' -not -path '*/node_modules/*' -not -path '*/.agents/*' -not -path '*/.local-lab/*' -not -path '*/tests/*' -print0 2>/dev/null)
 
+# Reject symlinked local .env* secret files fail-closed (SEG-01 / CWE-59)
+while IFS= read -r -d '' env_symlink; do
+  base_env="$(basename "${env_symlink}")"
+  case "${base_env}" in
+    .env.example | *.example | *.template | *.sample) continue ;;
+  esac
+  echo "ERROR: Local secret file '${env_symlink}' must not be a symlink (SEG-01)." >&2
+  exit 1
+done < <(find "${REPO_ROOT}" -maxdepth 3 \( -name '.env' -o -name '.env.*' \) -type l \
+  -not -path '*/.git/*' -not -path '*/node_modules/*' -not -path '*/.agents/*' -not -path '*/.local-lab/*' -not -path '*/tests/*' -print0 2>/dev/null)
+
 echo "▶ [QA-11X] Running offline Trivy secret scan..."
 docker run --rm --restart=no --network none \
   --security-opt=no-new-privileges:true --cap-drop=ALL \

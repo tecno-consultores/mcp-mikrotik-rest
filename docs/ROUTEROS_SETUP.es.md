@@ -135,6 +135,8 @@ routers:
     role: EDGE_BGP # EDGE_BGP | CORE | BRAS | ACCESS | CAPSMAN | CORP
     tags: [bgp, pop-norte]
     tls_fingerprint_sha256: 'REEMPLAZAR_64_HEX_FP_R1'
+    # ca_cert_path: "/etc/ssl/private/isp-ca.pem"  # Bundle CA personalizado opcional
+    # golden_rsc_path: "r1-edge.rsc"               # Opcional relativo a MIKROTIK_BASELINES_DIR
     allow_writes: false # Por defecto false (doble candado)
 
   - router_id: r2-core
@@ -207,6 +209,8 @@ npx -y @sinfallas/mcp-mikrotik-rest doctor
 
 ## 4. Integración con 21 IDEs y Agentes CLI (Solo Lectura vs. Privilegiado)
 
+Usa `mcp-config` para imprimir o fusionar quirúrgicamente (parseo compatible con JSONC, respaldando los comentarios originales en `.bak` y aplicando permisos `0600`) para Antigravity, Claude Code, Claude Desktop, Cursor, VS Code, Windsurf, OpenAI Codex (TOML), Gemini CLI, Hermes Agent, OpenCode, Zed, Cline, Roo Code, Kilo Code, Amazon Q, JetBrains AI, Devin, Augment, Trae, Continue (YAML) y Goose (YAML):
+
 ```bash
 # Vista previa de instalación automática en clientes MCP detectados
 npx -y @sinfallas/mcp-mikrotik-rest mcp-config --client auto --install --dry-run
@@ -220,16 +224,16 @@ npx -y @sinfallas/mcp-mikrotik-rest install-skill --target auto
 
 ### Rutas del Archivo MCP según tu Cliente IA
 
-| Cliente IA         | Ruta por Defecto del Archivo de Configuración MCP                                                                |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| **Antigravity**    | `~/.gemini/antigravity/mcp_config.json` (skills en `~/.gemini/antigravity/skills`, respaldo `~/.gemini/config/`) |
-| **Hermes Agent**   | `~/.hermes/mcp.json` (con respaldo automático YAML en `.hermes/config.yaml`)                                     |
-| **Claude Code**    | `~/.claude.json` (o `.mcp.json` del proyecto)                                                                    |
-| **Claude Desktop** | `~/.config/Claude/claude_desktop_config.json` (Linux) · `~/Library/Application Support/Claude/` (macOS)          |
-| **Cursor**         | `~/.cursor/mcp.json` (o `.cursor/mcp.json`)                                                                      |
-| **VS Code**        | `.vscode/mcp.json` (o `mcp.json` de usuario)                                                                     |
-| **Gemini CLI**     | `~/.gemini/settings.json`                                                                                        |
-| **OpenAI Codex**   | `~/.codex/config.toml`                                                                                           |
+| Cliente IA         | Ruta por Defecto del Archivo de Configuración MCP                                                                                              |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Antigravity**    | `~/.gemini/antigravity/mcp_config.json` (skills en `~/.gemini/antigravity/skills`, respaldo `~/.gemini/config/`)                               |
+| **Hermes Agent**   | `~/.hermes/mcp.json` (con respaldo automático YAML en `.hermes/config.yaml`)                                                                   |
+| **Claude Code**    | `~/.claude.json` (o `.mcp.json` del proyecto)                                                                                                  |
+| **Claude Desktop** | `~/.config/Claude/claude_desktop_config.json` (Linux) · `~/Library/Application Support/Claude/` (macOS)                                        |
+| **Cursor**         | `~/.cursor/mcp.json` (o `.cursor/mcp.json`)                                                                                                    |
+| **VS Code**        | `~/.config/Code/User/mcp.json` (Linux) · `~/Library/Application Support/Code/User/mcp.json` (macOS) · `%APPDATA%\Code\User\mcp.json` (Windows) |
+| **Gemini CLI**     | `~/.gemini/settings.json`                                                                                                                      |
+| **OpenAI Codex**   | `~/.codex/config.toml`                                                                                                                         |
 
 ### `mcp_config.json` Completo de Flota — Modo A: Solo Lectura (Por Defecto)
 

@@ -118,12 +118,14 @@ export const HIGH_CARDINALITY_TABLES: ReadonlySet<string> = new Set([
   'ipv6/route',
   'routing/route',
   'ip/firewall/connection',
+  'ipv6/firewall/connection',
   'ppp/active',
   'ip/arp',
   'ipv6/neighbor',
   'ip/dhcp-server/lease',
   'interface/bridge/host',
   'ip/firewall/address-list',
+  'ipv6/firewall/address-list',
   'interface/wifi/registration-table',
 ]);
 
@@ -132,6 +134,7 @@ export const FILTER_REQUIRED_HIGH_CARDINALITY_TABLES: ReadonlySet<string> = new 
   'ipv6/route',
   'routing/route',
   'ip/firewall/connection',
+  'ipv6/firewall/connection',
 ]);
 
 export const DEFAULT_HIGH_CARDINALITY_PROPLISTS: Readonly<Record<string, readonly string[]>> =
@@ -176,6 +179,16 @@ export const DEFAULT_HIGH_CARDINALITY_PROPLISTS: Readonly<Record<string, readonl
       'orig-packets',
       'repl-packets',
     ]),
+    'ipv6/firewall/connection': Object.freeze([
+      '.id',
+      'protocol',
+      'src-address',
+      'dst-address',
+      'tcp-state',
+      'timeout',
+      'orig-packets',
+      'repl-packets',
+    ]),
     'ppp/active': Object.freeze(['.id', 'name', 'service', 'address', 'caller-id', 'uptime']),
     'ip/arp': Object.freeze(['.id', 'address', 'mac-address', 'interface', 'status', 'dynamic']),
     'ipv6/neighbor': Object.freeze(['.id', 'address', 'mac-address', 'interface', 'status']),
@@ -197,6 +210,14 @@ export const DEFAULT_HIGH_CARDINALITY_PROPLISTS: Readonly<Record<string, readonl
       'dynamic',
     ]),
     'ip/firewall/address-list': Object.freeze([
+      '.id',
+      'list',
+      'address',
+      'timeout',
+      'disabled',
+      'comment',
+    ]),
+    'ipv6/firewall/address-list': Object.freeze([
       '.id',
       'list',
       'address',

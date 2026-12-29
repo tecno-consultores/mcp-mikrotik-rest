@@ -130,7 +130,7 @@ export const READONLY_RUNTIME_ATTRS: ReadonlySet<string> = new Set([
 
 export const READONLY_MENU_ATTRS: Readonly<Record<string, ReadonlySet<string>>> = Object.freeze({
   'interface/wireguard': new Set(['public-key']),
-  'interface/vlan': new Set(['mac-address', 'arp-timeout', 'running']),
+  'interface/vlan': new Set(['mac-address']),
   'interface/bridge/port': new Set([
     'role',
     'edge-port',
@@ -171,12 +171,22 @@ const BARE_FLAG_MENU_ATTRS: Readonly<Record<string, ReadonlySet<string>>> = Obje
 
 const ACTIVE_BARE_FLAG_VALUES: ReadonlySet<unknown> = new Set(['', true, 'true']);
 
+function lookupMenuAttrSet(
+  table: Readonly<Record<string, ReadonlySet<string>>>,
+  menuPath: string
+): ReadonlySet<string> | undefined {
+  return Object.hasOwn(table, menuPath) ? table[menuPath] : undefined;
+}
+
 function isReadonlyAttr(menuPath: string, key: string): boolean {
-  return READONLY_RUNTIME_ATTRS.has(key) || (READONLY_MENU_ATTRS[menuPath]?.has(key) ?? false);
+  if (READONLY_RUNTIME_ATTRS.has(key)) {
+    return true;
+  }
+  return lookupMenuAttrSet(READONLY_MENU_ATTRS, menuPath)?.has(key) ?? false;
 }
 
 function isBareFlagMenuAttr(menuPath: string, key: string): boolean {
-  return BARE_FLAG_MENU_ATTRS[menuPath]?.has(key) ?? false;
+  return lookupMenuAttrSet(BARE_FLAG_MENU_ATTRS, menuPath)?.has(key) ?? false;
 }
 
 function isActiveBareFlag(menuPath: string, key: string, value: unknown): boolean {
@@ -2020,7 +2030,10 @@ async function updateSchedulerForUncompensatedBestEffort(
   ref: ArmedSchedulerRef,
   uncompensatedSteps: readonly AppliedStepRecord[]
 ): Promise<void> {
-  const remainingScript = buildLifoRollbackScript(uncompensatedSteps.map((s) => s.plan));
+  const orderedPlans = [...uncompensatedSteps]
+    .sort((a, b) => a.stepIndex - b.stepIndex)
+    .map((s) => s.plan);
+  const remainingScript = buildLifoRollbackScript(orderedPlans);
   const selfClean = `/system/scheduler remove [find name="${escapeRouterOsCliValue(ref.schedulerName)}"]`;
   try {
     await runWithoutRequestAbortSignal(() =>
@@ -2188,7 +2201,8 @@ export async function executeMultiStepSafeMode(
 async function runWithTimeout<T>(
   operation: (signal: AbortSignal) => Promise<T>,
   maxWaitMs: number,
-  timeoutMessage: string
+  timeoutMessage: string,
+  routerId: string
 ): Promise<T> {
   const controller = new AbortController();
   let timer: NodeJS.Timeout | undefined;
@@ -2197,8 +2211,13 @@ async function runWithTimeout<T>(
       operation(controller.signal),
       new Promise<never>((_, reject) => {
         timer = setTimeout(() => {
-          controller.abort(new Error(timeoutMessage));
-          reject(new Error(timeoutMessage));
+          const timeoutErr = new MikrotikRestError({
+            code: 'TIMEOUT',
+            message: timeoutMessage,
+            routerId,
+          });
+          controller.abort(timeoutErr);
+          reject(timeoutErr);
         }, maxWaitMs);
       }),
     ]);
@@ -2253,7 +2272,8 @@ async function verifyPingConnectivity(
           signal
         ),
       maxWaitMs,
-      `Safe Mode ping verification timed out after ${maxWaitMs}ms`
+      `Safe Mode ping verification timed out after ${maxWaitMs}ms`,
+      client.router.router_id
     );
   } catch (err) {
     throw makeRollbackTriggeredError(`Post-change ping probe to '${target}' failed`, err, ref, {
@@ -2282,7 +2302,8 @@ async function fetchIdentityOrRollback(
     return await runWithTimeout(
       (signal) => client.get<Record<string, unknown>>('system/identity', 'standard', signal),
       maxVerifyMs,
-      `Safe Mode verification timed out after ${maxVerifyMs}ms`
+      `Safe Mode verification timed out after ${maxVerifyMs}ms`,
+      client.router.router_id
     );
   } catch (err) {
     // Preserve rollback scheduler untouched so RouterOS reverts automatically

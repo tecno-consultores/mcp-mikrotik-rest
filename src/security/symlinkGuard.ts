@@ -175,6 +175,11 @@ export function writeFileAtomic0600Sync(targetPath: string, data: string | Buffe
 }
 
 export function copyFileAtomic0600Sync(srcPath: string, destPath: string): void {
-  const bytes = fs.readFileSync(srcPath);
+  const bytes = readFileSecureBufferSync(srcPath, {
+    label: 'backup source file',
+    allowSymlinks: false,
+    skipPermsCheck: true,
+    makeError: (message) => new PathGuardError(message),
+  });
   writeFileAtomic0600Sync(destPath, bytes);
 }

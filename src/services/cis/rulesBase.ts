@@ -367,6 +367,8 @@ const SECURITY_SYSLOG_TOPICS: ReadonlySet<string> = new Set([
   'system',
 ]);
 
+const NON_DEBUG_SECURITY_TOPICS: ReadonlySet<string> = new Set(['critical', 'error', 'account']);
+
 const SYSLOG_SEVERITY_TOPICS: ReadonlySet<string> = new Set([
   'critical',
   'error',
@@ -375,7 +377,12 @@ const SYSLOG_SEVERITY_TOPICS: ReadonlySet<string> = new Set([
   'debug',
 ]);
 
-const NEGATED_SECURITY_TOPICS: ReadonlySet<string> = new Set(['!critical', '!error', '!account']);
+const NEGATED_SECURITY_TOPICS: ReadonlySet<string> = new Set([
+  '!critical',
+  '!error',
+  '!account',
+  '!system',
+]);
 
 function extractRuleTopicTokens(rule: Record<string, unknown>): string[] {
   const raw = rule.topics;
@@ -388,12 +395,16 @@ function hasMutuallyExclusiveSeverities(tokens: readonly string[]): boolean {
   return severities.size > 1;
 }
 
+function isDebugOnlySecurityRule(tokens: readonly string[]): boolean {
+  return tokens.includes('debug') && !tokens.some((tok) => NON_DEBUG_SECURITY_TOPICS.has(tok));
+}
+
 function hasSecuritySyslogTopics(rule: Record<string, unknown>): boolean {
   const tokens = extractRuleTopicTokens(rule);
   if (tokens.some((tok) => NEGATED_SECURITY_TOPICS.has(tok))) {
     return false;
   }
-  if (hasMutuallyExclusiveSeverities(tokens)) {
+  if (hasMutuallyExclusiveSeverities(tokens) || isDebugOnlySecurityRule(tokens)) {
     return false;
   }
   return tokens.some((tok) => SECURITY_SYSLOG_TOPICS.has(tok));
@@ -429,14 +440,19 @@ async function evalCis115(
   const remoteNames = new Set(remotes.map((a) => readStr(a, 'name')).filter(Boolean));
   const activeRules = rules.filter((r) => isActiveSecuritySyslogRule(r, remoteNames));
   if (remotes.length === 0) {
-    return makeFinding(meta, 'FAIL', 'No valid non-loopback remote syslog target configured.');
+    return makeFinding(
+      meta,
+      'FAIL',
+      'No valid non-loopback remote syslog target configured.',
+      actions
+    );
   }
   if (activeRules.length === 0) {
     return makeFinding(
       meta,
       'FAIL',
       'Remote syslog action exists but no active /system/logging rule sends critical/error/account logs to it.',
-      remotes
+      actions
     );
   }
   return makeFinding(

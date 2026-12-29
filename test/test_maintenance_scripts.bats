@@ -84,7 +84,7 @@ EOF
   [[ "${output}" == *"Unknown option"* ]]
 }
 
-@test "certify-11x.sh executes all 12 stages and honors --skip-mutation with stubbed docker" {
+@test "certify-11x.sh executes all 12 stages, honors --skip-mutation, and runs test:mutation without flag" {
   LOG_FILE="${TMP_DIR}/certify.log"
   cat >"${FAKE_BIN}/docker" <<EOF
 #!/usr/bin/env bash
@@ -106,15 +106,67 @@ EOF
 
   run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${REPO_ROOT}/scripts/certify-11x.sh" --skip-mutation
   [ "${status}" -eq 0 ]
-  [[ "${output}" == *"run-offline-evals.mjs"* || "$(cat "${LOG_FILE}")" == *"run-offline-evals.mjs"* ]]
+  [[ "${output}" == *'($0 dist/ provider)'* ]]
   [[ "${output}" == *"SKIPPED (--skip-mutation)"* ]]
+  grep -Fq 'pnpm run build' "${LOG_FILE}"
+  grep -Fq 'pnpm run test:unit' "${LOG_FILE}"
+  grep -Fq 'run-offline-evals.mjs' "${LOG_FILE}"
+  grep -Fq 'config --quiet' "${LOG_FILE}"
+  grep -Fq 'qa-bash' "${LOG_FILE}"
+  grep -Fq 'qa-e2e' "${LOG_FILE}"
+  grep -Fq 'qa-chaos' "${LOG_FILE}"
+  grep -Fq 'qa-dast' "${LOG_FILE}"
+  grep -Fq 'qa-perf' "${LOG_FILE}"
+  grep -Fq 'qa-bdd' "${LOG_FILE}"
+  grep -Fq -- '--profile dast run --rm -T zap' "${LOG_FILE}"
   grep -Fq 'script qa-docker-smoke.sh' "${LOG_FILE}"
+  grep -Fq 'pnpm pack --pack-destination' "${LOG_FILE}"
+  grep -Fq 'pnpm audit --prod' "${LOG_FILE}"
+  grep -Fq 'script verificar-secretos.sh' "${LOG_FILE}"
+  grep -Fq 'script auditar-infra.sh' "${LOG_FILE}"
   grep -Fq 'script generar-sbom-cyclonedx.sh' "${LOG_FILE}"
+  grep -Fq 'verify-governance.mjs' "${LOG_FILE}"
   run grep -Fq 'test:mutation' "${LOG_FILE}"
+  [ "${status}" -ne 0 ]
+
+  # Stage 12 WITHOUT --skip-mutation must invoke Stryker test:mutation
+  : >"${LOG_FILE}"
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${REPO_ROOT}/scripts/certify-11x.sh"
+  [ "${status}" -eq 0 ]
+  grep -Fq 'pnpm run test:mutation' "${LOG_FILE}"
+}
+
+@test "certify-11x.sh tears down compose stack and exits non-zero when zap fails" {
+  LOG_FILE="${TMP_DIR}/certify-zap-fail.log"
+  cat >"${FAKE_BIN}/docker" <<EOF
+#!/usr/bin/env bash
+printf 'docker %s\n' "\$*" >> "${LOG_FILE}"
+if [[ "\$*" == *"--profile dast run --rm -T zap"* ]]; then
+  exit 1
+fi
+exit 0
+EOF
+  chmod +x "${FAKE_BIN}/docker"
+
+  mkdir -p "${FAKE_REPO}/scripts" "${FAKE_REPO}/reports"
+  for s in qa-docker-smoke.sh verificar-secretos.sh auditar-infra.sh generar-sbom-cyclonedx.sh; do
+    cat >"${FAKE_REPO}/scripts/${s}" <<EOF
+#!/usr/bin/env bash
+printf 'script %s\n' "${s}" >> "${LOG_FILE}"
+exit 0
+EOF
+    chmod +x "${FAKE_REPO}/scripts/${s}"
+  done
+
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${REPO_ROOT}/scripts/certify-11x.sh" --skip-mutation
+  [ "${status}" -eq 1 ]
+  grep -Fq -- '--profile dast run --rm -T zap' "${LOG_FILE}"
+  grep -Fq -- '--profile dast down --remove-orphans' "${LOG_FILE}"
+  run grep -Fq 'script qa-docker-smoke.sh' "${LOG_FILE}"
   [ "${status}" -ne 0 ]
 }
 
-@test "certify-11x.sh run_pack_smoke enforces set -eu and avoids host glob breakout on *.tgz" {
+@test "certify-11x.sh run_pack_smoke enforces set -eu, avoids host glob breakout, and executes fail-closed smoke checks" {
   PACK_SH_FILE="${TMP_DIR}/pack-smoke-sh.txt"
   cat >"${FAKE_BIN}/docker" <<EOF
 #!/usr/bin/env bash
@@ -146,6 +198,138 @@ EOF
   grep -Eq '^[[:space:]]*test -n "\$SYM_VER"[[:space:]]*$' "${PACK_SH_FILE}"
   run grep -Fq 'decoy-host.tgz' "${PACK_SH_FILE}"
   [ "${status}" -ne 0 ]
+
+  # Execute the exact captured POSIX /bin/sh smoke script against fake pnpm/tar stubs
+  PACK_WORK="${TMP_DIR}/pack-work"
+  PACK_BIN="${TMP_DIR}/pack-bin"
+  PACK_TMP_RECORD="${TMP_DIR}/pack-created-tmp.txt"
+  CLI_RAN_FILE="${TMP_DIR}/pack-cli-ran.txt"
+  mkdir -p "${PACK_WORK}/dist" "${PACK_BIN}"
+  touch "${PACK_WORK}/dist/cli.js" "${PACK_WORK}/decoy-host.tgz"
+
+  cat >"${PACK_BIN}/pnpm" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "pack" && "${2:-}" == "--dry-run" ]]; then
+  exit 0
+fi
+if [[ "${1:-}" == "pack" && "${2:-}" == "--pack-destination" && -n "${3:-}" ]]; then
+  printf '%s' "$3" > "${PACK_TMP_RECORD}"
+  case "${PACK_MODE:-valid}" in
+    fail-pack) exit 42 ;;
+    empty-tgz) exit 0 ;;
+    *) touch "$3/pkg-3.0.0.tgz"; exit 0 ;;
+  esac
+fi
+exit 0
+EOF
+  chmod +x "${PACK_BIN}/pnpm"
+
+  cat >"${PACK_BIN}/tar" <<'EOF'
+#!/usr/bin/env bash
+dest=""
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "-C" && $# -ge 2 ]]; then
+    dest="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+mkdir -p "${dest}/package/dist" "${dest}/package/assets"
+touch "${dest}/package/assets/SKILL.md" "${dest}/package/README.md"
+if [[ "${PACK_MODE:-valid}" == "forbidden-file" ]]; then
+  touch "${dest}/package/implementacion.md"
+fi
+cat >"${dest}/package/dist/cli.js" <<'CLI'
+#!/bin/sh
+printf 'ran:%s\n' "${1:-}" >> "${CLI_RAN_FILE}"
+if [ "${1:-}" = "--version" ]; then
+  if [ "${PACK_MODE:-valid}" = "empty-version" ]; then
+    exit 0
+  fi
+  echo "3.0.0"
+  exit 0
+fi
+echo "Usage: mcp-mikrotik-rest"
+exit 0
+CLI
+chmod +x "${dest}/package/dist/cli.js"
+EOF
+  chmod +x "${PACK_BIN}/tar"
+
+  # Positive control: valid tarball succeeds and trap cleans up TMP_DIR
+  : >"${PACK_TMP_RECORD}"
+  : >"${CLI_RAN_FILE}"
+  run bash -c 'cd "$1" && env PACK_MODE="$2" PACK_TMP_RECORD="$3" CLI_RAN_FILE="$4" PATH="$5" /bin/sh "$6"' _ \
+    "${PACK_WORK}" "valid" "${PACK_TMP_RECORD}" "${CLI_RAN_FILE}" "${PACK_BIN}:${PATH}" "${PACK_SH_FILE}"
+  [ "${status}" -eq 0 ]
+  [ "${output}" = "3.0.0" ]
+  [ -s "${PACK_TMP_RECORD}" ]
+  [ ! -d "$(cat "${PACK_TMP_RECORD}")" ]
+
+  # (a) Failing pnpm pack exits non-zero and cleans up TMP_DIR via EXIT trap
+  : >"${PACK_TMP_RECORD}"
+  run bash -c 'cd "$1" && env PACK_MODE="$2" PACK_TMP_RECORD="$3" CLI_RAN_FILE="$4" PATH="$5" /bin/sh "$6"' _ \
+    "${PACK_WORK}" "fail-pack" "${PACK_TMP_RECORD}" "${CLI_RAN_FILE}" "${PACK_BIN}:${PATH}" "${PACK_SH_FILE}"
+  [ "${status}" -ne 0 ]
+  [ -s "${PACK_TMP_RECORD}" ]
+  [ ! -d "$(cat "${PACK_TMP_RECORD}")" ]
+
+  # (b) Empty .tgz fails closed non-zero despite decoy-host.tgz in cwd and cleans up TMP_DIR
+  : >"${PACK_TMP_RECORD}"
+  run bash -c 'cd "$1" && env PACK_MODE="$2" PACK_TMP_RECORD="$3" CLI_RAN_FILE="$4" PATH="$5" /bin/sh "$6"' _ \
+    "${PACK_WORK}" "empty-tgz" "${PACK_TMP_RECORD}" "${CLI_RAN_FILE}" "${PACK_BIN}:${PATH}" "${PACK_SH_FILE}"
+  [ "${status}" -ne 0 ]
+  [ -s "${PACK_TMP_RECORD}" ]
+  [ ! -d "$(cat "${PACK_TMP_RECORD}")" ]
+
+  # (c) Tarball containing forbidden implementacion.md fails closed before invoking CLI
+  : >"${PACK_TMP_RECORD}"
+  : >"${CLI_RAN_FILE}"
+  run bash -c 'cd "$1" && env PACK_MODE="$2" PACK_TMP_RECORD="$3" CLI_RAN_FILE="$4" PATH="$5" /bin/sh "$6"' _ \
+    "${PACK_WORK}" "forbidden-file" "${PACK_TMP_RECORD}" "${CLI_RAN_FILE}" "${PACK_BIN}:${PATH}" "${PACK_SH_FILE}"
+  [ "${status}" -ne 0 ]
+  [ ! -s "${CLI_RAN_FILE}" ]
+  [ ! -d "$(cat "${PACK_TMP_RECORD}")" ]
+
+  # (d) Empty --version output (test -n "$SYM_VER") fails closed non-zero
+  : >"${PACK_TMP_RECORD}"
+  : >"${CLI_RAN_FILE}"
+  run bash -c 'cd "$1" && env PACK_MODE="$2" PACK_TMP_RECORD="$3" CLI_RAN_FILE="$4" PATH="$5" /bin/sh "$6"' _ \
+    "${PACK_WORK}" "empty-version" "${PACK_TMP_RECORD}" "${CLI_RAN_FILE}" "${PACK_BIN}:${PATH}" "${PACK_SH_FILE}"
+  [ "${status}" -ne 0 ]
+  grep -Fq 'ran:--version' "${CLI_RAN_FILE}"
+  [ ! -d "$(cat "${PACK_TMP_RECORD}")" ]
+}
+
+@test "verificar-secretos.sh rejects symlinked .env* files fail-closed while allowing .env.example symlinks" {
+  cat >"${FAKE_BIN}/docker" <<'EOF'
+#!/usr/bin/env bash
+echo "DOCKER_WAS_INVOKED $*" >&2
+exit 99
+EOF
+  chmod +x "${FAKE_BIN}/docker"
+
+  printf 'NPM_TOKEN=fake-symlink-secret-123456\n' >"${TMP_DIR}/outside.env"
+  chmod 600 "${TMP_DIR}/outside.env"
+  ln -s "${TMP_DIR}/outside.env" "${FAKE_REPO}/.env.local"
+
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${REPO_ROOT}/scripts/verificar-secretos.sh"
+  [ "${status}" -eq 1 ]
+  [[ "${output}" == *"must not be a symlink"* ]]
+  [[ "${output}" != *"DOCKER_WAS_INVOKED"* ]]
+
+  rm -f "${FAKE_REPO}/.env.local"
+  ln -s "${TMP_DIR}/outside.env" "${FAKE_REPO}/.env.example"
+  cat >"${FAKE_BIN}/docker" <<'EOF'
+#!/usr/bin/env bash
+exit 0
+EOF
+  chmod +x "${FAKE_BIN}/docker"
+
+  run env PATH="${FAKE_BIN}:${PATH}" MCP_MIKROTIK_REPO_ROOT="${FAKE_REPO}" bash "${REPO_ROOT}/scripts/verificar-secretos.sh"
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"Secret scan clean"* ]]
 }
 
 @test "generar-sbom-cyclonedx.sh, qa-docker-smoke.sh, and live-chr-suite.mjs support --help and reject unknown flags" {

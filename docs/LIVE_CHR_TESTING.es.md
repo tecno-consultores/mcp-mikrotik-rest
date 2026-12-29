@@ -26,13 +26,13 @@ Columnas esperadas del CSV — se admiten automáticamente ambos formatos **6 co
 ```csv
 # Formato de 6 columnas
 router_id,role,host,port,ros_user,ros_password
-r1,EDGE_BGP,10.250.3.41,443,rosgrid_agent,<lab-password>
-r5,ACCESS,10.250.3.45,443,rosgrid_agent,<lab-password>
-r6,ACCESS,10.250.3.46,443,rosgrid_agent,<lab-password>
+r1,EDGE_BGP,192.0.2.41,443,mcp_ro,<lab-password>
+r5,ACCESS,192.0.2.45,443,mcp_ro,<lab-password>
+r6,ACCESS,192.0.2.46,443,mcp_ro,<lab-password>
 
 # Formato de 10 columnas (metadatos extendidos; tags acepta comas o punto y coma; respeta allow_writes y tls_fingerprint_sha256)
 router_id,name,role,host,port,ros_user,ros_password,allow_writes,tags,tls_fingerprint_sha256
-r1,Edge BGP 01,EDGE_BGP,10.250.3.41,443,rosgrid_agent,<lab-password>,false,"edge,lab",
+r1,Edge BGP 01,EDGE_BGP,192.0.2.41,443,mcp_ro,<lab-password>,false,"edge,lab",
 ```
 
 > **Selección dinámica de flota:** `scripts/live-chr-suite.mjs` elige los routers dinámicamente según roles y `allow_writes` del CSV sin IDs fijos (`r1`/`r5`/`r6`/`caps1`). Si no se habilita ningún router con escritura, emite registros `SKIP` explícitos para la Categoría C en lugar de omitirla en silencio.
@@ -77,13 +77,13 @@ Agrega `--offline-external` si el entorno del laboratorio no tiene salida a Inte
 | **Diff de Configuración**           | `rest_snapshot` consecutivos (cero deriva falsa), rechazo traversal, doble candado + `export_file` real                                                                                                                                                                                                                                                                                                                                                           |
 | **Safe Mode 60s**                   | Bloqueo doble candado, denylist destructiva, bloqueo dinámico `[D]`, `PUT` -> `dry_run` no destructivo -> código erróneo -> aplicación -> bloqueo replay, rollback booleano `PATCH` (`yes`/`no`), rollback `DELETE` ejecutado en vivo en `/system/scheduler`, singleton `POST ip/dns/set`                                                                                                                                                                         |
 | **Rollback Natural 30s (#30)**      | **Escenario 30:** Ejecuta `mikrotik_apply_planned_change` real con un `verify_ping_target` inalcanzable sobre el CHR con escritura seleccionado, mantiene el scheduler de Safe Mode armado hasta que expira el reloj de RouterOS (~30s) y verifica eliminación automática + autolimpieza del scheduler (con `finally` garantizado)                                                                                                                                |
-| **WireGuard en Vivo**               | CRUD completo de `interface/wireguard` y `peers` en `r5`, `private-key === "[REDACTED]"`, bloqueo de `wg-import` / `show-client-config`, rollback de peer preservando `public-key` y rollback de interfaz restaurando el **mismo par de claves WireGuard** en `/system/scheduler`                                                                                                                                                                                 |
+| **WireGuard en Vivo**               | CRUD completo de `interface/wireguard` y `peers` en `r5`, `private-key === "[REDACTED]"`, bloqueo de `wg-import` / `show-client-config`, rollback de peer preservando `public-key` y `DELETE` de interfaz fallando cerrado con `SENSITIVE_ROLLBACK_BLOCKED` (rehusando serializar `private-key` en texto plano dentro de `on-event` en `/system/scheduler`)                                                                                                       |
 | **Rutas Estáticas en Vivo**         | Tope anti-OOM en `/ip/route`, ruta blackhole RFC 5737 `PUT`/`PATCH`/`DELETE` + rollback real en scheduler emitiendo flag desnudo `blackhole` y omitiendo `immediate-gw`/`static`/`ecmp`                                                                                                                                                                                                                                                                           |
 | **Firewall ACL y Drift**            | Múltiples entradas `ip/firewall/address-list` + regla `passthrough` en `ip/firewall/filter` disparando drift positivo real en `mikrotik_diff_config` y volviendo limpiamente a drift cero                                                                                                                                                                                                                                                                         |
 | **DNS Estático y Listas**           | Consulta de `interface/list` + `interface/list/member` y ciclo `PUT`/`PATCH`/`DELETE` + rollback en vivo sobre `ip/dns/static` en `r6`                                                                                                                                                                                                                                                                                                                            |
 | **Flujo Corporativo**               | Validación en vivo en `r1`, `r5` y `caps1` de `total_inspected >= 4` + `alerts[]` en triaje, `dhcp_servers`/`dhcp_networks`, `bridge_vlans`, cero auto-enlaces MNDP en L2, cero falsos positivos `0.0.0.0`/broadcast en conntrack, `wireguard_peers`, CAPsMAN en `wifi_rf` y `mtu_blackhole_detected`                                                                                                                                                             |
 | **Transportes, npmjs y Fugas**      | Proceso `stdio` local, HTTP Stateless (`401 WWW-Authenticate`/`200` + `Referrer-Policy`/OSHP), ejecución real `npx --yes @sinfallas/mcp-mikrotik-rest@latest serve --stdio` contra `caps1` y escáner global de cero fugas sobre respuestas crudas                                                                                                                                                                                                                 |
-| **Endurecimiento v2.0.0 (#31–#38)** | `/rest/console/inspect` en vivo (`7.21.5`/`7.25.2`) + `modern_v7`, MCP y CLI `export-compliance` SARIF/RoSGrid (`0600`), `remote_syslog_siem` (`remote-log-format=syslog` en `>= 7.18` + receptor UDP real), spans OTLP, widgets WCAG, rollback `place-before` idempotente (ejecutado 2 veces), LIFO 3-ops `:do {} on-error={}` + `verify_ping_target` alcanzable/inalcanzable, RBAC HTTP por scope, consulta compacta y guardia anti-manipulación Ed25519 `.sig` |
+| **Endurecimiento v3.0.0 (#31–#38)** | `/rest/console/inspect` en vivo (`7.21.5`/`7.25.2`) + `modern_v7`, MCP y CLI `export-compliance` SARIF/RoSGrid (`0600`), `remote_syslog_siem` (`remote-log-format=syslog` en `>= 7.18` + receptor UDP real), spans OTLP, widgets WCAG, rollback `place-before` idempotente (ejecutado 2 veces), LIFO 3-ops `:do {} on-error={}` + `verify_ping_target` alcanzable/inalcanzable, RBAC HTTP por scope, consulta compacta y guardia anti-manipulación Ed25519 `.sig` |
 
 ---
 
@@ -159,7 +159,7 @@ Las publicaciones se distribuyen exclusivamente como paquete npm `@sinfallas/mcp
 ### Comandos de Publicación (Regla Cero Docker Local)
 
 ```bash
-# 1. Simulación completa (lint, tests, build, npm pack, smoke binario y validación server.json con mcp-publisher)
+# 1. Simulación completa (lint, tests, build, pnpm pack, smoke binario y validación server.json con mcp-publisher)
 bash ./scripts/publicar-mcp.sh --dry-run --registry
 
 # 2. Publicación real en npmjs.org Y Official MCP Registry (registry.modelcontextprotocol.io)

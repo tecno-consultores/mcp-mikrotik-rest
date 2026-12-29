@@ -700,14 +700,18 @@ function resolveStaticAttributes(
   return Array.from(attrSet).sort((a, b) => a.localeCompare(b));
 }
 
+function lookupStaticSchemaDef(menuPath: string): StaticMenuSchemaDef | undefined {
+  return Object.hasOwn(STATIC_SCHEMA_DICTIONARY, menuPath)
+    ? STATIC_SCHEMA_DICTIONARY[menuPath]
+    : undefined;
+}
+
 function buildStaticInspection(
   menuPath: string,
   routerosVersion: string,
   warning: string
 ): MenuSchemaInspection {
-  const def = Object.hasOwn(STATIC_SCHEMA_DICTIONARY, menuPath)
-    ? STATIC_SCHEMA_DICTIONARY[menuPath]
-    : undefined;
+  const def = lookupStaticSchemaDef(menuPath);
   if (!def) {
     return {
       menu_path: menuPath,
@@ -955,7 +959,7 @@ async function queryLiveMenuSchema(
   if (attributes.length === 0) {
     attributes = await fetchSubcommandSyntaxAttrs(client, commaPath, parsedChild.commands);
   }
-  const staticNotes = STATIC_SCHEMA_DICTIONARY[menuPath]?.versionNotes ?? [];
+  const staticNotes = lookupStaticSchemaDef(menuPath)?.versionNotes ?? [];
   return {
     menu_path: menuPath,
     routeros_version: routerosVersion,
@@ -985,7 +989,7 @@ function findRenameSuggestion(
   key: string,
   allowedAttrs: ReadonlySet<string>
 ): string | undefined {
-  const rules = STATIC_SCHEMA_DICTIONARY[menuPath]?.renames ?? [];
+  const rules = lookupStaticSchemaDef(menuPath)?.renames ?? [];
   for (const rule of rules) {
     const match = matchRenameSuggestion(key, rule, allowedAttrs);
     if (match !== undefined) {

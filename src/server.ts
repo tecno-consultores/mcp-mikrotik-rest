@@ -976,7 +976,7 @@ function isHostPermittedForBind(hostname: string, sec: HttpSecurityState): boole
     return sec.allowedHosts.has(lower);
   }
   if (sec.publicUrl !== undefined) {
-    return lower === extractNormalizedUrlHostname(sec.publicUrl) || isLoopbackHostBind(lower, sec);
+    return lower === extractNormalizedUrlHostname(sec.publicUrl);
   }
   return isLoopbackHostBind(lower, sec);
 }
@@ -1387,11 +1387,18 @@ function writeHealthzResponse(
   sec: HttpSecurityState
 ): void {
   const peerIp = resolveClientIp(req.socket.remoteAddress, undefined, false);
-  const health = evaluateHealthzRequest(req.method, req.socket.remoteAddress, sec.cidrRules);
-  if (health.status === 200 && !sec.healthzRateLimiter.check(peerIp, false).allowed) {
-    writeJsonHttpResponse(res, 429, { error: 'Too Many Requests: /healthz rate limit exceeded.' });
+  const rl = sec.healthzRateLimiter.check(peerIp, false);
+  if (!rl.allowed) {
+    const retryAfterSec = Math.max(1, Math.ceil((rl.resetAtMs - Date.now()) / 1000));
+    writeJsonHttpResponse(
+      res,
+      429,
+      { error: 'Too Many Requests: /healthz rate limit exceeded.' },
+      { 'Retry-After': String(retryAfterSec) }
+    );
     return;
   }
+  const health = evaluateHealthzRequest(req.method, req.socket.remoteAddress, sec.cidrRules);
   if (isHealthzHeadOk(req.method, health.status)) {
     res.writeHead(200, { 'Content-Type': 'application/json; charset=utf-8' });
     res.end();

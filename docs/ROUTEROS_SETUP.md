@@ -228,16 +228,16 @@ npx -y @sinfallas/mcp-mikrotik-rest install-skill --target auto
 
 ### Config File Paths by AI Client
 
-| AI Client          | Default MCP Config File Path                                                                                     |
-| ------------------ | ---------------------------------------------------------------------------------------------------------------- |
-| **Antigravity**    | `~/.gemini/antigravity/mcp_config.json` (skills in `~/.gemini/antigravity/skills`, fallback `~/.gemini/config/`) |
-| **Hermes Agent**   | `~/.hermes/mcp.json` (with automatic `.hermes/config.yaml` YAML fallback)                                        |
-| **Claude Code**    | `~/.claude.json` (or project `.mcp.json`)                                                                        |
-| **Claude Desktop** | `~/.config/Claude/claude_desktop_config.json` (Linux) · `~/Library/Application Support/Claude/` (macOS)          |
-| **Cursor**         | `~/.cursor/mcp.json` (or `.cursor/mcp.json`)                                                                     |
-| **VS Code**        | `.vscode/mcp.json` (or user `mcp.json`)                                                                          |
-| **Gemini CLI**     | `~/.gemini/settings.json`                                                                                        |
-| **OpenAI Codex**   | `~/.codex/config.toml`                                                                                           |
+| AI Client          | Default MCP Config File Path                                                                                                                   |
+| ------------------ | ---------------------------------------------------------------------------------------------------------------------------------------------- |
+| **Antigravity**    | `~/.gemini/antigravity/mcp_config.json` (skills in `~/.gemini/antigravity/skills`, fallback `~/.gemini/config/`)                               |
+| **Hermes Agent**   | `~/.hermes/mcp.json` (with automatic `.hermes/config.yaml` YAML fallback)                                                                      |
+| **Claude Code**    | `~/.claude.json` (or project `.mcp.json`)                                                                                                      |
+| **Claude Desktop** | `~/.config/Claude/claude_desktop_config.json` (Linux) · `~/Library/Application Support/Claude/` (macOS)                                        |
+| **Cursor**         | `~/.cursor/mcp.json` (or `.cursor/mcp.json`)                                                                                                   |
+| **VS Code**        | `~/.config/Code/User/mcp.json` (Linux) · `~/Library/Application Support/Code/User/mcp.json` (macOS) · `%APPDATA%\Code\User\mcp.json` (Windows) |
+| **Gemini CLI**     | `~/.gemini/settings.json`                                                                                                                      |
+| **OpenAI Codex**   | `~/.codex/config.toml`                                                                                                                         |
 
 ### Full Fleet `mcp_config.json` — Mode A: Read-Only (Default)
 

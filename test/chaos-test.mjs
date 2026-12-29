@@ -157,13 +157,40 @@ async function runFault3StormCircuitBreakerRecovery(MockRouterOsServer) {
   }
 }
 
+function assertMidStreamAbortError(err, servedPartial) {
+  assert(servedPartial === true, 'Abort server never received request or served partial body');
+  assert(err !== null, 'Mid-stream TCP abort must reject cleanly');
+  const errCode = String(err?.code ?? '');
+  const errMsg = String(err?.message ?? '');
+  assert(!errMsg.includes('fake-chaos-password-04'), 'Mid-stream abort error leaked password');
+  const nonStreamCodes = new Set([
+    'TLS_PIN_MISMATCH',
+    'CA_CERT_INVALID',
+    'ECONNREFUSED',
+    'ETIMEDOUT',
+    'INVALID_REST_PATH',
+    'CIRCUIT_OPEN',
+  ]);
+  const isStreamError =
+    /UND_ERR_SOCKET|ECONNRESET|PREMATURE_CLOSE|TRANSPORT_ERROR|ERR_SSL|EPIPE/i.test(errCode) ||
+    /closed|reset|terminated|premature|aborted|hang up|socket/i.test(errMsg);
+  assert(
+    !nonStreamCodes.has(errCode) &&
+      !/TLS|fingerprint|ECONNREFUSED|timed out/i.test(errMsg) &&
+      isStreamError,
+    `Expected mid-stream socket/stream abort error, got code=${errCode} message=${errMsg}`
+  );
+}
+
 async function runFault4MidStreamTcpAbort(MockRouterOsServer) {
   const mock = new MockRouterOsServer({ identity: 'chaos-cert-donor' });
   await mock.start();
   const certPem = fs.readFileSync(mock.caCertPath, 'utf8');
   const keyPem = fs.readFileSync(path.join(path.dirname(mock.caCertPath), 'key.pem'), 'utf8');
+  let servedPartial = false;
   const abortServer = tls.createServer({ key: keyPem, cert: certPem }, (socket) => {
     socket.once('data', () => {
+      servedPartial = true;
       socket.write(
         'HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4096\r\n\r\n{"partial":'
       );
@@ -187,17 +214,13 @@ async function runFault4MidStreamTcpAbort(MockRouterOsServer) {
     { connectMs: 1000, standardMs: 1500 }
   );
   try {
-    let caught = false;
+    let caughtErr = null;
     try {
       await client.get('system/identity');
     } catch (err) {
-      caught = true;
-      assert(
-        !String(err?.message ?? '').includes('fake-chaos-password-04'),
-        'Mid-stream abort error leaked password'
-      );
+      caughtErr = err;
     }
-    assert(caught, 'Mid-stream TCP abort must reject cleanly');
+    assertMidStreamAbortError(caughtErr, servedPartial);
     console.log('PASS [Chaos-4] Mid-stream TCP abort rejected cleanly without hanging or leaking');
   } finally {
     await client.close();

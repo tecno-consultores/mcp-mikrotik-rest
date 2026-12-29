@@ -81,9 +81,11 @@ describe('Real socket timeout enforcement (MikrotikRestClient, safeExternalFetch
   });
 
   it('aborts hanging external HTTP endpoint within safeExternalFetch timeoutMs', async () => {
+    let serverReceived = false;
     const timers = new Set<NodeJS.Timeout>();
     const sockets = new Set<net.Socket>();
     const server = http.createServer((_req, res) => {
+      serverReceived = true;
       const timer = setTimeout(() => {
         timers.delete(timer);
         if (!res.writableEnded && !res.destroyed) {
@@ -112,16 +114,23 @@ describe('Real socket timeout enforcement (MikrotikRestClient, safeExternalFetch
     await expect(
       safeExternalFetch(new URL(`http://127.0.0.1:${addr.port}/slow`), { timeoutMs: 150 })
     ).rejects.toThrow(/blocked private\/reserved IP/);
+    expect(serverReceived).toBe(false);
 
     // With explicit test dnsLookupFn stub, real local socket is opened and aborted at timeoutMs
     const t0 = Date.now();
-    await expect(
-      safeExternalFetch(new URL(`http://127.0.0.1:${addr.port}/slow`), {
+    let caughtErr: unknown;
+    try {
+      await safeExternalFetch(new URL(`http://127.0.0.1:${addr.port}/slow`), {
         timeoutMs: 150,
         dnsLookupFn: async () => [{ address: '93.184.216.34' }],
-      })
-    ).rejects.toThrow();
+      });
+    } catch (err) {
+      caughtErr = err;
+    }
     const elapsed = Date.now() - t0;
+    expect(serverReceived).toBe(true);
+    expect(caughtErr).toBeDefined();
+    expect((caughtErr as { name?: string }).name).toBe('AbortError');
     expect(elapsed).toBeGreaterThanOrEqual(120);
     expect(elapsed).toBeLessThan(750);
   });

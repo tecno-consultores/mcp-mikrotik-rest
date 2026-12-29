@@ -323,7 +323,7 @@ describe('Mutation kill pass: uiWidgets exact markup & logic contracts', () => {
     ]);
     expect(allOfflineHtml).toContain('Routers Evaluated: 1 | Average CIS Score: 0%');
     expect(allOfflineHtml).toContain('Error: unreachable');
-    expect(allOfflineHtml).toContain('All evaluated CIS directives passed.');
+    expect(allOfflineHtml).toContain('No routers audited (0 online routers in scope).');
     expect(allOfflineHtml).not.toContain('data-total=');
 
     const emptyScorecard = renderCisScorecardWidgetHtml([]);
@@ -1688,7 +1688,8 @@ describe('Mutation kill pass: changeBlueprints validators & exact error diagnost
     expect(isValidHostname('a')).toBe(true);
     expect(isValidHostname('a'.repeat(63))).toBe(true);
     expect(isValidHostname('a'.repeat(64))).toBe(false);
-    expect(isValidNonLoopbackSyslogTarget(' 10.20.30.40 ')).toBe(true);
+    expect(isValidNonLoopbackSyslogTarget(' 10.20.30.40 ')).toBe(false);
+    expect(isValidNonLoopbackSyslogTarget('10.20.30.40')).toBe(true);
     expect(isValidNonLoopbackSyslogTarget('::ffff:127.0.0.1')).toBe(false);
     expect(isValidNonLoopbackSyslogTarget('LOCALHOST')).toBe(false);
     expect(isValidNonLoopbackSyslogTarget('0.0.0.0')).toBe(false);

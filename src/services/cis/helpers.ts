@@ -74,21 +74,35 @@ export function makeFinding(
   return finding;
 }
 
+const POLICY_HINT = 'Grant RouterOS policy "read,policy,rest-api" to evaluate this directive.';
+
+function isInsufficientPolicyError(err: unknown): err is MikrotikRestError {
+  return (
+    err instanceof MikrotikRestError && (err.status === 403 || err.code === 'INSUFFICIENT_POLICY')
+  );
+}
+
 export function makeFailClosedFinding(meta: CisDirectiveMeta, err: unknown): CisDirectiveFinding {
-  const isForbidden = err instanceof MikrotikRestError && err.status === 403;
-  const reason = isForbidden
-    ? `INSUFFICIENT_POLICY: HTTP 403 querying RouterOS menu (${redactErrorMessage(err)})`
-    : `ERROR_FAIL_CLOSED: ${redactErrorMessage(err)}`;
-  const remediation = isForbidden
-    ? `${meta.remediation} Grant RouterOS policy "read,policy,rest-api" to evaluate this directive.`
-    : meta.remediation;
+  const errMsg = redactErrorMessage(err);
+  if (isInsufficientPolicyError(err)) {
+    const httpPart = err.status !== undefined ? `HTTP ${err.status}` : 'policy denied';
+    return {
+      id: meta.id,
+      category: meta.category,
+      title: meta.title,
+      status: 'FAIL_CLOSED',
+      reason: `INSUFFICIENT_POLICY: ${httpPart} querying RouterOS menu (${errMsg})`,
+      remediation: `${meta.remediation} ${POLICY_HINT}`,
+      evidence: [],
+    };
+  }
   return {
     id: meta.id,
     category: meta.category,
     title: meta.title,
     status: 'FAIL_CLOSED',
-    reason,
-    remediation,
+    reason: `ERROR_FAIL_CLOSED: ${errMsg}`,
+    remediation: meta.remediation,
     evidence: [],
   };
 }
@@ -148,4 +162,33 @@ export function hasNonEmptyRestriction(value: unknown): boolean {
 export function readStr(row: Record<string, unknown>, key: string): string {
   const val = row[key];
   return typeof val === 'string' ? val.trim() : '';
+}
+
+function isEmptyAttrValue(value: unknown): boolean {
+  return typeof value === 'string' && value.trim().length === 0;
+}
+
+function shouldAssignMergedAttr(
+  target: Record<string, unknown>,
+  key: string,
+  value: unknown
+): boolean {
+  if (value === undefined || value === null) {
+    return false;
+  }
+  return !isEmptyAttrValue(value) || !Object.hasOwn(target, key);
+}
+
+export function mergeNonEmptyAttrs(
+  target: Record<string, unknown>,
+  source: Record<string, unknown> | undefined
+): void {
+  if (!source) {
+    return;
+  }
+  for (const [key, value] of Object.entries(source)) {
+    if (shouldAssignMergedAttr(target, key, value)) {
+      target[key] = value;
+    }
+  }
 }

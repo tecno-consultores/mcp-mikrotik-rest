@@ -114,11 +114,28 @@ function resolveInitialEthSpeed(eth: Record<string, unknown> | undefined): strin
     : strOrFallback(eth.speed, 'unknown');
 }
 
-function detectDuplexAnomaly(eth: Record<string, unknown> | undefined, running: boolean): string[] {
-  if (!running || !eth || !Object.hasOwn(eth, 'full-duplex')) {
+function resolveEffectiveFullDuplex(
+  eth: Record<string, unknown> | undefined,
+  liveFullDuplex?: boolean
+): boolean | undefined {
+  if (liveFullDuplex !== undefined) {
+    return liveFullDuplex;
+  }
+  if (!eth || !Object.hasOwn(eth, 'full-duplex')) {
+    return undefined;
+  }
+  return parseRouterOsBool(eth['full-duplex']);
+}
+
+function detectDuplexAnomaly(
+  eth: Record<string, unknown> | undefined,
+  running: boolean,
+  liveFullDuplex?: boolean
+): string[] {
+  if (!running) {
     return [];
   }
-  return parseRouterOsBool(eth['full-duplex']) ? [] : ['HALF_DUPLEX'];
+  return resolveEffectiveFullDuplex(eth, liveFullDuplex) === false ? ['HALF_DUPLEX'] : [];
 }
 
 function mergeInterfaceRow(
@@ -275,20 +292,40 @@ function filterByRequestedNames(
   return rows.filter((r) => typeof r.name === 'string' && allowed.has(r.name));
 }
 
+interface EthernetMonitorSample {
+  readonly rate: string | undefined;
+  readonly fullDuplex: boolean | undefined;
+}
+
+function strOrUndefined(val: unknown): string | undefined {
+  return typeof val === 'string' && val.length > 0 ? val : undefined;
+}
+
+function parseOptionalDuplex(row: Record<string, unknown>): boolean | undefined {
+  if (!Object.hasOwn(row, 'full-duplex') || row['full-duplex'] === '') {
+    return undefined;
+  }
+  return parseRouterOsBool(row['full-duplex']);
+}
+
 function extractValidRateEntry(
   row: Record<string, unknown>,
   fallbackName: string | undefined
-): readonly [string, string] | null {
+): readonly [string, EthernetMonitorSample] | null {
   const name = resolveRowName(row, fallbackName);
-  const rate = strOrFallback(row.rate, '');
-  return name !== undefined && rate.length > 0 ? [name, rate] : null;
+  const rate = strOrUndefined(row.rate);
+  const fullDuplex = parseOptionalDuplex(row);
+  if (name === undefined || (rate === undefined && fullDuplex === undefined)) {
+    return null;
+  }
+  return [name, { rate, fullDuplex }];
 }
 
 function indexRatesByName(
   rows: readonly Record<string, unknown>[],
   names: readonly string[]
-): Map<string, string> {
-  const rates = new Map<string, string>();
+): Map<string, EthernetMonitorSample> {
+  const rates = new Map<string, EthernetMonitorSample>();
   for (let i = 0; i < rows.length; i += 1) {
     const entry = extractValidRateEntry(rows[i]!, names[i]);
     if (entry !== null) {
@@ -301,7 +338,7 @@ function indexRatesByName(
 async function batchSampleEthernetRatesChunk(
   client: MikrotikRestClient,
   chunk: readonly string[]
-): Promise<Map<string, string>> {
+): Promise<Map<string, EthernetMonitorSample>> {
   try {
     const res = await client.postCommand<Record<string, unknown>[]>('interface/ethernet/monitor', {
       numbers: chunk.join(','),
@@ -316,8 +353,8 @@ async function batchSampleEthernetRatesChunk(
 async function batchSampleEthernetRates(
   client: MikrotikRestClient,
   names: readonly string[]
-): Promise<Map<string, string>> {
-  const combined = new Map<string, string>();
+): Promise<Map<string, EthernetMonitorSample>> {
+  const combined = new Map<string, EthernetMonitorSample>();
   for (let i = 0; i < names.length; i += 32) {
     const partial = await batchSampleEthernetRatesChunk(client, names.slice(i, i + 32));
     for (const [k, v] of partial.entries()) {
@@ -327,17 +364,32 @@ async function batchSampleEthernetRates(
   return combined;
 }
 
+function reconcileDuplexAnomalies(
+  anomalies: readonly string[],
+  running: boolean,
+  liveFullDuplex: boolean | undefined
+): readonly string[] {
+  if (liveFullDuplex === undefined) {
+    return anomalies;
+  }
+  const withoutDuplex = anomalies.filter((a) => a !== 'HALF_DUPLEX');
+  return [...withoutDuplex, ...detectDuplexAnomaly(undefined, running, liveFullDuplex)];
+}
+
 function applyNegotiatedRate(
   item: InterfaceL1Summary,
-  rate: string | undefined
+  sample: EthernetMonitorSample | undefined
 ): InterfaceL1Summary {
-  if (!rate) {
+  if (!sample) {
     return item;
   }
+  const nextSpeed = sample.rate ?? item.speed;
+  const speedAnomalies = sample.rate ? detectSpeedAnomaly(sample.rate, item.running) : [];
+  const withDuplex = reconcileDuplexAnomalies(item.anomalies, item.running, sample.fullDuplex);
   return {
     ...item,
-    speed: rate,
-    anomalies: [...item.anomalies, ...detectSpeedAnomaly(rate, item.running)],
+    speed: nextSpeed,
+    anomalies: [...withDuplex, ...speedAnomalies],
   };
 }
 

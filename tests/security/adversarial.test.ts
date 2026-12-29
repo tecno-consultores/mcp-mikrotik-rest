@@ -87,8 +87,8 @@ describe('Adversarial Security Suite', () => {
     }
   });
 
-  it('enforces 11 high-cardinality anti-OOM tables cap <= 100, required filters, and recursive redaction', () => {
-    expect(HIGH_CARDINALITY_TABLES.size).toBe(11);
+  it('enforces 13 high-cardinality anti-OOM tables cap <= 100, required filters, and recursive redaction', () => {
+    expect(HIGH_CARDINALITY_TABLES.size).toBe(13);
     for (const table of HIGH_CARDINALITY_TABLES) {
       const policy = evaluateHighCardinalityPolicy(table, { active: 'true' }, 999);
       expect(policy.highCardinality).toBe(true);

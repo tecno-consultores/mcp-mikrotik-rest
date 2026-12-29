@@ -31,6 +31,7 @@ import {
   verifyPinnedFingerprint,
 } from '../../src/mikrotik/client.js';
 import {
+  HIGH_CARDINALITY_TABLES,
   applyRowCapAndRedact,
   assertReadonlyPathAllowed,
   evaluateHighCardinalityPolicy,
@@ -141,6 +142,39 @@ function createLocalStreamFetch(port: number, dispatcher: Agent): typeof fetch {
     });
     return res;
   };
+}
+
+function postHttpJsonWithHost(
+  port: number,
+  hostHeader: string,
+  headers: Record<string, string>,
+  body: Record<string, unknown>
+): Promise<{ readonly status: number; readonly body: string }> {
+  const payload = JSON.stringify(body);
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        path: '/mcp',
+        method: 'POST',
+        headers: {
+          host: hostHeader,
+          ...headers,
+          'content-length': Buffer.byteLength(payload),
+        },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () =>
+          resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') })
+        );
+      }
+    );
+    req.on('error', reject);
+    req.end(payload);
+  });
 }
 
 function scheduleAbortOnFinish(
@@ -630,7 +664,8 @@ describe('Wave 1 P0 Security, Runtime & CLI Real-World Contracts (REQ-301..REQ-3
     const corpSrv = await startStatelessHttpMcpServer(corpBundle, 0, corpPublicEnv);
     closables.push(corpSrv);
 
-    const corpGoodOrigin = await fetch(`http://127.0.0.1:${corpSrv.port}/mcp`, {
+    // REQ-204: loopback Host is rejected when MCP_HTTP_PUBLIC_URL is set without MCP_HTTP_ALLOWED_HOSTS
+    const corpLoopbackHost = await fetch(`http://127.0.0.1:${corpSrv.port}/mcp`, {
       method: 'POST',
       headers: {
         Origin: 'https://mcp.corp.example:8443',
@@ -638,8 +673,21 @@ describe('Wave 1 P0 Security, Runtime & CLI Real-World Contracts (REQ-301..REQ-3
         'Content-Type': 'application/json',
         Accept: 'application/json, text/event-stream',
       },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 21, method: 'tools/list', params: {} }),
+      body: JSON.stringify({ jsonrpc: '2.0', id: 20, method: 'tools/list', params: {} }),
     });
+    expect(corpLoopbackHost.status).toBe(400);
+
+    const corpGoodOrigin = await postHttpJsonWithHost(
+      corpSrv.port,
+      'mcp.corp.example:8443',
+      {
+        Origin: 'https://mcp.corp.example:8443',
+        Authorization: `Bearer ${'I'.repeat(40)}`,
+        'Content-Type': 'application/json',
+        Accept: 'application/json, text/event-stream',
+      },
+      { jsonrpc: '2.0', id: 21, method: 'tools/list', params: {} }
+    );
     expect(corpGoodOrigin.status).toBe(200);
 
     for (const badCorpOrigin of [
@@ -649,16 +697,17 @@ describe('Wave 1 P0 Security, Runtime & CLI Real-World Contracts (REQ-301..REQ-3
       'http://localhost:5173',
       'http://127.0.0.1:8443',
     ]) {
-      const deniedCorp = await fetch(`http://127.0.0.1:${corpSrv.port}/mcp`, {
-        method: 'POST',
-        headers: {
+      const deniedCorp = await postHttpJsonWithHost(
+        corpSrv.port,
+        'mcp.corp.example:8443',
+        {
           Origin: badCorpOrigin,
           Authorization: `Bearer ${'I'.repeat(40)}`,
           'Content-Type': 'application/json',
           Accept: 'application/json, text/event-stream',
         },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 22, method: 'tools/list', params: {} }),
-      });
+        { jsonrpc: '2.0', id: 22, method: 'tools/list', params: {} }
+      );
       expect(deniedCorp.status, `corp Origin=${badCorpOrigin}`).toBe(403);
     }
 
@@ -760,13 +809,30 @@ describe('Wave 1 P0 Security, Runtime & CLI Real-World Contracts (REQ-301..REQ-3
     });
     expect(noCtRes.status).toBe(415);
 
-    // /healthz enforces dedicated 300 req/min rate limit returning 429 on 301st probe
+    // /healthz enforces dedicated 300 req/min rate limit returning 429 + Retry-After on 301st probe
     let lastHealthzStatus = 200;
+    let lastHealthzRetryAfter: string | null = null;
     for (let i = 0; i < 301; i += 1) {
       const r = await fetch(`http://[::1]:${ahSrv.port}/healthz`, { method: 'HEAD' });
       lastHealthzStatus = r.status;
+      lastHealthzRetryAfter = r.headers.get('retry-after');
     }
     expect(lastHealthzStatus).toBe(429);
+    expect(Number(lastHealthzRetryAfter)).toBeGreaterThanOrEqual(1);
+
+    // /healthz also rate-limits 405 Method Not Allowed floods BEFORE branching on status === 200
+    const first405 = await fetch(`http://127.0.0.1:${loSrv.port}/healthz`, { method: 'POST' });
+    expect(first405.status).toBe(405);
+    expect(first405.headers.get('allow')).toBe('GET, HEAD');
+    let floodStatus = 405;
+    let floodRetryAfter: string | null = null;
+    for (let i = 1; i < 301; i += 1) {
+      const r = await fetch(`http://127.0.0.1:${loSrv.port}/healthz`, { method: 'POST' });
+      floodStatus = r.status;
+      floodRetryAfter = r.headers.get('retry-after');
+    }
+    expect(floodStatus).toBe(429);
+    expect(Number(floodRetryAfter)).toBeGreaterThanOrEqual(1);
 
     // mapClientTransportError preserves status/statusCode & classifies HTTP 401/403 fail-closed
     const existingRestErr = new MikrotikRestError({
@@ -847,8 +913,18 @@ describe('Wave 1 P0 Security, Runtime & CLI Real-World Contracts (REQ-301..REQ-3
     ]) {
       expect(() => assertReadonlyPathAllowed(p)).toThrow(ReadonlyGuardError);
     }
+    expect(HIGH_CARDINALITY_TABLES.size).toBe(13);
     expect(() => evaluateHighCardinalityPolicy('ip/route', undefined)).toThrow(ReadonlyGuardError);
     expect(() => evaluateHighCardinalityPolicy('ipv6/route', {})).toThrow(ReadonlyGuardError);
+    expect(() => evaluateHighCardinalityPolicy('ipv6/firewall/connection', undefined)).toThrow(
+      ReadonlyGuardError
+    );
+    expect(
+      evaluateHighCardinalityPolicy('ipv6/firewall/connection', { protocol: 'tcp' }).defaultProplist
+    ).toContain('src-address');
+    expect(
+      evaluateHighCardinalityPolicy('ipv6/firewall/address-list', undefined).defaultProplist
+    ).toContain('list');
 
     const capped = applyRowCapAndRedact(
       [{ 'bgp.communities': '65000:100', 'bgp.ext-communities': 'rt:65000:1', password: 'secret' }],
@@ -1064,13 +1140,42 @@ describe('Wave 1 P0 Security, Runtime & CLI Real-World Contracts (REQ-301..REQ-3
     expect(installAg.exitCode).toBe(0);
     expect(fs.existsSync(legacySkillDir)).toBe(false);
 
-    // 5. uninstall --client cursor does NOT delete workspace .agents/skills/mikrotik-noc-operator
+    // 5. uninstall --client cursor (both default scope & --scope workspace) preserves workspace .agents/skills/
     const wsSkillDir = path.join(dir, '.agents', 'skills', 'mikrotik-noc-operator');
     fs.mkdirSync(wsSkillDir, { recursive: true });
     fs.writeFileSync(path.join(wsSkillDir, 'SKILL.md'), 'test');
     const uninst = runUninstallCli(['--client', 'cursor'], { homeDir: symHome, cwd: dir });
     expect(uninst.exitCode).toBe(0);
     expect(fs.existsSync(wsSkillDir)).toBe(true);
+
+    const wsClientJson = runUninstallCli(['--scope', 'workspace', '--client', 'cursor', '--json'], {
+      homeDir: symHome,
+      cwd: dir,
+    });
+    expect(wsClientJson.exitCode).toBe(0);
+    expect(fs.existsSync(wsSkillDir)).toBe(true);
+    const wsClientReport = JSON.parse(wsClientJson.output) as {
+      removed_count: number;
+      warnings: string[];
+    };
+    expect(wsClientReport.removed_count).toBe(0);
+    expect(wsClientReport.warnings).toHaveLength(1);
+    expect(wsClientReport.warnings[0]).toContain('.agents/skills/');
+
+    const wsClientText = runUninstallCli(['--scope', 'workspace', '--client', 'cursor'], {
+      homeDir: symHome,
+      cwd: dir,
+    });
+    expect(wsClientText.exitCode).toBe(0);
+    expect(wsClientText.output).toContain('[warning]');
+    expect(wsClientText.output).toContain('.agents/skills/');
+
+    const wsAgents = runUninstallCli(['--scope', 'workspace', '--client', 'agents'], {
+      homeDir: symHome,
+      cwd: dir,
+    });
+    expect(wsAgents.exitCode).toBe(0);
+    expect(fs.existsSync(wsSkillDir)).toBe(false);
 
     // 6. export-compliance --fail-on-critical exits 1 on empty inventory
     const emptyExport = await runExportComplianceCli(['--fail-on-critical'], { env: {} });

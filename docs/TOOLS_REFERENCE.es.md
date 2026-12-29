@@ -13,7 +13,7 @@
 #### 1. `mikrotik_list_routers`
 
 - **Anotaciones:** `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`
-- **Parámetros:** `status_filter?: "online" | "offline"`, `role_filter?: "EDGE_BGP" | "CORE" | "BRAS" | "ACCESS" | "CAPSMAN" | "CORP"`, `tag?: string`
+- **Parámetros:** `status_filter?: "online" | "offline" | "all"`, `role_filter?: "EDGE_BGP" | "CORE" | "BRAS" | "ACCESS" | "CAPSMAN" | "CORP"`, `tag?: string`
 - **Comportamiento:** Ejecuta sondeos HTTPS concurrentes acotados (máx. concurrencia `5`) contra `/rest/system/resource` y `/rest/system/identity` sobre la flota configurada (filtrada por `ScopedPrincipal` RBAC `allowed_roles` / `allowed_tags` cuando está activo), devolviendo disponibilidad, versión de RouterOS, modelo de placa, modo TLS (`tofu_pin | ca_bundle | system_ca | insecure_lab`), instantánea del **`circuit_breaker`** por router (`CLOSED | OPEN | HALF_OPEN`) y etiquetas sin exponer credenciales jamás.
 
 #### 2. `mikrotik_get_router_health`
@@ -49,7 +49,7 @@
 #### 7. `mikrotik_query_readonly`
 
 - **Parámetros:** `router_id: string`, `ros_path: string`, `filters?: Record<string, string>`, `proplist?: string[]`, `limit?: int [1..100] (defecto 50)`, `offset?: int [>= 0] (defecto 0)`, `compact?: boolean (defecto false)`
-- **Comportamiento:** Motor universal Zero-Trust RouterOS v7 `POST /rest/<menu>/print` (más fallback solo-lectura de singletons) protegido por 5 barreras obligatorias (3x `decodeURIComponent` + NFKC, **41 rutas prohibidas**, **44 verbos mutantes + 12 prefijos**, **11** tablas anti-OOM de alta cardinalidad acotadas a `limit <= 100` con `filters` obligatorios en `ip/route`, `ipv6/route`, `routing/route` e `ip/firewall/connection`, y redacción recursiva `[REDACTED]` de 28 subcadenas preservando comunidades BGP allowlisted). Devuelve `total_available`, `offset`, `returned_count`, `has_more`, `proplist_hint` opcional en filas anchas y elimina contadores volátiles con `compact: true`.
+- **Comportamiento:** Motor universal Zero-Trust RouterOS v7 `POST /rest/<menu>/print` (más fallback solo-lectura de singletons) protegido por 5 barreras obligatorias (3x `decodeURIComponent` + NFKC, **41 rutas prohibidas**, **44 verbos mutantes + 12 prefijos**, **13** tablas anti-OOM de alta cardinalidad acotadas a `limit <= 100` con `filters` obligatorios en `ip/route`, `ipv6/route`, `routing/route` e `ip/firewall/connection`, y redacción recursiva `[REDACTED]` de 27 subcadenas + 5 tokens acotados preservando comunidades BGP allowlisted). Devuelve `total_available`, `offset`, `returned_count`, `has_more`, `proplist_hint` opcional en filas anchas y elimina contadores volátiles con `compact: true`.
 
 #### 8. `mikrotik_inspect_menu_schema`
 
@@ -189,7 +189,7 @@ Deshabilitadas y ocultas de `tools/list` salvo que `MIKROTIK_ENABLE_MUTATIONS=tr
 #### 28. `mikrotik_plan_cis_remediation`
 
 - **Parámetros:** `router_id: string`, `profile?: "all" | "base" | "isp" | "corp" (defecto "all")`, `control_ids?: string[]`, `max_steps?: int [1..10]`, `management_cidr?: string`, `mgmt_interface_list?: string`, `ntp_servers?: string[]`, `syslog_server?: string`, `syslog_port?: int [1..65535]`, `justification?: string`, `verify_ping_target?: string`, `routeros_version?: string`, `strict_schema_validation?: boolean`
-- **Comportamiento:** Requiere ambos scopes `mikrotik:audit` y `mikrotik:mutate` en modo RBAC. Ejecuta o consume una auditoría CIS (verificando `audit_report.router_id === router_id`) y compila controles auto-remediables fallidos (`CIS-1.04`, `1.06` exigiendo `management_cidr` explícito, `1.08`, `1.09`, `1.10`, `1.11`, `1.12`, `1.14`, `1.15` emitiendo 1 regla OR por tópico, `2.01..2.03` fusionados, `2.10`, `3.01`, `3.02`, `3.03`, `3.06`, `3.09`, `3.10`) en una propuesta Safe Mode multi-paso adaptada a la versión de RouterOS (`7.13–7.23` `address=` vs `>= 7.24` `available-from=`) lista para revisión y `mikrotik_apply_planned_change`, aislando limpiamente directivas protegidas/de alto riesgo — incluyendo `CIS-1.05` (`certificate`), `CIS-1.16` (`ip/firewall/filter` default input drop), `user`/`user/settings`, `system/routerboard`, `ip/ssh` y controles BGP/OSPF/SNMP/Wi-Fi/Bridge — además de `CIS-1.06` sin parámetros en `manual_only_directives`.
+- **Comportamiento:** Requiere ambos scopes `mikrotik:audit` y `mikrotik:mutate` en modo RBAC. Ejecuta internamente una auditoría CIS actualizada (mientras que el helper interno del servicio valida `audit_report.router_id === router_id` cuando se suministra un reporte programáticamente) y compila controles auto-remediables fallidos (`CIS-1.04`, `1.06` exigiendo `management_cidr` explícito, `1.08`, `1.09`, `1.10`, `1.11`, `1.12`, `1.14`, `1.15` emitiendo 1 regla OR por tópico, `2.01..2.03` fusionados, `2.10`, `3.01`, `3.02`, `3.03`, `3.06`, `3.09`, `3.10`) en una propuesta Safe Mode multi-paso adaptada a la versión de RouterOS (`7.13–7.23` `address=` vs `>= 7.24` `available-from=`) lista para revisión y `mikrotik_apply_planned_change`, aislando limpiamente directivas protegidas/de alto riesgo — incluyendo `CIS-1.05` (`certificate`), `CIS-1.16` (`ip/firewall/filter` default input drop), `user`/`user/settings`, `system/routerboard`, `ip/ssh` y controles BGP/OSPF/SNMP/Wi-Fi/Bridge — además de `CIS-1.06` sin parámetros en `manual_only_directives`.
 
 #### 29. `mikrotik_reconnect_pppoe_session`
 

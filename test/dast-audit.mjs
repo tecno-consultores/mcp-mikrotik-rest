@@ -17,8 +17,34 @@ function assert(cond, msg) {
   }
 }
 
+function writeOversizedChunks(req, isSettled) {
+  const chunk = 'B'.repeat(64 * 1024);
+  req.write('{"pad":"');
+  for (let i = 0; i < 18; i += 1) {
+    if (req.destroyed || isSettled()) break;
+    req.write(chunk);
+  }
+  if (!req.destroyed && !isSettled()) {
+    req.end('"}');
+  }
+}
+
 function sendChunkedOversizedRequest(port, token) {
   return new Promise((resolve, reject) => {
+    let settled = false;
+    let responseStatus = 0;
+    const finishResolve = (status) => {
+      if (!settled) {
+        settled = true;
+        resolve(status);
+      }
+    };
+    const finishReject = (err) => {
+      if (!settled) {
+        settled = true;
+        reject(err);
+      }
+    };
     const req = http.request(
       {
         host: '127.0.0.1',
@@ -34,23 +60,23 @@ function sendChunkedOversizedRequest(port, token) {
         },
       },
       (res) => {
+        responseStatus = res.statusCode ?? 0;
         res.resume();
-        res.once('end', () => resolve(res.statusCode ?? 0));
+        res.once('end', () => finishResolve(responseStatus));
+        res.once('close', () => {
+          if (responseStatus > 0) finishResolve(responseStatus);
+        });
       }
     );
     req.on('error', (err) => {
-      // Server may destroy socket after sending 413; treat only if no response arrived
-      reject(err);
+      // Server may destroy socket after sending 413 while chunks are still writing
+      if (responseStatus > 0) {
+        finishResolve(responseStatus);
+        return;
+      }
+      finishReject(err);
     });
-    const chunk = 'B'.repeat(64 * 1024);
-    req.write('{"pad":"');
-    for (let i = 0; i < 18; i += 1) {
-      if (req.destroyed) break;
-      req.write(chunk);
-    }
-    if (!req.destroyed) {
-      req.end('"}');
-    }
+    writeOversizedChunks(req, () => settled);
   });
 }
 
@@ -69,6 +95,51 @@ function sendRawHttpRequest(port, rawPayload) {
     socket.setTimeout(3000, () => {
       socket.destroy();
       resolve(data);
+    });
+  });
+}
+
+function sendSlowlorisDrip(port, token) {
+  const t0 = Date.now();
+  return new Promise((resolve) => {
+    let connected = false;
+    let clientTimedOut = false;
+    let closedByServer = false;
+    let resolved = false;
+    let buf = '';
+    const finish = () => {
+      if (resolved) return;
+      resolved = true;
+      resolve({ elapsed: Date.now() - t0, buf, connected, clientTimedOut, closedByServer });
+    };
+    const sock = net.createConnection({ host: '127.0.0.1', port }, () => {
+      connected = true;
+      sock.write(
+        [
+          'POST /mcp HTTP/1.1',
+          `Host: 127.0.0.1:${port}`,
+          `Authorization: Bearer ${token}`,
+          'Content-Type: application/json',
+          'Accept: application/json, text/event-stream',
+          'Content-Length: 10000',
+          '',
+          '{"',
+        ].join('\r\n')
+      );
+    });
+    sock.on('data', (c) => {
+      buf += c.toString('utf8');
+    });
+    const onServerDrop = () => {
+      closedByServer = connected && !clientTimedOut;
+      finish();
+    };
+    sock.once('close', onServerDrop);
+    sock.once('error', onServerDrop);
+    sock.setTimeout(3000, () => {
+      clientTimedOut = true;
+      sock.destroy();
+      finish();
     });
   });
 }
@@ -94,40 +165,31 @@ async function runSlowlorisProbe(token) {
   const slowSrv = await startStatelessHttpMcpServer(slowBundle, 0);
   try {
     // Send valid headers with Content-Length: 10000 but drip only 2 bytes -> server must abort at request timeout
-    const t0 = Date.now();
-    const rawResp = await new Promise((resolve) => {
-      const sock = net.createConnection({ host: '127.0.0.1', port: slowSrv.port }, () => {
-        sock.write(
-          [
-            'POST /mcp HTTP/1.1',
-            `Host: 127.0.0.1:${slowSrv.port}`,
-            `Authorization: Bearer ${token}`,
-            'Content-Type: application/json',
-            'Accept: application/json, text/event-stream',
-            'Content-Length: 10000',
-            '',
-            '{"',
-          ].join('\r\n')
-        );
-      });
-      let buf = '';
-      sock.on('data', (c) => {
-        buf += c.toString('utf8');
-      });
-      const done = () => resolve({ elapsed: Date.now() - t0, buf });
-      sock.once('close', done);
-      sock.once('error', done);
-      sock.setTimeout(3000, () => {
-        sock.destroy();
-        done();
-      });
-    });
+    const rawResp = await sendSlowlorisDrip(slowSrv.port, token);
+    const gotTimeoutHttp = rawResp.buf.includes('408') || rawResp.buf.includes('504');
+    const gotCleanServerAbort = rawResp.buf === '' && rawResp.closedByServer;
     assert(
-      rawResp.elapsed >= 150 &&
-        rawResp.elapsed < 2500 &&
-        !rawResp.buf.includes('200 OK') &&
-        (rawResp.buf.includes('504') || rawResp.buf.includes('408') || rawResp.buf === ''),
-      `Slowloris probe did not terminate cleanly in time: ${JSON.stringify(rawResp)}`
+      rawResp.connected && !rawResp.clientTimedOut,
+      `Slowloris probe failed to connect or hit client timeout: ${JSON.stringify(rawResp)}`
+    );
+    assert(
+      rawResp.elapsed >= 150 && rawResp.elapsed < 2500 && !rawResp.buf.includes('200 OK'),
+      `Slowloris probe did not terminate within timeout window: ${JSON.stringify(rawResp)}`
+    );
+    assert(
+      gotTimeoutHttp || gotCleanServerAbort,
+      `Slowloris probe returned unexpected HTTP response: ${JSON.stringify(rawResp)}`
+    );
+    // Verify immediate follow-up /healthz succeeds, confirming server stayed healthy while timing out slow client
+    const healthResp = await fetch(`http://127.0.0.1:${slowSrv.port}/healthz`);
+    assert(
+      healthResp.status === 200,
+      `Expected 200 on post-Slowloris /healthz, got ${healthResp.status}`
+    );
+    const healthJson = await healthResp.json();
+    assert(
+      healthJson?.status === 'ok',
+      `Expected ok /healthz payload after Slowloris, got ${JSON.stringify(healthJson)}`
     );
   } finally {
     await slowSrv.close();

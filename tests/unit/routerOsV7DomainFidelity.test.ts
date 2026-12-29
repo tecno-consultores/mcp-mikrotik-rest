@@ -313,8 +313,10 @@ describe('Task 6: RouterOS v7 Domain Fidelity (Normalizers, Probes, L1/QSFP, Hig
       },
     ];
 
-    expect(HIGH_CARDINALITY_TABLES.size).toBe(11);
+    expect(HIGH_CARDINALITY_TABLES.size).toBe(13);
     expect(HIGH_CARDINALITY_TABLES.has('routing/route')).toBe(true);
+    expect(HIGH_CARDINALITY_TABLES.has('ipv6/firewall/connection')).toBe(true);
+    expect(HIGH_CARDINALITY_TABLES.has('ipv6/firewall/address-list')).toBe(true);
     expect(HIGH_CARDINALITY_TABLES.has('interface/wifi/registration-table')).toBe(true);
     expect(() => assertReadonlyPathAllowed('ip/route/print')).toThrow(ReadonlyGuardError);
     expect(() => evaluateHighCardinalityPolicy('routing/route', undefined, 20)).toThrow(

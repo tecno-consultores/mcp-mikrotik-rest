@@ -327,7 +327,7 @@ EOF
   grep -Fq 'mcp-publisher validate' "${LOG_FILE}"
 }
 
-@test "publicar-mcp.sh pre-publish .tgz smoke enforces set -eu and avoids host glob breakout on *.tgz" {
+@test "publicar-mcp.sh pre-publish .tgz smoke enforces set -eu, avoids host glob breakout, and executes fail-closed checks" {
   FAKE_REPO="${TMP_DIR}/pub-pack-smoke"
   setup_valid_publish_fixture "${FAKE_REPO}"
   touch "${FAKE_REPO}/decoy-host.tgz"
@@ -354,6 +354,107 @@ EOF
   [ -f "${PACK_SH_FILE}" ]
   grep -Fq 'set -eu' "${PACK_SH_FILE}"
   grep -Fq -- '-name "*.tgz"' "${PACK_SH_FILE}"
+  grep -Eq '^[[:space:]]*test -n "\$TGZ_PATH"[[:space:]]*$' "${PACK_SH_FILE}"
+  grep -Eq '^[[:space:]]*test -n "\$SYM_VER"[[:space:]]*$' "${PACK_SH_FILE}"
   run grep -Fq 'decoy-host.tgz' "${PACK_SH_FILE}"
   [ "$status" -ne 0 ]
+
+  # Execute the exact captured pre-publish [4/5] POSIX /bin/sh smoke script against fake pnpm/tar stubs
+  PACK_WORK="${TMP_DIR}/pub-pack-work"
+  PACK_BIN="${TMP_DIR}/pub-pack-bin"
+  PACK_TMP_RECORD="${TMP_DIR}/pub-pack-tmp.txt"
+  CLI_RAN_FILE="${TMP_DIR}/pub-cli-ran.txt"
+  mkdir -p "${PACK_WORK}" "${PACK_BIN}"
+  touch "${PACK_WORK}/decoy-host.tgz"
+
+  cat >"${PACK_BIN}/pnpm" <<'EOF'
+#!/usr/bin/env bash
+if [[ "${1:-}" == "pack" && "${2:-}" == "--pack-destination" && -n "${3:-}" ]]; then
+  printf '%s' "$3" > "${PACK_TMP_RECORD}"
+  case "${PACK_MODE:-valid}" in
+    fail-pack) exit 42 ;;
+    empty-tgz) exit 0 ;;
+    *) touch "$3/pkg-3.0.0.tgz"; exit 0 ;;
+  esac
+fi
+exit 0
+EOF
+  chmod +x "${PACK_BIN}/pnpm"
+
+  cat >"${PACK_BIN}/tar" <<'EOF'
+#!/usr/bin/env bash
+dest=""
+while [[ $# -gt 0 ]]; do
+  if [[ "$1" == "-C" && $# -ge 2 ]]; then
+    dest="$2"
+    shift 2
+  else
+    shift
+  fi
+done
+mkdir -p "${dest}/package/dist" "${dest}/package/assets"
+touch "${dest}/package/assets/SKILL.md" "${dest}/package/README.md"
+if [[ "${PACK_MODE:-valid}" == "forbidden-file" ]]; then
+  touch "${dest}/package/implementacion.md"
+fi
+cat >"${dest}/package/dist/cli.js" <<'CLI'
+#!/bin/sh
+printf 'ran:%s\n' "${1:-}" >> "${CLI_RAN_FILE}"
+if [ "${1:-}" = "--version" ]; then
+  if [ "${PACK_MODE:-valid}" = "empty-version" ]; then
+    exit 0
+  fi
+  echo "3.0.0"
+  exit 0
+fi
+echo "Usage: mcp-mikrotik-rest"
+exit 0
+CLI
+chmod +x "${dest}/package/dist/cli.js"
+EOF
+  chmod +x "${PACK_BIN}/tar"
+
+  # Positive control: valid tarball passes and cleans up TMP_DIR
+  : >"${PACK_TMP_RECORD}"
+  : >"${CLI_RAN_FILE}"
+  run bash -c 'cd "$1" && env PACK_MODE="$2" PACK_TMP_RECORD="$3" CLI_RAN_FILE="$4" PATH="$5" /bin/sh "$6"' _ \
+    "${PACK_WORK}" "valid" "${PACK_TMP_RECORD}" "${CLI_RAN_FILE}" "${PACK_BIN}:${PATH}" "${PACK_SH_FILE}"
+  [ "$status" -eq 0 ]
+  [ "$output" = "3.0.0" ]
+  [ -s "${PACK_TMP_RECORD}" ]
+  [ ! -d "$(cat "${PACK_TMP_RECORD}")" ]
+
+  # (a) Failing pnpm pack exits non-zero and cleans up temp dir via EXIT trap
+  : >"${PACK_TMP_RECORD}"
+  run bash -c 'cd "$1" && env PACK_MODE="$2" PACK_TMP_RECORD="$3" CLI_RAN_FILE="$4" PATH="$5" /bin/sh "$6"' _ \
+    "${PACK_WORK}" "fail-pack" "${PACK_TMP_RECORD}" "${CLI_RAN_FILE}" "${PACK_BIN}:${PATH}" "${PACK_SH_FILE}"
+  [ "$status" -ne 0 ]
+  [ -s "${PACK_TMP_RECORD}" ]
+  [ ! -d "$(cat "${PACK_TMP_RECORD}")" ]
+
+  # (b) Missing .tgz (test -n "$TGZ_PATH") exits non-zero despite decoy-host.tgz in cwd
+  : >"${PACK_TMP_RECORD}"
+  run bash -c 'cd "$1" && env PACK_MODE="$2" PACK_TMP_RECORD="$3" CLI_RAN_FILE="$4" PATH="$5" /bin/sh "$6"' _ \
+    "${PACK_WORK}" "empty-tgz" "${PACK_TMP_RECORD}" "${CLI_RAN_FILE}" "${PACK_BIN}:${PATH}" "${PACK_SH_FILE}"
+  [ "$status" -ne 0 ]
+  [ -s "${PACK_TMP_RECORD}" ]
+  [ ! -d "$(cat "${PACK_TMP_RECORD}")" ]
+
+  # (c1) Forbidden implementacion.md fails closed before CLI execution
+  : >"${PACK_TMP_RECORD}"
+  : >"${CLI_RAN_FILE}"
+  run bash -c 'cd "$1" && env PACK_MODE="$2" PACK_TMP_RECORD="$3" CLI_RAN_FILE="$4" PATH="$5" /bin/sh "$6"' _ \
+    "${PACK_WORK}" "forbidden-file" "${PACK_TMP_RECORD}" "${CLI_RAN_FILE}" "${PACK_BIN}:${PATH}" "${PACK_SH_FILE}"
+  [ "$status" -ne 0 ]
+  [ ! -s "${CLI_RAN_FILE}" ]
+  [ ! -d "$(cat "${PACK_TMP_RECORD}")" ]
+
+  # (c2) Empty --version (test -n "$SYM_VER") fails closed non-zero
+  : >"${PACK_TMP_RECORD}"
+  : >"${CLI_RAN_FILE}"
+  run bash -c 'cd "$1" && env PACK_MODE="$2" PACK_TMP_RECORD="$3" CLI_RAN_FILE="$4" PATH="$5" /bin/sh "$6"' _ \
+    "${PACK_WORK}" "empty-version" "${PACK_TMP_RECORD}" "${CLI_RAN_FILE}" "${PACK_BIN}:${PATH}" "${PACK_SH_FILE}"
+  [ "$status" -ne 0 ]
+  grep -Fq 'ran:--version' "${CLI_RAN_FILE}"
+  [ ! -d "$(cat "${PACK_TMP_RECORD}")" ]
 }

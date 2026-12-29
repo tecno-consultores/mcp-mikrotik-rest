@@ -8,7 +8,7 @@ This guide covers three operational workflows:
 
 1. Running the **38-scenario automated live verification suite** (`scripts/live-chr-suite.mjs`, including `--self-test-mock` offline mode and real CHR lab devices covering `place-before` idempotent ordered-chain rollback, multi-step `:do {} on-error={}` + `verify_ping_target` reachable/unreachable auto-rollback, `/rest/console/inspect`, `remote_syslog_siem` RouterOS `>= 7.18` `remote-log-format`, CIS auto-remediation, SARIF 2.1.0 & RoSGrid CLI export, OTLP spans, interactive widgets, HTTP RBAC scoped tokens, compact query, and Ed25519 signed baseline tamper detection).
 2. Running the **clean-room `npmjs.org` install smoke test** (`scripts/smoke-npmjs-install.sh`) with zero local files mounted.
-3. Publishing a verified `v2.0.0` release to **npmjs** and the **Official MCP Registry** (`npmjs`-only policy; local `Dockerfile` is self-build only).
+3. Publishing a verified `v3.0.0` release to **npmjs** and the **Official MCP Registry** (`npmjs`-only policy; local `Dockerfile` is self-build only).
 
 ---
 
@@ -26,13 +26,13 @@ Expected CSV headers — both **6-column** (compact) and **10-column** (extended
 ```csv
 # 6-column format
 router_id,role,host,port,ros_user,ros_password
-r1,EDGE_BGP,10.250.3.41,443,rosgrid_agent,<lab-password>
-r5,ACCESS,10.250.3.45,443,rosgrid_agent,<lab-password>
-r6,ACCESS,10.250.3.46,443,rosgrid_agent,<lab-password>
+r1,EDGE_BGP,192.0.2.41,443,mcp_ro,<lab-password>
+r5,ACCESS,192.0.2.45,443,mcp_ro,<lab-password>
+r6,ACCESS,192.0.2.46,443,mcp_ro,<lab-password>
 
 # 10-column format (extended fleet metadata; tags accept commas or semicolons; honors allow_writes & tls_fingerprint_sha256)
 router_id,name,role,host,port,ros_user,ros_password,allow_writes,tags,tls_fingerprint_sha256
-r1,Edge BGP 01,EDGE_BGP,10.250.3.41,443,rosgrid_agent,<lab-password>,false,"edge,lab",
+r1,Edge BGP 01,EDGE_BGP,192.0.2.41,443,mcp_ro,<lab-password>,false,"edge,lab",
 ```
 
 > **Note on dynamic fleet selection:** `scripts/live-chr-suite.mjs` dynamically picks test targets from the loaded CSV roles/write flags with zero hardcoded router IDs (`r1`/`r5`/`r6`/`caps1`). Passing no writable routers emits explicit `SKIP` records for Category C mutation scenarios instead of silently skipping them.
@@ -77,13 +77,13 @@ Add `--offline-external` if the lab container has no Internet egress (skips live
 | **Config Diff**                | Consecutive `rest_snapshot` (zero false drift), baseline traversal rejection, double-lock + live `export_file`                                                                                                                                                                                                                                                                                                                                                 |
 | **Safe Mode 60s**              | Double-lock block, destructive denylist, dynamic `[D]` block, `PUT` -> non-consuming `dry_run` -> wrong code -> live apply -> replay block, `PATCH` boolean rollback (`yes`/`no`), `DELETE` rollback executed live on `/system/scheduler`, singleton `POST ip/dns/set`                                                                                                                                                                                         |
 | **Natural 30s Rollback (#30)** | **Scenario 30:** Executes real `mikrotik_apply_planned_change` with an unreachable `verify_ping_target` on the selected writable CHR, leaves the router-clock Safe Mode scheduler armed until RouterOS expires it (~30s), and verifies both automatic entry removal and scheduler self-cleanup (with guaranteed `finally` guard)                                                                                                                               |
-| **WireGuard Live**             | `interface/wireguard` + `peers` full CRUD on `r5`, `private-key === "[REDACTED]"`, `wg-import` / `show-client-config` blocked, peer `DELETE` rollback preserving writable `public-key`, interface `DELETE` rollback restoring the **exact same WireGuard keypair** live on `/system/scheduler`                                                                                                                                                                 |
+| **WireGuard Live**             | `interface/wireguard` + `peers` full CRUD on `r5`, `private-key === "[REDACTED]"`, `wg-import` / `show-client-config` blocked, peer `DELETE` rollback preserving writable `public-key`, interface `DELETE` failing closed with `SENSITIVE_ROLLBACK_BLOCKED` (refusing to serialize plaintext `private-key` into `/system/scheduler` `on-event`)                                                                                                                |
 | **Static Routes Live**         | `/ip/route` anti-OOM cap, RFC 5737 blackhole route `PUT`/`PATCH`/`DELETE` + live scheduler rollback emitting bare `blackhole` flag and stripping `immediate-gw`/`static`/`ecmp`                                                                                                                                                                                                                                                                                |
 | **Firewall ACL & Drift**       | Multi-entry `ip/firewall/address-list` + passthrough `ip/firewall/filter` rule triggering real positive drift in `mikrotik_diff_config` and cleanly returning to zero drift                                                                                                                                                                                                                                                                                    |
 | **DNS Static & Lists**         | `interface/list` + `interface/list/member` inspection and `ip/dns/static` `PUT`/`PATCH`/`DELETE` + live scheduler rollback on `r6`                                                                                                                                                                                                                                                                                                                             |
 | **Corporate Workflow**         | Live validation on `r1`, `r5`, & `caps1` of triage `total_inspected >= 4` + `alerts[]`, `dhcp_servers`/`dhcp_networks`, `bridge_vlans`, zero L2 MNDP self-loops, zero `0.0.0.0`/broadcast conntrack spikes, `wireguard_peers`, CAPsMAN `wifi_rf`, and `mtu_blackhole_detected`                                                                                                                                                                                 |
 | **Transports, npmjs & Leak**   | Spawned local `stdio`, Stateless HTTP (`401 WWW-Authenticate`/`200` + `Referrer-Policy`/OSHP), live `npx --yes @sinfallas/mcp-mikrotik-rest@latest serve --stdio` against `caps1`, raw zero-secret-leak scanner across every payload                                                                                                                                                                                                                           |
-| **v2.0.0 Hardening (#31–#38)** | Live `/rest/console/inspect` across `7.21.5`/`7.25.2` + `modern_v7`, MCP & CLI `export-compliance` SARIF/RoSGrid (`0600`), `remote_syslog_siem` (`remote-log-format=syslog` on `>= 7.18` + real UDP receiver), OTLP spans, WCAG UI widgets, idempotent `place-before` `DELETE` rollback (executed twice), 3-op LIFO `:do {} on-error={}` + reachable/unreachable `verify_ping_target`, HTTP RBAC scoped tokens, compact query, and Ed25519 `.sig` tamper guard |
+| **v3.0.0 Hardening (#31–#38)** | Live `/rest/console/inspect` across `7.21.5`/`7.25.2` + `modern_v7`, MCP & CLI `export-compliance` SARIF/RoSGrid (`0600`), `remote_syslog_siem` (`remote-log-format=syslog` on `>= 7.18` + real UDP receiver), OTLP spans, WCAG UI widgets, idempotent `place-before` `DELETE` rollback (executed twice), 3-op LIFO `:do {} on-error={}` + reachable/unreachable `verify_ping_target`, HTTP RBAC scoped tokens, compact query, and Ed25519 `.sig` tamper guard |
 
 ---
 
@@ -159,7 +159,7 @@ Releases publish exclusively as the `@sinfallas/mcp-mikrotik-rest` npm package (
 ### Release Commands (Rule Zero Local Docker)
 
 ```bash
-# 1. Dry-run full audit, lint, tests, npm pack, symlink smoke, and mcp-publisher server.json validation
+# 1. Dry-run full audit, lint, tests, pnpm pack, symlink smoke, and mcp-publisher server.json validation
 bash ./scripts/publicar-mcp.sh --dry-run --registry
 
 # 2. Live publish to npmjs.org AND Official MCP Registry (registry.modelcontextprotocol.io)

@@ -551,11 +551,20 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
     const started = await startStatelessHttpMcpServer(httpBundle, 0);
     closables.push(started);
 
-    const prmResp = await fetch(
+    // REQ-204: loopback Host is rejected when MCP_HTTP_PUBLIC_URL is set without MCP_HTTP_ALLOWED_HOSTS
+    const prmLoopbackDenied = await fetch(
       `http://127.0.0.1:${started.port}/.well-known/oauth-protected-resource`
     );
-    expect(prmResp.status).toBe(200);
-    const prmJson = (await prmResp.json()) as { resource: string };
+    expect(prmLoopbackDenied.status).toBe(400);
+
+    const prmRaw = await sendRawHttp(
+      started.port,
+      'GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: mcp.example.net\r\nConnection: close\r\n\r\n'
+    );
+    expect(prmRaw.startsWith('HTTP/1.1 200')).toBe(true);
+    const prmJson = JSON.parse(prmRaw.slice(prmRaw.indexOf('{'), prmRaw.lastIndexOf('}') + 1)) as {
+      resource: string;
+    };
     expect(prmJson.resource).toBe('https://mcp.example.net/mcp');
 
     for (const badHost of [
@@ -576,19 +585,6 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
       expect(raw.startsWith('HTTP/1.1 400')).toBe(true);
     }
 
-    // Valid IPv6 host accepted (with and without port) + missing/whitespace Host rejected
-    const v6Ok = await sendRawHttp(
-      started.port,
-      `GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: [::1]:${started.port}\r\nConnection: close\r\n\r\n`
-    );
-    expect(v6Ok.startsWith('HTTP/1.1 200')).toBe(true);
-
-    const v6NoPort = await sendRawHttp(
-      started.port,
-      'GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: [::1]\r\nConnection: close\r\n\r\n'
-    );
-    expect(v6NoPort.startsWith('HTTP/1.1 200')).toBe(true);
-
     const noHost = await sendRawHttp(
       started.port,
       'GET /.well-known/oauth-protected-resource HTTP/1.0\r\nConnection: close\r\n\r\n'
@@ -601,7 +597,7 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
     );
     expect(blankHost.startsWith('HTTP/1.1 400')).toBe(true);
 
-    // Non-public-URL loopback server rejects non-loopback Host header and honors default port override
+    // Non-public-URL loopback server accepts bracketed IPv6 Host (with/without port) and rejects external Host
     const strictLoopEnv = {
       ...baseEnv,
       MCP_HTTP_HOST: '127.0.0.1',
@@ -618,6 +614,19 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
     closables.push(strictBundle);
     const strictSrv = await startStatelessHttpMcpServer(strictBundle);
     closables.push(strictSrv);
+
+    const v6Ok = await sendRawHttp(
+      strictSrv.port,
+      `GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: [::1]:${strictSrv.port}\r\nConnection: close\r\n\r\n`
+    );
+    expect(v6Ok.startsWith('HTTP/1.1 200')).toBe(true);
+
+    const v6NoPort = await sendRawHttp(
+      strictSrv.port,
+      'GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: [::1]\r\nConnection: close\r\n\r\n'
+    );
+    expect(v6NoPort.startsWith('HTTP/1.1 200')).toBe(true);
+
     const nonLoopHost = await sendRawHttp(
       strictSrv.port,
       'GET /.well-known/oauth-protected-resource HTTP/1.1\r\nHost: evil.example\r\nConnection: close\r\n\r\n'
@@ -653,16 +662,22 @@ describe('Task 13: perFile coverage & real behavioral edge cases', () => {
     vi.spyOn(httpBundle, 'createMcpServer').mockImplementationOnce(() => {
       throw new Error('simulated internal crash');
     });
-    const crashResp = await fetch(`http://127.0.0.1:${started.port}/mcp`, {
-      method: 'POST',
-      headers: {
-        authorization: `Bearer ${token}`,
-        'content-type': 'application/json',
-        accept: 'application/json, text/event-stream',
-      },
-      body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} }),
-    });
-    expect(crashResp.status).toBe(500);
+    const crashBody = JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'tools/list', params: {} });
+    const crashRaw = await sendRawHttp(
+      started.port,
+      [
+        'POST /mcp HTTP/1.1',
+        'Host: mcp.example.net',
+        `Authorization: Bearer ${token}`,
+        'Content-Type: application/json',
+        'Accept: application/json, text/event-stream',
+        `Content-Length: ${Buffer.byteLength(crashBody)}`,
+        'Connection: close',
+        '',
+        crashBody,
+      ].join('\r\n')
+    );
+    expect(crashRaw.startsWith('HTTP/1.1 500')).toBe(true);
   });
 
   it('enforces pre-auth HTTP rate limit with 429 before Bearer authentication', async () => {

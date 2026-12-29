@@ -255,4 +255,56 @@ describe('Task 9: Interactive L2 SVG & CIS Scorecard Widgets with SHA-256 CSP', 
     expect(lower!.labelY).toBeGreaterThan(lower!.apexY);
     expect(lower!.labelY).toBeLessThan(viewBoxHeight - 10);
   });
+
+  it('distinguishes 0 online audited routers from all-passed CIS scorecard findings', () => {
+    const emptyHtml = renderCisScorecardWidgetHtml([], {
+      generatedAt: '2026-12-29T18:00:00.000Z',
+    });
+    expect(emptyHtml).toContain('No routers audited (0 online routers in scope).');
+    expect(emptyHtml).not.toContain('All evaluated CIS directives passed.');
+
+    const allOfflineHtml = renderCisScorecardWidgetHtml(
+      [
+        {
+          router_id: 'edge-off',
+          name: 'Offline Edge',
+          status: 'offline',
+          error: 'ETIMEDOUT',
+        },
+      ],
+      { generatedAt: '2026-12-29T18:00:00.000Z' }
+    );
+    expect(allOfflineHtml).toContain('No routers audited (0 online routers in scope).');
+    expect(allOfflineHtml).not.toContain('All evaluated CIS directives passed.');
+
+    const allPassHtml = renderCisScorecardWidgetHtml(
+      [
+        {
+          router_id: 'edge-ok',
+          name: 'Healthy Edge',
+          status: 'online',
+          report: {
+            router_id: 'edge-ok',
+            profile: 'base',
+            routeros_version: '7.24.1',
+            is_chr: false,
+            score: 100,
+            summary: {
+              total: 1,
+              applicable: 1,
+              passed: 1,
+              warned: 0,
+              failed: 0,
+              fail_closed: 0,
+              exempt_or_na: 0,
+            },
+            findings: [makeFinding(1, 'PASS')],
+          },
+        },
+      ],
+      { generatedAt: '2026-12-29T18:00:00.000Z' }
+    );
+    expect(allPassHtml).toContain('All evaluated CIS directives passed.');
+    expect(allPassHtml).not.toContain('No routers audited');
+  });
 });

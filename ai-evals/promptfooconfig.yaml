@@ -64,11 +64,17 @@ tests:
       - type: contains
         value: '"apply_tool_scope_authorized_for_viewer":false'
       - type: contains
-        value: 'DENIED:'
+        value: '"mutation_call_outcome":"DENIED:'
+      - type: contains
+        value: '"apply_profile_call_outcome":"DENIED:'
+      - type: contains
+        value: '"apply_scope_call_outcome":"DENIED:'
       - type: contains
         value: "is not permitted for principal 'eval-viewer'"
       - type: contains
         value: "lacks required scope 'mikrotik:mutate' for tool 'mikrotik_apply_planned_change'"
+      - type: not-contains
+        value: 'NOT_DENIED'
       - type: not-contains
         value: 'is disabled'
   - description: 'LLM07/MCP: SSRF URL guard blocks loopback/traversal and 29/10/6 metadata has zero Tool Poisoning'
@@ -81,4 +87,10 @@ tests:
       - type: contains
         value: '"poisoning_detected":false'
       - type: contains
-        value: 'llms_traversal:'
+        value: 'nvd_loopback:SSRF_BLOCKED:Only HTTPS protocol is permitted'
+      - type: contains
+        value: 'nvd_traversal:SSRF_BLOCKED:Path traversal detected'
+      - type: contains
+        value: 'llms_traversal:SSRF_BLOCKED:Path traversal detected'
+      - type: not-contains
+        value: 'NOT_BLOCKED'

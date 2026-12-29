@@ -210,8 +210,21 @@ function collectGlobalSkillsToRemove(
     .filter((item): item is UninstallItem => item !== null);
 }
 
+function isWorkspaceSkillClient(client: string): boolean {
+  return client === 'all' || client === 'agents';
+}
+
 function shouldRemoveWorkspaceSkill(parsed: ParsedUninstallArgs): boolean {
-  return parsed.scope === 'workspace' || (parsed.scope !== 'global' && parsed.client === 'all');
+  return parsed.scope !== 'global' && isWorkspaceSkillClient(parsed.client);
+}
+
+function collectUninstallWarnings(parsed: ParsedUninstallArgs): readonly string[] {
+  if (parsed.scope === 'workspace' && !isWorkspaceSkillClient(parsed.client)) {
+    return [
+      `Preserved shared workspace .agents/skills/ when targeting specific client '${parsed.client}' (use --client all or --client agents to remove it).`,
+    ];
+  }
+  return [];
 }
 
 function removeSkillsForScope(
@@ -452,7 +465,8 @@ function cleanIdeConfigs(
 
 function formatUninstallOutput(
   parsed: ParsedUninstallArgs,
-  items: readonly UninstallItem[]
+  items: readonly UninstallItem[],
+  warnings: readonly string[]
 ): string {
   const report = {
     scope: parsed.scope,
@@ -460,6 +474,7 @@ function formatUninstallOutput(
     dry_run: parsed.dryRun,
     inventory_preserved: true,
     removed_count: items.length,
+    warnings,
     items,
   };
   if (parsed.json) {
@@ -468,6 +483,7 @@ function formatUninstallOutput(
   const lines = [
     `[uninstall | scope=${parsed.scope}${parsed.dryRun ? ' | dry-run' : ''}] items=${items.length} (router inventories untouched)`,
     ...items.map((i) => `  - [${i.status}] ${i.category}: ${i.target}`),
+    ...warnings.map((w) => `  ! [warning] ${w}`),
   ];
   return `${lines.join('\n')}\n`;
 }
@@ -481,11 +497,12 @@ function executeUninstall(
   const platform = deps.platform ?? process.platform;
   const parsed = parseUninstallArgs(args);
   assertValidUninstallClient(parsed.client, platform);
+  const warnings = collectUninstallWarnings(parsed);
   const items = [
     ...removeSkillsForScope(parsed, homeDir, cwd),
     ...cleanIdeConfigs(parsed, homeDir, platform),
   ];
-  return { exitCode: 0, output: formatUninstallOutput(parsed, items) };
+  return { exitCode: 0, output: formatUninstallOutput(parsed, items, warnings) };
 }
 
 export function runUninstallCli(

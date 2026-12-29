@@ -339,7 +339,7 @@ describe('Task 7: CIS Round-Trip Auto-Remediation, 9th Blueprint remote_syslog_s
     );
   });
 
-  it('fails CIS-1.05 on expired/revoked/weak-RSA certificates, deduplicates CIS-2.10/3.02/3.03 in profile=all score, validates 9 blueprints, and normalizes .rsc headers', async () => {
+  it('fails CIS-1.05 on expired/revoked/weak-RSA certificates, maintains exact score-to-summary parity for CIS-2.10/3.02/3.03, validates 9 blueprints, and normalizes .rsc headers', async () => {
     // 1. CIS-1.05 certificate cross-check
     const mock = await startMock();
     mock.state.tables['ip/service'] = [
@@ -379,8 +379,8 @@ describe('Task 7: CIS Round-Trip Auto-Remediation, 9th Blueprint remote_syslog_s
     const weakRsaAudit = await runCisAudit(client, 'base');
     expect(weakRsaAudit.findings.find((f) => f.id === 'CIS-1.05')?.status).toBe('FAIL');
 
-    // 2. computeCisScore deduplicates CIS-2.10 overlap with CIS-3.02/3.03 in profile="all"
-    const dedupScore = computeCisScore([
+    // 2. computeCisScore enforces exact Curia OPT-B score-to-summary parity (no hidden dedup)
+    const parityScore = computeCisScore([
       {
         id: 'CIS-1.01',
         category: 'base',
@@ -418,8 +418,45 @@ describe('Task 7: CIS Round-Trip Auto-Remediation, 9th Blueprint remote_syslog_s
         evidence: [],
       },
     ]);
-    // Without dedup: 1/4 = 25%. With dedup (excluding 3.02 & 3.03 when 2.10 is present): 1/2 = 50%!
-    expect(dedupScore.score).toBe(50);
+    expect(parityScore.summary.applicable).toBe(4);
+    expect(parityScore.summary.passed).toBe(1);
+    expect(parityScore.summary.failed).toBe(3);
+    expect(parityScore.score).toBe(25);
+
+    // Regression: {CIS-2.10 PASS, CIS-3.02 FAIL, CIS-3.03 FAIL} yields 33 (1/3), < 100
+    const overlapRegression = computeCisScore([
+      {
+        id: 'CIS-2.10',
+        category: 'isp',
+        title: 't',
+        status: 'PASS',
+        reason: 'ok',
+        remediation: '',
+        evidence: [],
+      },
+      {
+        id: 'CIS-3.02',
+        category: 'corp',
+        title: 't',
+        status: 'FAIL',
+        reason: 'bad',
+        remediation: '',
+        evidence: [],
+      },
+      {
+        id: 'CIS-3.03',
+        category: 'corp',
+        title: 't',
+        status: 'FAIL',
+        reason: 'bad',
+        remediation: '',
+        evidence: [],
+      },
+    ]);
+    expect(overlapRegression.summary.applicable).toBe(3);
+    expect(overlapRegression.summary.passed).toBe(1);
+    expect(overlapRegression.summary.failed).toBe(2);
+    expect(overlapRegression.score).toBe(33);
 
     // 3. 9 Blueprints strict validation
     expect(BLUEPRINT_NAMES).toHaveLength(9);

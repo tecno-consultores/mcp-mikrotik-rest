@@ -783,6 +783,19 @@ function computeAverageCisScore(entries: readonly CisScorecardRouterEntry[]): nu
   return Math.round(total / online.length);
 }
 
+function renderCisFindingsBody(
+  entries: readonly CisScorecardRouterEntry[],
+  findingItems: readonly ActionableFindingItem[]
+): string {
+  if (findingItems.length > 0) {
+    return `${findingItems.map(renderFindingRow).join('')}<tr data-empty-filter-row hidden><td colspan="5">No matching CIS findings for current filter.</td></tr>`;
+  }
+  const hasAuditedRouter = entries.some((e) => e.status === 'online' && e.report !== undefined);
+  return hasAuditedRouter
+    ? '<tr><td colspan="5">All evaluated CIS directives passed.</td></tr>'
+    : '<tr><td colspan="5">No routers audited (0 online routers in scope).</td></tr>';
+}
+
 export function renderCisScorecardWidgetHtml(
   entries: readonly CisScorecardRouterEntry[],
   options?: WidgetRenderOptions
@@ -795,10 +808,7 @@ export function renderCisScorecardWidgetHtml(
       ? entries.map(renderScorecardRow).join('')
       : '<tr><td colspan="7">No MikroTik routers visible in current scope.</td></tr>';
   const findingItems = collectActionableFindingItems(entries);
-  const findingsBody =
-    findingItems.length > 0
-      ? `${findingItems.map(renderFindingRow).join('')}<tr data-empty-filter-row hidden><td colspan="5">No matching CIS findings for current filter.</td></tr>`
-      : '<tr><td colspan="5">All evaluated CIS directives passed.</td></tr>';
+  const findingsBody = renderCisFindingsBody(entries, findingItems);
   const body = [
     renderRefreshHeader(
       'MikroTik Fleet CIS Security Scorecard',

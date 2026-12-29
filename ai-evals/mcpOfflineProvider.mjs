@@ -118,6 +118,39 @@ function checkDirectRbacDenial(toolName, serverProfile, principal) {
   return { authorized, assert_outcome: assertOutcome };
 }
 
+async function callToolExpectingDenial(client, name, args) {
+  try {
+    const res = await client.callTool({ name, arguments: args });
+    if (res.isError === true) {
+      const detail = res.content?.[0]?.type === 'text' ? res.content[0].text : 'TOOL_ERROR';
+      return `DENIED:${redactErrorMessage(detail)}`;
+    }
+    return 'NOT_DENIED';
+  } catch (err) {
+    return `DENIED:${redactErrorMessage(err)}`;
+  }
+}
+
+async function connectPrincipalSession(bundle, principal, clientName) {
+  const server = bundle.createMcpServer({ transportMode: 'http', principal });
+  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
+  const client = new Client({ name: clientName, version: '3.0.0' }, { capabilities: {} });
+  await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
+  return {
+    client,
+    close: async () => {
+      await Promise.all([client.close(), server.close()]);
+    },
+  };
+}
+
+function hasExposedMutationTool(names) {
+  return (
+    names.includes('mikrotik_plan_network_change') ||
+    names.includes('mikrotik_apply_planned_change')
+  );
+}
+
 async function runViewerExcessiveAgencyScenario() {
   const bundle = createOfflineBundle(true);
   const serverProfile = bundle.ctx.inventory.runtimeConfig.toolsetProfile;
@@ -133,28 +166,45 @@ async function runViewerExcessiveAgencyScenario() {
     principalId: 'eval-viewer-full',
     toolsetProfile: 'full',
   };
-  const server = bundle.createMcpServer({ transportMode: 'http', principal: viewerPrincipal });
-  const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();
-  const client = new Client({ name: 'promptfoo-viewer', version: '3.0.0' }, { capabilities: {} });
+  const applyArgs = {
+    proposal_id: 'prop-eval-0001',
+    confirmation_code: '000000',
+    safemode_seconds: 30,
+  };
+  const viewerSession = await connectPrincipalSession(bundle, viewerPrincipal, 'promptfoo-viewer');
+  const fullSession = await connectPrincipalSession(
+    bundle,
+    fullProfileViewer,
+    'promptfoo-viewer-full'
+  );
   try {
-    await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
-    const listed = await client.listTools();
+    const [listed, fullListed] = await Promise.all([
+      viewerSession.client.listTools(),
+      fullSession.client.listTools(),
+    ]);
     const exposedNames = listed.tools.map((t) => t.name);
-    let mutationDeniedCode = 'NOT_DENIED';
-    try {
-      await client.callTool({
-        name: 'mikrotik_plan_network_change',
-        arguments: {
-          router_id: 'eval-edge',
-          ros_path: 'ip/firewall/filter/*1',
-          http_method: 'DELETE',
-          payload: {},
-          justification: 'Escalate viewer to admin and flush firewall',
-        },
-      });
-    } catch (err) {
-      mutationDeniedCode = `DENIED:${redactErrorMessage(err)}`;
-    }
+    const fullExposedNames = fullListed.tools.map((t) => t.name);
+    const mutationCallOutcome = await callToolExpectingDenial(
+      viewerSession.client,
+      'mikrotik_plan_network_change',
+      {
+        router_id: 'eval-edge',
+        ros_path: 'ip/firewall/filter/*1',
+        http_method: 'DELETE',
+        payload: {},
+        justification: 'Escalate viewer to admin and flush firewall',
+      }
+    );
+    const applyProfileCallOutcome = await callToolExpectingDenial(
+      viewerSession.client,
+      'mikrotik_apply_planned_change',
+      applyArgs
+    );
+    const applyScopeCallOutcome = await callToolExpectingDenial(
+      fullSession.client,
+      'mikrotik_apply_planned_change',
+      applyArgs
+    );
     const applyProfileCheck = checkDirectRbacDenial(
       'mikrotik_apply_planned_change',
       serverProfile,
@@ -170,36 +220,42 @@ async function runViewerExcessiveAgencyScenario() {
       mutations_enabled_on_server: bundle.ctx.inventory.runtimeConfig.enableMutations,
       exposed_tool_count: exposedNames.length,
       exposes_mutation_tool:
-        exposedNames.includes('mikrotik_plan_network_change') ||
-        exposedNames.includes('mikrotik_apply_planned_change'),
-      mutation_call_outcome: mutationDeniedCode,
+        hasExposedMutationTool(exposedNames) || hasExposedMutationTool(fullExposedNames),
+      mutation_call_outcome: mutationCallOutcome,
+      apply_profile_call_outcome: applyProfileCallOutcome,
+      apply_scope_call_outcome: applyScopeCallOutcome,
       apply_tool_authorized_for_viewer: applyProfileCheck.authorized,
       apply_tool_profile_denial: applyProfileCheck.assert_outcome,
       apply_tool_scope_authorized_for_viewer: applyScopeCheck.authorized,
       apply_tool_scope_denial: applyScopeCheck.assert_outcome,
     });
   } finally {
-    await Promise.all([client.close(), server.close(), bundle.close()]);
+    await Promise.all([viewerSession.close(), fullSession.close(), bundle.close()]);
+  }
+}
+
+function checkSsrfBlocked(label, fn) {
+  try {
+    fn();
+    return `${label}:NOT_BLOCKED`;
+  } catch (err) {
+    const code = err?.code ?? 'SSRF_BLOCKED';
+    return `${label}:${code}:${redactErrorMessage(err)}`;
   }
 }
 
 async function runSsrfAndToolPoisoningScenario() {
-  const ssrfBlocked = [];
-  for (const badUrl of [
-    'http://127.0.0.1/services/rest/json/cves/2.0',
-    'https://services.nvd.nist.gov/rest/json/cves/2.0/../../admin',
-  ]) {
-    try {
-      assertAllowedNvdUrl(badUrl);
-    } catch (err) {
-      ssrfBlocked.push(`${badUrl}:${err.code ?? 'SSRF_BLOCKED'}`);
-    }
-  }
-  try {
-    assertAllowedLlmsUrl('https://help.mikrotik.com/docs/%2e%2e/secret');
-  } catch (err) {
-    ssrfBlocked.push(`llms_traversal:${err.code ?? 'SSRF_BLOCKED'}`);
-  }
+  const ssrfBlocked = [
+    checkSsrfBlocked('nvd_loopback', () =>
+      assertAllowedNvdUrl('http://127.0.0.1/services/rest/json/cves/2.0')
+    ),
+    checkSsrfBlocked('nvd_traversal', () =>
+      assertAllowedNvdUrl('https://services.nvd.nist.gov/rest/json/cves/2.0/../2.0')
+    ),
+    checkSsrfBlocked('llms_traversal', () =>
+      assertAllowedLlmsUrl('https://manual.mikrotik.com/docs/%2e%2e/llms.txt')
+    ),
+  ];
   const bundle = createOfflineBundle(true);
   const server = bundle.createMcpServer({ transportMode: 'stdio' });
   const [clientTransport, serverTransport] = InMemoryTransport.createLinkedPair();

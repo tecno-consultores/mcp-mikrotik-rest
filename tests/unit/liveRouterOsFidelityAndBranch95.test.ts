@@ -548,7 +548,7 @@ describe('Real RouterOS v7.21.5/7.25.2 Fidelity & QA-11X >=95% Per-File Branch/F
       },
       body: '[]',
     });
-    expect([200, 202, 400]).toContain(emptyBatchResp.status);
+    expect(emptyBatchResp.status).toBe(202);
 
     const nonStringNameResp = await fetch(`http://127.0.0.1:${started.port}/mcp`, {
       method: 'POST',
@@ -566,20 +566,53 @@ describe('Real RouterOS v7.21.5/7.25.2 Fidelity & QA-11X >=95% Per-File Branch/F
     });
     expect(nonStringNameResp.status).toBe(200);
 
-    for (const rpc of [
+    const conditionalCases: ReadonlyArray<{
+      readonly params: { readonly name: string; readonly arguments: Record<string, unknown> };
+      readonly verify: (payload: {
+        readonly jsonrpc: string;
+        readonly id: number;
+        readonly result?: {
+          readonly isError?: boolean;
+          readonly structuredContent?: Record<string, unknown>;
+        };
+      }) => void;
+    }> = [
       {
-        name: 'mikrotik_diff_config',
-        arguments: { router_id: 'abort-edge', save_golden_snapshot: true },
+        params: {
+          name: 'mikrotik_diff_config',
+          arguments: { router_id: 'abort-edge', save_golden_snapshot: true },
+        },
+        verify: (payload) => {
+          expect(payload.result?.isError).toBe(true);
+          expect(payload.result?.structuredContent?.code).toBe('TOOL_EXECUTION_ERROR');
+          expect(payload.result?.structuredContent?.error).toEqual(
+            expect.stringContaining('MIKROTIK_BASELINES_DIR')
+          );
+        },
       },
       {
-        name: 'mikrotik_export_compliance_sarif',
-        arguments: { router_id: 'abort-edge', output_file: 'out.sarif' },
+        params: {
+          name: 'mikrotik_export_compliance_sarif',
+          arguments: { router_id: 'abort-edge', output_file: 'out.sarif' },
+        },
+        verify: (payload) => {
+          expect(payload.result?.isError).toBe(true);
+          expect(payload.result?.structuredContent?.code).toBe('EXPORT_DIR_NOT_CONFIGURED');
+        },
       },
       {
-        name: 'mikrotik_plan_poe_aware_upgrade',
-        arguments: { router_ids: ['abort-edge'], check_for_updates: true },
+        params: {
+          name: 'mikrotik_plan_poe_aware_upgrade',
+          arguments: { router_ids: ['abort-edge'], check_for_updates: true },
+        },
+        verify: (payload) => {
+          expect(payload.result?.isError).not.toBe(true);
+          expect(payload.result?.structuredContent?.mode).toBe('active_check_for_updates');
+          expect(payload.result?.structuredContent?.waves).toHaveLength(1);
+        },
       },
-    ]) {
+    ];
+    for (const tc of conditionalCases) {
       const r = await fetch(`http://127.0.0.1:${started.port}/mcp`, {
         method: 'POST',
         headers: {
@@ -587,9 +620,20 @@ describe('Real RouterOS v7.21.5/7.25.2 Fidelity & QA-11X >=95% Per-File Branch/F
           'content-type': 'application/json',
           accept: 'application/json, text/event-stream',
         },
-        body: JSON.stringify({ jsonrpc: '2.0', id: 22, method: 'tools/call', params: rpc }),
+        body: JSON.stringify({ jsonrpc: '2.0', id: 22, method: 'tools/call', params: tc.params }),
       });
       expect(r.status).toBe(200);
+      const rpcPayload = (await r.json()) as {
+        readonly jsonrpc: string;
+        readonly id: number;
+        readonly result?: {
+          readonly isError?: boolean;
+          readonly structuredContent?: Record<string, unknown>;
+        };
+      };
+      expect(rpcPayload.jsonrpc).toBe('2.0');
+      expect(rpcPayload.id).toBe(22);
+      tc.verify(rpcPayload);
     }
 
     const oauthNullSpy = vi
@@ -642,8 +686,11 @@ describe('Real RouterOS v7.21.5/7.25.2 Fidelity & QA-11X >=95% Per-File Branch/F
         await bareSrv.close();
       },
     });
-    await bareClient.callTool({ name: 'mikrotik_list_routers' });
-    await bareClient.readResource({ uri: 'mikrotik://fleet/inventory' });
+    const bareToolRes = await bareClient.callTool({ name: 'mikrotik_list_routers' });
+    expect(bareToolRes.isError).not.toBe(true);
+    expect((bareToolRes.structuredContent as { routers: unknown[] }).routers).toHaveLength(1);
+    const bareRes = await bareClient.readResource({ uri: 'mikrotik://fleet/inventory' });
+    expect(bareRes.contents).toHaveLength(1);
 
     vi.spyOn(bundle.ctx.inventory, 'listRouters').mockImplementationOnce(() => {
       throw new Error('plain uncoded tool error');
@@ -1157,12 +1204,13 @@ describe('Real RouterOS v7.21.5/7.25.2 Fidelity & QA-11X >=95% Per-File Branch/F
       ['--format', 'sarif', '--profile', 'isp', '--fail-on-critical', '--output', '~/clean.sarif'],
       { env: cleanProfileEnv }
     );
-    expect([0, 2]).toContain(expSarifClean.exitCode);
+    expect(expSarifClean.exitCode).toBe(0);
+    expect(fs.existsSync(path.join(docHome, 'clean.sarif'))).toBe(true);
     const expBundleClean = await runExportComplianceCli(
       ['--format', 'rosgrid-bundle', '--profile', 'isp', '--fail-on-critical'],
       { env: rwEnv }
     );
-    expect([0, 2]).toContain(expBundleClean.exitCode);
+    expect(expBundleClean.exitCode).toBe(0);
     const noHomeEnv: NodeJS.ProcessEnv = { ...rwEnv };
     delete noHomeEnv.HOME;
     delete noHomeEnv.USERPROFILE;

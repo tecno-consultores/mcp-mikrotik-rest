@@ -94,6 +94,16 @@ function resolveTargetOutputPath(rawPath: string, homeDir: string, cwd: string):
   return path.resolve(cwd, expanded);
 }
 
+function resolveSymlinkBoundary(homeDir: string, cwd: string, targetPath: string): string {
+  if (isPathInsideRoot(homeDir, targetPath)) {
+    return homeDir;
+  }
+  if (isPathInsideRoot(cwd, targetPath)) {
+    return cwd;
+  }
+  return path.parse(targetPath).root;
+}
+
 function executeInitInventory(
   args: readonly string[],
   deps: { readonly homeDir?: string; readonly cwd?: string }
@@ -102,7 +112,7 @@ function executeInitInventory(
   const cwd = resolveSafeRootDir(deps.cwd ?? process.cwd());
   const parsed = parseInitArgs(args, homeDir);
   const fullPath = resolveTargetOutputPath(parsed.outputPath, homeDir, cwd);
-  const boundary = isPathInsideRoot(homeDir, fullPath) ? homeDir : cwd;
+  const boundary = resolveSymlinkBoundary(homeDir, cwd, fullPath);
   return writeInventoryTemplateFile(fullPath, parsed.force, boundary);
 }
 
@@ -126,10 +136,9 @@ function writeInventoryTemplateFile(
   boundary: string
 ): CliCommandOutput {
   const parentDir = path.dirname(fullPath);
-  const checkRoot = isPathInsideRoot(boundary, fullPath) ? boundary : parentDir;
-  assertNoSymlinkSegments(checkRoot, fullPath);
+  assertNoSymlinkSegments(boundary, fullPath);
   fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
-  assertNoSymlinkSegments(checkRoot, fullPath);
+  assertNoSymlinkSegments(boundary, fullPath);
   if (fs.existsSync(fullPath) && !force) {
     return {
       exitCode: 1,

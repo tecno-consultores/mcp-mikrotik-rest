@@ -6,6 +6,7 @@ import {
   hasNonEmptyRestriction,
   isNonDynamicActive,
   makeFinding,
+  mergeNonEmptyAttrs,
   readStr,
   scrubSnmpCommunityEvidence,
 } from './helpers.js';
@@ -132,9 +133,10 @@ function resolveBgpEffective(
   const tplNames = parsedNames.length > 0 ? parsedNames : ['default'];
   const merged: Record<string, unknown> = {};
   for (const name of tplNames) {
-    Object.assign(merged, templates.get(name));
+    mergeNonEmptyAttrs(merged, templates.get(name));
   }
-  return { ...merged, ...conn };
+  mergeNonEmptyAttrs(merged, conn);
+  return merged;
 }
 
 function hasPositiveRouteLimit(conn: Record<string, unknown>): boolean {

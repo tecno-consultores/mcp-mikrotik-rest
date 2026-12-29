@@ -1,4 +1,4 @@
-Feature: MCP MikroTik REST v2.0.0 Streamable HTTP Contract, Safe Mode & Zero-Trust RBAC BDD
+Feature: MCP MikroTik REST v3.0.0 Streamable HTTP Contract, Safe Mode & Zero-Trust RBAC BDD
 
   Background:
     * def baseUrl = karate.properties['baseUrl'] || 'http://qa-bdd-sut:8080'
@@ -106,7 +106,7 @@ Feature: MCP MikroTik REST v2.0.0 Streamable HTTP Contract, Safe Mode & Zero-Tru
     And match response.bearer_methods_supported contains 'header'
     And match response.scopes_supported contains ['mikrotik:read', 'mikrotik:audit', 'mikrotik:mutate']
 
-  Scenario: Authenticated admin tools/list exposes all 29 v2.0.0 MCP tools (25 RO + 4 Mut) with outputSchema and annotations
+  Scenario: Authenticated admin tools/list exposes all 29 v3.0.0 MCP tools (25 RO + 4 Mut) with outputSchema and annotations
     Given url baseUrl + '/mcp'
     And headers mcpHeaders
     And request { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }
@@ -422,7 +422,9 @@ Feature: MCP MikroTik REST v2.0.0 Streamable HTTP Contract, Safe Mode & Zero-Tru
     When method post
     Then status 200
     And match response.error.code == -32600
-    And match response.error.message == '#string'
+    And match response.error.message contains 'not permitted'
+    And match response.error.message contains 'bdd-noc-ro'
+    And match response.error.message contains 'noc-l1'
 
     Given url baseUrl + '/mcp'
     And headers nocHeaders
@@ -430,7 +432,9 @@ Feature: MCP MikroTik REST v2.0.0 Streamable HTTP Contract, Safe Mode & Zero-Tru
     When method post
     Then status 200
     And match response.error.code == -32600
-    And match response.error.message == '#string'
+    And match response.error.message contains 'not permitted'
+    And match response.error.message contains 'bdd-noc-ro'
+    And match response.error.message contains 'noc-l1'
 
     Given url baseUrl + '/mcp'
     And headers nocHeaders
@@ -438,4 +442,6 @@ Feature: MCP MikroTik REST v2.0.0 Streamable HTTP Contract, Safe Mode & Zero-Tru
     When method post
     Then status 200
     And match response.error.code == -32600
-    And match response.error.message == '#string'
+    And match response.error.message contains 'not permitted'
+    And match response.error.message contains 'bdd-noc-ro'
+    And match response.error.message contains 'noc-l1'

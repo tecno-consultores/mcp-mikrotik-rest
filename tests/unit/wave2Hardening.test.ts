@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import * as fs from 'node:fs';
+import * as http from 'node:http';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -41,6 +42,33 @@ function makeTempDir(prefix: string): string {
   const dir = fs.mkdtempSync(path.join(os.tmpdir(), prefix));
   tempDirs.push(dir);
   return dir;
+}
+
+function postHttpWithHost(
+  port: number,
+  headers: Record<string, string>,
+  body: string
+): Promise<{ readonly status: number; readonly body: string }> {
+  return new Promise((resolve, reject) => {
+    const req = http.request(
+      {
+        host: '127.0.0.1',
+        port,
+        path: '/mcp',
+        method: 'POST',
+        headers: { ...headers, 'content-length': Buffer.byteLength(body) },
+      },
+      (res) => {
+        const chunks: Buffer[] = [];
+        res.on('data', (c: Buffer) => chunks.push(c));
+        res.on('end', () =>
+          resolve({ status: res.statusCode ?? 0, body: Buffer.concat(chunks).toString('utf8') })
+        );
+      }
+    );
+    req.on('error', reject);
+    req.end(body);
+  });
 }
 
 afterEach(() => {
@@ -397,9 +425,27 @@ describe('Wave 2 security hardening — HTTP fail-closed startup, IPv6 rate limi
     const srv = await startStatelessHttpMcpServer(b5, 0);
     try {
       fs.symlinkSync(symTarget, symAudit);
-      const res = await fetch(`http://127.0.0.1:${srv.port}/mcp`, {
+      // REQ-204: when MCP_HTTP_PUBLIC_URL is set without MCP_HTTP_ALLOWED_HOSTS, loopback Host is rejected
+      const loopbackDenied = await fetch(`http://127.0.0.1:${srv.port}/mcp`, {
         method: 'POST',
         headers: {
+          authorization: `Bearer ${token}`,
+          'content-type': 'application/json',
+          accept: 'application/json, text/event-stream',
+        },
+        body: JSON.stringify({
+          jsonrpc: '2.0',
+          id: 0,
+          method: 'tools/call',
+          params: { name: 'mikrotik_list_routers', arguments: {} },
+        }),
+      });
+      expect(loopbackDenied.status).toBe(400);
+
+      const res = await postHttpWithHost(
+        srv.port,
+        {
+          host: 'mcp.public.example',
           authorization: `Bearer ${token}`,
           'content-type': 'application/json',
           accept: 'application/json, text/event-stream',
@@ -407,36 +453,39 @@ describe('Wave 2 security hardening — HTTP fail-closed startup, IPv6 rate limi
           'x-forwarded-proto': 'https',
           traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
         },
-        body: JSON.stringify({
+        JSON.stringify({
           jsonrpc: '2.0',
           id: 1,
           method: 'tools/call',
           params: { name: 'mikrotik_list_routers', arguments: {} },
-        }),
-      });
+        })
+      );
       expect(res.status).toBe(200);
-      const resRead = await fetch(`http://127.0.0.1:${srv.port}/mcp`, {
-        method: 'POST',
-        headers: {
+      const resRead = await postHttpWithHost(
+        srv.port,
+        {
+          host: 'mcp.public.example',
           authorization: `Bearer ${token}`,
           'content-type': 'application/json',
           accept: 'application/json, text/event-stream',
           traceparent: '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01',
         },
-        body: JSON.stringify({
+        JSON.stringify({
           jsonrpc: '2.0',
           id: 2,
           method: 'resources/read',
           params: { uri: 'mikrotik://fleet/routers' },
-        }),
-      });
+        })
+      );
       expect(resRead.status).toBe(200);
     } finally {
       await srv.close();
       await b5.close();
     }
-    const reqSpan = httpSpans.find((s) => s.name === 'mcp.http.request');
     const toolSpan = httpSpans.find((s) => s.name === 'mcp.tools.call');
+    const reqSpan = httpSpans.find(
+      (s) => s.name === 'mcp.http.request' && s.spanId === toolSpan?.parentSpanId
+    );
     expect(reqSpan?.traceId).toBe('4bf92f3577b34da6a3ce929d0e0e4736');
     expect(reqSpan?.parentSpanId).toBe('00f067aa0ba902b7');
     expect(toolSpan?.traceId).toBe('4bf92f3577b34da6a3ce929d0e0e4736');

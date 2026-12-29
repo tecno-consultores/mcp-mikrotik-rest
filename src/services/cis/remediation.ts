@@ -20,6 +20,7 @@ import type { CisAuditReport } from './evaluator.js';
 import {
   getFindingFullEvidence,
   hasNonEmptyRestriction,
+  isNonDynamicActive,
   isVersionAtLeast724,
   readStr,
 } from './helpers.js';
@@ -282,13 +283,13 @@ function validateOptionalSyslogServer(raw: string | undefined): string | undefin
   if (raw === undefined) {
     return undefined;
   }
-  if (!isValidNonLoopbackSyslogTarget(raw)) {
+  if (hasControlCharacters(raw) || !isValidNonLoopbackSyslogTarget(raw)) {
     throw new SafeModeError(
       'INVALID_SYSLOG_SERVER',
       'syslogServer must be a valid non-loopback IPv4/IPv6 literal or RFC 1123 hostname.'
     );
   }
-  return raw.trim();
+  return raw;
 }
 
 function validateOptionalSyslogPort(raw: number | undefined): number {
@@ -603,13 +604,20 @@ function readExistingSyslogActionNames(finding: CisDirectiveFinding): Set<string
   return names;
 }
 
+function isReusableRemoteSyslogAction(row: Record<string, unknown>): boolean {
+  return (
+    isNonDynamicActive(row) &&
+    readStr(row, 'target').toLowerCase() === 'remote' &&
+    SYSLOG_ACTION_NAME_RE.test(readStr(row, 'name'))
+  );
+}
+
 function matchesRequestedSyslogAction(
   row: Record<string, unknown>,
   syslogServer: string,
   syslogPort: number
 ): boolean {
-  const name = readStr(row, 'name');
-  if (!SYSLOG_ACTION_NAME_RE.test(name)) {
+  if (!isReusableRemoteSyslogAction(row)) {
     return false;
   }
   const remote = readStr(row, 'remote').toLowerCase();

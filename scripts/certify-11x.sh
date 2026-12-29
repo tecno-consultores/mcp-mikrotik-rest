@@ -142,10 +142,11 @@ echo "=== QA-11X Enterprise Certification Pipeline (Rule Zero Ephemeral Docker) 
 echo "[1/12] Build, Typecheck, ESLint, Prettier & Unit/Integration Suite (perFile >=95%)..."
 compose_run qa-runner sh -c 'pnpm run build && pnpm run typecheck && pnpm run lint && pnpm run format:check && pnpm run test:unit'
 
-echo "[2/12] Offline Promptfoo/MCP Policy AI Evals ($0 dist/ provider)..."
+echo "[2/12] Offline Promptfoo/MCP Policy AI Evals (\$0 dist/ provider)..."
 compose_run qa-runner node ai-evals/run-offline-evals.mjs
 
-echo "[3/12] ShellCheck + BATS Suite..."
+echo "[3/12] Compose Config + ShellCheck + BATS Suite..."
+docker compose -f "${ROOT_DIR}/docker-compose.qa.yml" config --quiet
 compose_qa build qa-bash
 compose_run qa-bash
 

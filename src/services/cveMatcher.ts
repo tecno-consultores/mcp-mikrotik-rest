@@ -545,12 +545,14 @@ function mergeSingleLiveWithSeed(
   live: NormalizedCveRecord,
   seed: NormalizedCveRecord | undefined
 ): NormalizedCveRecord {
-  if (!seed || live.affected_ranges.length > 0) {
+  if (!seed) {
     return live;
   }
+  const affectedRanges =
+    live.affected_ranges.length > 0 ? live.affected_ranges : seed.affected_ranges;
   return {
     ...live,
-    affected_ranges: seed.affected_ranges,
+    affected_ranges: affectedRanges,
     ...resolveCvssFallback(live, seed),
   };
 }
@@ -573,11 +575,12 @@ async function fetchLiveNvdCves(options: {
   readonly fetchFn?: typeof fetch;
 }): Promise<readonly NormalizedCveRecord[]> {
   const collected: NormalizedCveRecord[] = [];
+  let startIndex = 0;
   for (let page = 0; page < MAX_NVD_PAGES; page += 1) {
-    const startIndex = page * NVD_PAGE_SIZE;
     const { records, rawCount, totalResults } = await fetchNvdPage(startIndex, options);
     collected.push(...records);
-    if (rawCount === 0 || startIndex + NVD_PAGE_SIZE >= totalResults) {
+    startIndex += rawCount;
+    if (rawCount === 0 || startIndex >= totalResults) {
       break;
     }
   }
@@ -602,6 +605,7 @@ async function fetchAndCacheLiveFeed(options: {
       options.cache.set(merged);
       return { source: 'nvd_live', records: merged };
     }
+    options.cache.markFailure();
   } catch {
     options.cache.markFailure();
   }

@@ -35,9 +35,9 @@
 
 1. **Lista blanca de métodos:** solo `GET` y `POST` hacia `/print`.
 2. **Normalización de ruta (3x `decodeURIComponent` + NFKC):** bloquea `..`, barras codificadas (`%2f`, `%5c`), bytes NUL, caracteres de control e inyección de query.
-3. **Denylist de **41** rutas sensibles/DoS:** bloquea `/user`, `/user-manager`, `/certificate`, `/file`, `/snmp/community`, `/container/envs`, `/ip/ipsec/key`, `/ip/ipsec/identity`, `/ip/ipsec/installed-sa`, `/ppp/secret`, `/radius`, `/ip/hotspot/user`, `/interface/wifi/security`, `/interface/wireless/security-profiles`, `/system/backup`, `/system/script`, `/system/scheduler`, `/system/console`, `/console`, `/tool/fetch`, `/tool/bandwidth-test`, `/tool/flood-ping`, etc. (Las auditorías dedicadas de ciclo de vida TLS `/certificate` y `/rest/console/inspect` usan consultas `.proplist`/`syntax` estrictas sin claves privadas ni exposición de `/console` en consultas genéricas.)
+3. **Denylist de rutas sensibles/DoS:** bloquea **41** rutas sensibles/DoS incluyendo `/user`, `/user-manager`, `/certificate`, `/file`, `/snmp/community`, `/container/envs`, `/ip/ipsec/key`, `/ip/ipsec/identity`, `/ip/ipsec/installed-sa`, `/ppp/secret`, `/radius`, `/ip/hotspot/user`, `/interface/wifi/security`, `/interface/wireless/security-profiles`, `/system/backup`, `/system/script`, `/system/scheduler`, `/system/console`, `/console`, `/tool/fetch`, `/tool/bandwidth-test`, `/tool/flood-ping`, etc. (Las auditorías dedicadas de ciclo de vida TLS `/certificate` y `/rest/console/inspect` usan consultas `.proplist`/`syntax` estrictas sin claves privadas ni exposición de `/console` en consultas genéricas.)
 4. **Denylist de verbos mutantes:** bloquea **44** verbos mutantes exactos (incluyendo `wg-import`, `show-client-config`, `move`, `unset`, `delete`, `create`, `restore`, `power-cycle`, `blink`, `comment`, `wol`) y **12** prefijos mutantes en cualquier segmento de la ruta.
-5. **Tope de respuesta de `5 MiB` y barrera anti-OOM en 11 tablas de alta cardinalidad** (`limit <= 100`, protegido contra `NaN`, exigiendo `filters` en `ip/route`, `ipv6/route`, `routing/route` e `ip/firewall/connection`), más paginación `offset` y modo `compact: true`.
+5. **Tope de respuesta de `5 MiB` y barrera anti-OOM:** limita cada respuesta HTTP a `5 MiB` e impone `limit <= 100` en **13** tablas de alta cardinalidad (protegido contra `NaN`, exigiendo `filters` en `ip/route`, `ipv6/route`, `routing/route` e `ip/firewall/connection`), más paginación `offset` y modo `compact: true`.
 
 ### 4. Doble Candado, Safe Mode 60s Multi-Paso y Aprobación Humana Adaptable
 
@@ -58,7 +58,7 @@ El motor **Safe Mode 60s** (`safemode_seconds: 10..300`, defecto `60`, operació
 
 ### 5. Redacción Recursiva, Widgets Anti-XSS, CIS Fail-Closed y OTLP/SARIF Cero-Secretos
 
-- Toda salida de tools, recursos, logs (redactados **antes** de `search_text` para cerrar oráculos de existencia de secretos), exportaciones de cumplimiento, spans OTLP y errores (incluyendo `err.cause` y grafos DAG) pasa por `src/security/redactor.ts`, redactando **28** subcadenas secretas normalizadas (con separación `camelCase -> snake_case`, enmascarado de `Buffer`/`Uint8Array`, claves PEM, `Cookie`/`Set-Cookie` y credenciales URL con cualquier esquema incluso con `@`), preservando únicamente comunidades BGP allowlisted en Looking Glass y metadatos no secretos de política CIS.
+- Toda salida de tools, recursos, logs (redactados **antes** de `search_text` para cerrar oráculos de existencia de secretos), exportaciones de cumplimiento, spans OTLP y errores (incluyendo `err.cause` y grafos DAG) pasa por `src/security/redactor.ts`, redactando **27** subcadenas secretas normalizadas más **5** tokens secretos acotados (`cak`, `cookie`, `set_cookie`, `pass`, `passwd`) (con separación `camelCase -> snake_case`, enmascarado de `Buffer`/`Uint8Array`, claves PEM, `Cookie`/`Set-Cookie` y credenciales URL con cualquier esquema incluso con `@`), preservando únicamente comunidades BGP allowlisted en Looking Glass y metadatos no secretos de política CIS.
 - Los widgets interactivos (`mikrotik://ui/topology-l2`, `mikrotik://ui/cis-scorecard`) aplican CSP estricta SHA-256 (`default-src 'none'; base-uri 'none'; form-action 'none'; style-src 'unsafe-inline'; img-src data:; script-src 'sha256-...'`) y escape HTML/SVG (`& < > " '`) sobre cada cadena procedente del router para prevenir XSS almacenado, validado en Chromium headless + `axe-core` incluyendo `iframe sandbox="allow-scripts"`.
 - El motor CIS de 36 directivas falla cerrado (`FAIL_CLOSED`) ante HTTP `403` o errores en `/certificate/print` (`CIS-1.05`) y `/routing/bgp/template` (`CIS-2.05`/`2.06`), marca `FAIL` cuando un servicio TLS referencia un certificado ausente, y `mikrotik_plan_cis_remediation` separa menús protegidos (`user`, `certificate`, `routerboard`, `ip/ssh`) en `manual_only_directives`.
 - Las exportaciones de cumplimiento (`mikrotik_export_compliance_sarif` y CLI `export-compliance`, con salida `2` bajo `--fail-on-critical` ante routers `offline`/`error`/`FAIL_CLOSED`) escriben **SARIF 2.1.0** o **RoSGrid Federation Bundle v1** estrictamente en local (`0600`, solo `.sarif`/`.json`, digest SHA-256) con **cero push HTTP saliente** hacia backends externos.
@@ -78,7 +78,15 @@ El motor **Safe Mode 60s** (`safemode_seconds: 10..300`, defecto `60`, operació
 
 ## Reporte de Vulnerabilidades
 
-**No** abras issues públicos en GitHub para reportar vulnerabilidades de seguridad. Repórtalas de forma privada en:
+**No** abras issues públicos en GitHub para reportar vulnerabilidades de seguridad.
+
+Reporta sospechas de vulnerabilidades de forma privada mediante GitHub Security Advisories en:
 `https://github.com/tecno-consultores/mcp-mikrotik-rest/security/advisories/new`
 
-Respondemos en menos de 48 horas y coordinamos corrección antes de la divulgación pública.
+Incluye:
+
+- Versión afectada y versión de RouterOS
+- Pasos de reproducción o prueba de concepto
+- Comportamiento esperado frente al comportamiento real de la frontera de seguridad
+
+Confirmamos la recepción en menos de 48 horas y coordinamos la corrección y el aviso antes de la divulgación pública.

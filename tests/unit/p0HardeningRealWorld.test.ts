@@ -437,10 +437,10 @@ describe('Wave 1 P0 Real-World Security, Timeout, CLI & CVE Hardening', () => {
         fetchFn: async (u) => {
           const urlStr = typeof u === 'string' ? u : '';
           seenUrls.push(urlStr);
-          const id = urlStr.includes('startIndex=200') ? 'CVE-2026-PAGE2' : 'CVE-2026-PAGE1';
+          const id = urlStr.includes('startIndex=1') ? 'CVE-2026-PAGE2' : 'CVE-2026-PAGE1';
           return new Response(
             JSON.stringify({
-              totalResults: 250,
+              totalResults: 2,
               vulnerabilities: [
                 {
                   cve: {

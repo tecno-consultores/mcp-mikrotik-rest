@@ -543,6 +543,8 @@ const BASE64_ED25519_RE = /^[A-Za-z0-9+/]{86}(?:==)?$/;
 interface BaselineIntegrityOptions {
   readonly expectedSha256?: string;
   readonly pubkeyPath?: string;
+  readonly allowSymlinks?: boolean;
+  readonly skipPermsCheck?: boolean;
 }
 
 interface LoadedBaseline {
@@ -680,10 +682,15 @@ function parseEd25519PublicKeyPem(pemText: string, pubkeyPath: string): crypto.K
   return key;
 }
 
-function loadEd25519PublicKey(pubkeyPath: string): crypto.KeyObject {
+function loadEd25519PublicKey(
+  pubkeyPath: string,
+  readOpts: BaselineIntegrityOptions
+): crypto.KeyObject {
   const pem = readFileSecureBufferSync(pubkeyPath, {
     label: 'baseline Ed25519 public key',
+    allowSymlinks: readOpts.allowSymlinks === true,
     forbiddenModeMask: 0o022,
+    skipPermsCheck: readOpts.skipPermsCheck === true,
     makeError: (message) => new BaselineIntegrityError('BASELINE_SIGNATURE_INVALID', message),
   }).toString('utf8');
   return parseEd25519PublicKeyPem(pem, pubkeyPath);
@@ -730,12 +737,12 @@ function readSignatureBytes(sigPath: string): Buffer {
 function verifyBaselineEd25519Signature(
   baselinePath: string,
   baselineBytes: Buffer,
-  pubkeyPath: string | undefined
+  integrityOptions: BaselineIntegrityOptions
 ): boolean {
-  if (!pubkeyPath) {
+  if (!integrityOptions.pubkeyPath) {
     return false;
   }
-  const publicKey = loadEd25519PublicKey(pubkeyPath);
+  const publicKey = loadEd25519PublicKey(integrityOptions.pubkeyPath, integrityOptions);
   const sigBytes = readSignatureBytes(`${baselinePath}.sig`);
   if (!crypto.verify(null, baselineBytes, publicKey, sigBytes)) {
     throw new BaselineIntegrityError(
@@ -953,6 +960,8 @@ function resolveIntegrityOptions(
   return {
     ...(expectedSha256 !== undefined ? { expectedSha256 } : {}),
     ...(pubkeyPath !== undefined ? { pubkeyPath } : {}),
+    allowSymlinks: inventory.runtimeConfig.allowSymlinks,
+    skipPermsCheck: inventory.runtimeConfig.skipPermsCheck,
   };
 }
 
@@ -971,11 +980,7 @@ function loadBaselineFile(
   });
   const sha256 = crypto.createHash('sha256').update(rawBytes).digest('hex');
   const sha256Verified = verifyBaselineSha256(safePath, sha256, integrityOptions.expectedSha256);
-  const signatureVerified = verifyBaselineEd25519Signature(
-    safePath,
-    rawBytes,
-    integrityOptions.pubkeyPath
-  );
+  const signatureVerified = verifyBaselineEd25519Signature(safePath, rawBytes, integrityOptions);
   return {
     path: safePath,
     content: stripVolatileExportHeaders(rawBytes.toString('utf8')),

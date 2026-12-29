@@ -19,6 +19,7 @@ import {
 import { PACKAGE_NAME, PACKAGE_VERSION } from '../utils/version.js';
 import { auditRouterCertificates, type CertificateLifecycleFinding } from './certLifecycle.js';
 import { runCisAudit, type CisAuditReport } from './cis/evaluator.js';
+import { CIS_METADATA_ALLOWLIST } from './cis/helpers.js';
 import type { CisDirectiveFinding, CisProfile } from './cis/types.js';
 import {
   CveFeedCache,
@@ -813,7 +814,10 @@ function buildSarifDocument(
       },
     ],
   };
-  return { document: redactSecrets(rawDoc), findingsCount: results.length };
+  return {
+    document: redactSecrets(rawDoc, { allowlistKeys: CIS_METADATA_ALLOWLIST }),
+    findingsCount: results.length,
+  };
 }
 
 function buildRosGridRouterEntry(snap: RouterComplianceSnapshot): Record<string, unknown> {
@@ -869,13 +873,16 @@ function buildRosGridBundleDocument(
   summary: ComplianceFleetSummary,
   generatedAt: string
 ): { readonly document: Record<string, unknown>; readonly findingsCount: number } {
-  const payloadBody = redactSecrets({
-    schema_version: ROSGRID_BUNDLE_SCHEMA_VERSION,
-    generator: { name: PACKAGE_NAME, version: PACKAGE_VERSION },
-    generated_at: generatedAt,
-    fleet_summary: summary,
-    routers: snapshots.map(buildRosGridRouterEntry),
-  });
+  const payloadBody = redactSecrets(
+    {
+      schema_version: ROSGRID_BUNDLE_SCHEMA_VERSION,
+      generator: { name: PACKAGE_NAME, version: PACKAGE_VERSION },
+      generated_at: generatedAt,
+      fleet_summary: summary,
+      routers: snapshots.map(buildRosGridRouterEntry),
+    },
+    { allowlistKeys: CIS_METADATA_ALLOWLIST }
+  );
   const payloadDigest = sha256Hex(JSON.stringify(payloadBody));
   const document: Record<string, unknown> = {
     ...payloadBody,
