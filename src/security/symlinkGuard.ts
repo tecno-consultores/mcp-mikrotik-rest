@@ -195,33 +195,76 @@ export function resolveSafeRootDir(rootDir: string): string {
   }
 }
 
-function expandBoundaryCandidate(root: string | undefined): readonly string[] {
+export interface SymlinkBoundaryRoots {
+  readonly homeDir?: string;
+  readonly cwd?: string;
+  readonly tmpDir?: string;
+}
+
+interface BoundaryCandidate {
+  readonly lexical: string;
+  readonly canonical: string;
+}
+
+function buildBoundaryCandidate(root: string | undefined): readonly BoundaryCandidate[] {
   if (!root) {
     return [];
   }
-  const resolved = path.resolve(root);
-  return [resolved, resolveSafeRootDir(resolved)];
+  const lexical = path.resolve(root);
+  const canonical = resolveSafeRootDir(lexical);
+  return lexical === canonical
+    ? [{ lexical, canonical }]
+    : [
+        { lexical, canonical },
+        { lexical: canonical, canonical },
+      ];
 }
 
-function pickClosestAncestor(
+function pickClosestCandidate(
   resolvedTarget: string,
-  candidates: readonly string[]
-): string | undefined {
+  candidates: readonly BoundaryCandidate[]
+): BoundaryCandidate | undefined {
   return candidates
-    .filter((candidate) => isPathInsideRoot(candidate, resolvedTarget))
-    .toSorted((a, b) => b.length - a.length)[0];
+    .filter((candidate) => isPathInsideRoot(candidate.lexical, resolvedTarget))
+    .toSorted((a, b) => b.lexical.length - a.lexical.length)[0];
+}
+
+function resolveTargetCandidate(
+  match: BoundaryCandidate | undefined,
+  resolvedTarget: string
+): { readonly boundary: string; readonly targetPath: string } {
+  if (!match) {
+    return { boundary: path.parse(resolvedTarget).root, targetPath: resolvedTarget };
+  }
+  const rel = path.relative(match.lexical, resolvedTarget);
+  return {
+    boundary: match.canonical,
+    targetPath: rel === '' ? match.canonical : path.join(match.canonical, rel),
+  };
+}
+
+export function resolveCanonicalSymlinkTarget(
+  targetPath: string,
+  roots: SymlinkBoundaryRoots = {}
+): { readonly boundary: string; readonly targetPath: string } {
+  assertNoNullByte(targetPath);
+  const resolvedTarget = path.resolve(targetPath);
+  const candidates = [
+    ...buildBoundaryCandidate(roots.homeDir),
+    ...buildBoundaryCandidate(roots.cwd),
+    ...buildBoundaryCandidate(roots.tmpDir ?? os.tmpdir()),
+  ];
+  return resolveTargetCandidate(pickClosestCandidate(resolvedTarget, candidates), resolvedTarget);
 }
 
 export function resolveSymlinkBoundary(
   targetPath: string,
-  roots: { readonly homeDir?: string; readonly cwd?: string } = {}
+  roots: SymlinkBoundaryRoots = {}
 ): string {
-  assertNoNullByte(targetPath);
-  const resolvedTarget = path.resolve(targetPath);
-  const candidates = [
-    ...expandBoundaryCandidate(roots.homeDir),
-    ...expandBoundaryCandidate(roots.cwd),
-    ...expandBoundaryCandidate(os.tmpdir()),
-  ];
-  return pickClosestAncestor(resolvedTarget, candidates) ?? path.parse(resolvedTarget).root;
+  return resolveCanonicalSymlinkTarget(targetPath, roots).boundary;
+}
+
+export function assertSafeTargetPath(targetPath: string, roots: SymlinkBoundaryRoots = {}): void {
+  const resolved = resolveCanonicalSymlinkTarget(targetPath, roots);
+  assertNoSymlinkSegments(resolved.boundary, resolved.targetPath);
 }

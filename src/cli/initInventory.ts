@@ -7,9 +7,9 @@ import * as path from 'node:path';
 import { stringify as stringifyYaml } from 'yaml';
 import { expandLeadingTilde } from '../config/env.js';
 import {
-  assertNoSymlinkSegments,
+  type SymlinkBoundaryRoots,
+  assertSafeTargetPath,
   resolveSafeRootDir,
-  resolveSymlinkBoundary,
   writeFileAtomic0600Sync,
 } from '../utils/pathGuard.js';
 import { hasControlCharacters } from '../security/redactor.js';
@@ -98,12 +98,13 @@ function executeInitInventory(
   args: readonly string[],
   deps: { readonly homeDir?: string; readonly cwd?: string }
 ): CliCommandOutput {
-  const homeDir = resolveSafeRootDir(deps.homeDir ?? os.homedir());
-  const cwd = resolveSafeRootDir(deps.cwd ?? process.cwd());
+  const rawHomeDir = deps.homeDir ?? os.homedir();
+  const rawCwd = deps.cwd ?? process.cwd();
+  const homeDir = resolveSafeRootDir(rawHomeDir);
+  const cwd = resolveSafeRootDir(rawCwd);
   const parsed = parseInitArgs(args, homeDir);
   const fullPath = resolveTargetOutputPath(parsed.outputPath, homeDir, cwd);
-  const boundary = resolveSymlinkBoundary(fullPath, { homeDir, cwd });
-  return writeInventoryTemplateFile(fullPath, parsed.force, boundary);
+  return writeInventoryTemplateFile(fullPath, parsed.force, { homeDir: rawHomeDir, cwd: rawCwd });
 }
 
 export function runInitInventoryCli(
@@ -123,12 +124,12 @@ export function runInitInventoryCli(
 function writeInventoryTemplateFile(
   fullPath: string,
   force: boolean,
-  boundary: string
+  roots: SymlinkBoundaryRoots
 ): CliCommandOutput {
   const parentDir = path.dirname(fullPath);
-  assertNoSymlinkSegments(boundary, fullPath);
+  assertSafeTargetPath(fullPath, roots);
   fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
-  assertNoSymlinkSegments(boundary, fullPath);
+  assertSafeTargetPath(fullPath, roots);
   if (fs.existsSync(fullPath) && !force) {
     return {
       exitCode: 1,

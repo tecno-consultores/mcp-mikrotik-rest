@@ -7,9 +7,10 @@ import * as path from 'node:path';
 import { expandLeadingTilde } from '../config/env.js';
 import { readEmbeddedSkillMarkdown } from '../mcp/resources.js';
 import {
+  type SymlinkBoundaryRoots,
   assertNoSymlinkSegments,
+  assertSafeTargetPath,
   resolveSafeRootDir,
-  resolveSymlinkBoundary,
   writeFileAtomic0600Sync,
 } from '../utils/pathGuard.js';
 import { PACKAGE_VERSION } from '../utils/version.js';
@@ -259,19 +260,19 @@ function installSkillToDestination(
   dest: { target: string; rootDir: string },
   skillContent: string,
   dryRun: boolean,
-  baseBoundary: string
+  roots: SymlinkBoundaryRoots
 ): SkillInstallItem {
   const skillDir = path.join(dest.rootDir, SKILL_FOLDER_NAME);
   const skillPath = path.join(skillDir, 'SKILL.md');
   const stampPath = path.join(skillDir, SKILL_VERSION_STAMP_FILE);
-  assertNoSymlinkSegments(baseBoundary, skillPath);
-  assertNoSymlinkSegments(baseBoundary, stampPath);
+  assertSafeTargetPath(skillPath, roots);
+  assertSafeTargetPath(stampPath, roots);
   if (dryRun) {
     return { target: dest.target, skill_path: skillPath, stamp_path: stampPath, status: 'dry-run' };
   }
   fs.mkdirSync(skillDir, { recursive: true, mode: 0o755 });
-  assertNoSymlinkSegments(baseBoundary, skillPath);
-  assertNoSymlinkSegments(baseBoundary, stampPath);
+  assertSafeTargetPath(skillPath, roots);
+  assertSafeTargetPath(stampPath, roots);
   writeFileAtomic0600Sync(skillPath, skillContent);
   writeFileAtomic0600Sync(stampPath, `${PACKAGE_VERSION}\n`);
   return { target: dest.target, skill_path: skillPath, stamp_path: stampPath, status: 'installed' };
@@ -294,14 +295,16 @@ function executeInstallSkill(
   args: readonly string[],
   deps: { readonly homeDir?: string; readonly cwd?: string }
 ): CliCommandOutput {
-  const homeDir = resolveSafeRootDir(deps.homeDir ?? os.homedir());
-  const cwd = resolveSafeRootDir(deps.cwd ?? process.cwd());
+  const rawHomeDir = deps.homeDir ?? os.homedir();
+  const rawCwd = deps.cwd ?? process.cwd();
+  const homeDir = resolveSafeRootDir(rawHomeDir);
+  const cwd = resolveSafeRootDir(rawCwd);
   const parsed = parseInstallSkillArgs(args);
   const skillContent = readEmbeddedSkillMarkdown();
   const dests = resolveInstallDestinations(parsed.target, homeDir, cwd);
+  const roots: SymlinkBoundaryRoots = { homeDir: rawHomeDir, cwd: rawCwd };
   const items = dests.map((dest) => {
-    const boundary = resolveSymlinkBoundary(dest.rootDir, { homeDir, cwd });
-    const item = installSkillToDestination(dest, skillContent, parsed.dryRun, boundary);
+    const item = installSkillToDestination(dest, skillContent, parsed.dryRun, roots);
     cleanupLegacyAntigravitySkill(dest, homeDir, parsed.dryRun);
     return item;
   });

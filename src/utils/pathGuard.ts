@@ -5,11 +5,14 @@ import * as fs from 'node:fs';
 import * as path from 'node:path';
 import {
   PathGuardError,
+  type SymlinkBoundaryRoots,
   assertNoNullByte,
   assertNoSymlinkSegments,
+  assertSafeTargetPath,
   copyFileAtomic0600Sync,
   isPathInsideRoot,
   readFileSecureBufferSync,
+  resolveCanonicalSymlinkTarget,
   resolveSafeRootDir,
   resolveSymlinkBoundary,
   writeFileAtomic0600Sync,
@@ -17,11 +20,14 @@ import {
 
 export {
   PathGuardError,
+  type SymlinkBoundaryRoots,
   assertNoNullByte,
   assertNoSymlinkSegments,
+  assertSafeTargetPath,
   copyFileAtomic0600Sync,
   isPathInsideRoot,
   readFileSecureBufferSync,
+  resolveCanonicalSymlinkTarget,
   resolveSafeRootDir,
   resolveSymlinkBoundary,
   writeFileAtomic0600Sync,
@@ -51,16 +57,34 @@ function safeRealpath(target: string, label: string): string {
   }
 }
 
+function isStrictChildPath(root: string, candidate: string): boolean {
+  return isPathInsideRoot(root, candidate) && candidate !== root;
+}
+
+function resolveLexicalBaselineCandidate(
+  resolvedRoot: string,
+  realRoot: string,
+  candidatePath: string
+): string {
+  const fromReal = path.resolve(realRoot, candidatePath);
+  if (isStrictChildPath(realRoot, fromReal)) {
+    return fromReal;
+  }
+  const fromLexical = path.resolve(resolvedRoot, candidatePath);
+  if (isStrictChildPath(resolvedRoot, fromLexical)) {
+    return path.join(realRoot, path.relative(resolvedRoot, fromLexical));
+  }
+  throw new PathGuardError(`Path '${candidatePath}' escapes baselines directory.`);
+}
+
 export function resolveContainedRealPath(rootDir: string, candidatePath: string): string {
   assertNoNullByte(rootDir);
   assertNoNullByte(candidatePath);
-  const realRoot = safeRealpath(path.resolve(rootDir), 'baselines root');
-  const resolvedCandidate = path.resolve(realRoot, candidatePath);
-  if (!isPathInsideRoot(realRoot, resolvedCandidate) || resolvedCandidate === realRoot) {
-    throw new PathGuardError(`Path '${candidatePath}' escapes baselines directory.`);
-  }
+  const resolvedRoot = path.resolve(rootDir);
+  const realRoot = safeRealpath(resolvedRoot, 'baselines root');
+  const resolvedCandidate = resolveLexicalBaselineCandidate(resolvedRoot, realRoot, candidatePath);
   const realTarget = safeRealpath(resolvedCandidate, `'${candidatePath}'`);
-  if (!isPathInsideRoot(realRoot, realTarget) || realTarget === realRoot) {
+  if (!isStrictChildPath(realRoot, realTarget)) {
     throw new PathGuardError(`Resolved symlink '${candidatePath}' escapes baselines directory.`);
   }
   return realTarget;

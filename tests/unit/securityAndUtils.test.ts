@@ -63,6 +63,8 @@ import {
   assertNoNullByte,
   assertNoSymlinkSegments,
   assertParentSegmentsNoSymlink,
+  assertSafeTargetPath,
+  resolveCanonicalSymlinkTarget,
   copyFileAtomic0600Sync,
   isPathInsideRoot,
   resolveContainedRealPath,
@@ -862,5 +864,135 @@ describe('utils (logger, version, pathGuard, ideConfigPaths)', () => {
     expect(parseRouterOsUptimeSeconds('02:03:04')).toBe(7384);
     expect(parseRouterOsUptimeSeconds('1234:01:02')).toBe(0);
     expect(parseRouterOsUptimeSeconds('invalid:uptime')).toBe(0);
+  });
+
+  it('supports symlinked trusted roots ($HOME, tmpDir, baselines root) while blocking symlinks below them (REQ-305)', async () => {
+    const baseDir = makeTempDir('mcp-r4-symlink-roots-');
+    const realHome = path.join(baseDir, 'real-home');
+    const linkHome = path.join(baseDir, 'link-home');
+    const realTmp = path.join(baseDir, 'real-tmp');
+    const linkTmp = path.join(baseDir, 'link-tmp');
+    const outsideDir = path.join(baseDir, 'outside');
+    fs.mkdirSync(realHome, { recursive: true });
+    fs.mkdirSync(realTmp, { recursive: true });
+    fs.mkdirSync(outsideDir, { recursive: true });
+    fs.symlinkSync(realHome, linkHome);
+    fs.symlinkSync(realTmp, linkTmp);
+
+    // Exact match on symlinked trusted root + symlinked tmpDir rebasing
+    const exactMatch = resolveCanonicalSymlinkTarget(linkHome, { homeDir: linkHome });
+    expect(exactMatch).toEqual({
+      boundary: fs.realpathSync(realHome),
+      targetPath: fs.realpathSync(realHome),
+    });
+    expect(() => assertSafeTargetPath(linkHome, { homeDir: linkHome })).not.toThrow();
+    expect(() =>
+      assertSafeTargetPath(path.join(linkTmp, 'sub', 'out.log'), { tmpDir: linkTmp })
+    ).not.toThrow();
+
+    const evilSubInTmp = path.join(realTmp, 'evil-sub');
+    fs.symlinkSync(outsideDir, evilSubInTmp);
+    expect(() =>
+      assertSafeTargetPath(path.join(linkTmp, 'evil-sub', 'out.log'), { tmpDir: linkTmp })
+    ).toThrow(PathGuardError);
+
+    // HttpAuditLogger works when process.env.HOME is a symlink, and rejects nested symlinks
+    const prevHome = process.env.HOME;
+    process.env.HOME = linkHome;
+    try {
+      const auditPath = path.join(linkHome, 'logs', 'http-audit.ndjson');
+      const logger = new HttpAuditLogger({ filePath: auditPath });
+      logger.log({
+        timestamp: '2026-12-29T00:00:00.000Z',
+        clientIp: '127.0.0.1',
+        method: 'POST',
+        status: 200,
+        outcome: 'allowed',
+        durationMs: 3,
+      });
+      await logger.flush();
+      expect(logger.getDroppedWriteCount()).toBe(0);
+      const written = fs.readFileSync(path.join(realHome, 'logs', 'http-audit.ndjson'), 'utf8');
+      expect(written).toContain('"outcome":"allowed"');
+
+      const evilAuditDir = path.join(realHome, 'logs', 'evil-dir');
+      fs.symlinkSync(outsideDir, evilAuditDir);
+      const blockedLogger = new HttpAuditLogger({
+        filePath: path.join(linkHome, 'logs', 'evil-dir', 'http-audit.ndjson'),
+      });
+      expect(() =>
+        blockedLogger.log({
+          timestamp: '2026-12-29T00:00:00.000Z',
+          clientIp: '127.0.0.1',
+          method: 'POST',
+          status: 200,
+          outcome: 'allowed',
+          durationMs: 1,
+        })
+      ).toThrow(PathGuardError);
+    } finally {
+      if (prevHome === undefined) {
+        delete process.env.HOME;
+      } else {
+        process.env.HOME = prevHome;
+      }
+    }
+
+    // init-inventory & install-skill accept explicit paths under symlinked homeDir while blocking nested symlinks
+    const invOut = path.join(linkHome, 'cfg', 'routers.yaml');
+    const initRes = runInitInventoryCli(['--output', invOut], {
+      homeDir: linkHome,
+      cwd: realHome,
+    });
+    expect(initRes.exitCode).toBe(0);
+    expect(fs.existsSync(path.join(realHome, 'cfg', 'routers.yaml'))).toBe(true);
+
+    const evilSkillParent = path.join(realHome, 'evil-skills');
+    fs.symlinkSync(outsideDir, evilSkillParent);
+    const blockedInit = runInitInventoryCli(
+      ['--output', path.join(linkHome, 'evil-skills', 'routers.yaml')],
+      { homeDir: linkHome, cwd: realHome }
+    );
+    expect(blockedInit.exitCode).toBe(1);
+
+    const skillRes = runInstallSkillCli(['--target', path.join(linkHome, 'custom-skills')], {
+      homeDir: linkHome,
+      cwd: realHome,
+    });
+    expect(skillRes.exitCode).toBe(0);
+    expect(
+      fs.existsSync(path.join(realHome, 'custom-skills', 'mikrotik-noc-operator', 'SKILL.md'))
+    ).toBe(true);
+
+    const blockedSkill = runInstallSkillCli(['--target', path.join(linkHome, 'evil-skills')], {
+      homeDir: linkHome,
+      cwd: realHome,
+    });
+    expect(blockedSkill.exitCode).toBe(1);
+
+    // resolveContainedRealPath supports symlinked baselines root + lexical child path while blocking escapes
+    const realBaselines = path.join(realHome, 'baselines');
+    fs.mkdirSync(realBaselines, { recursive: true });
+    const goldenFile = path.join(realBaselines, 'edge-01.rsc');
+    fs.writeFileSync(goldenFile, '/system identity set name=edge-01\n', { mode: 0o600 });
+    const outsideFile = path.join(outsideDir, 'secret.rsc');
+    fs.writeFileSync(outsideFile, '/user add name=secret\n', { mode: 0o600 });
+    const escapeSymlink = path.join(realBaselines, 'escape.rsc');
+    fs.symlinkSync(outsideFile, escapeSymlink);
+
+    const linkBaselines = path.join(linkHome, 'baselines');
+    expect(resolveContainedRealPath(linkBaselines, path.join(linkBaselines, 'edge-01.rsc'))).toBe(
+      fs.realpathSync(goldenFile)
+    );
+    expect(() =>
+      resolveContainedRealPath(linkBaselines, path.join(linkBaselines, 'escape.rsc'))
+    ).toThrow(PathGuardError);
+    expect(() =>
+      resolveContainedRealPath(
+        linkBaselines,
+        path.join(linkBaselines, '..', 'outside', 'secret.rsc')
+      )
+    ).toThrow(PathGuardError);
+    expect(() => resolveContainedRealPath(linkBaselines, linkBaselines)).toThrow(PathGuardError);
   });
 });

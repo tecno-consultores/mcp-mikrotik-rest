@@ -17,7 +17,7 @@ import {
 } from './ipCidr.js';
 import type { AuthMethod, OperatorRole } from './rbac.js';
 import { redactErrorMessage, redactSecrets } from './redactor.js';
-import { assertNoSymlinkSegments, resolveSymlinkBoundary } from './symlinkGuard.js';
+import { assertSafeTargetPath } from './symlinkGuard.js';
 
 export {
   canonicalizeClientIp,
@@ -284,12 +284,12 @@ async function appendLineSecureAsync(targetPath: string, line: string): Promise<
 }
 
 function assertSafeAuditTargets(targetPath: string): void {
-  const boundary = resolveSymlinkBoundary(targetPath, {
+  const roots = {
     homeDir: os.homedir(),
     cwd: process.cwd(),
-  });
-  assertNoSymlinkSegments(boundary, targetPath);
-  assertNoSymlinkSegments(boundary, `${targetPath}.1`);
+  };
+  assertSafeTargetPath(targetPath, roots);
+  assertSafeTargetPath(`${targetPath}.1`, roots);
 }
 
 export class HttpAuditLogger {
