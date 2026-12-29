@@ -20,6 +20,10 @@ export function assertNoNullByte(raw: string): void {
   }
 }
 
+export function hasRawTraversalSegment(raw: string): boolean {
+  return /(?:^|[\\/])\.\.(?:[\\/]|$)/.test(raw);
+}
+
 export function isPathInsideRoot(rootDir: string, candidatePath: string): boolean {
   const rel = path.relative(rootDir, candidatePath);
   return rel !== '..' && !rel.startsWith(`..${path.sep}`) && !path.isAbsolute(rel);
@@ -243,6 +247,14 @@ function resolveTargetCandidate(
   };
 }
 
+function resolveTrustedEnvPwd(cwd: string | undefined): string | undefined {
+  const envPwd = process.env.PWD;
+  if (!cwd || !envPwd) {
+    return undefined;
+  }
+  return resolveSafeRootDir(envPwd) === resolveSafeRootDir(cwd) ? envPwd : undefined;
+}
+
 export function resolveCanonicalSymlinkTarget(
   targetPath: string,
   roots: SymlinkBoundaryRoots = {}
@@ -252,6 +264,7 @@ export function resolveCanonicalSymlinkTarget(
   const candidates = [
     ...buildBoundaryCandidate(roots.homeDir),
     ...buildBoundaryCandidate(roots.cwd),
+    ...buildBoundaryCandidate(resolveTrustedEnvPwd(roots.cwd)),
     ...buildBoundaryCandidate(roots.tmpDir ?? os.tmpdir()),
   ];
   return resolveTargetCandidate(pickClosestCandidate(resolvedTarget, candidates), resolvedTarget);
@@ -264,7 +277,8 @@ export function resolveSymlinkBoundary(
   return resolveCanonicalSymlinkTarget(targetPath, roots).boundary;
 }
 
-export function assertSafeTargetPath(targetPath: string, roots: SymlinkBoundaryRoots = {}): void {
+export function assertSafeTargetPath(targetPath: string, roots: SymlinkBoundaryRoots = {}): string {
   const resolved = resolveCanonicalSymlinkTarget(targetPath, roots);
   assertNoSymlinkSegments(resolved.boundary, resolved.targetPath);
+  return resolved.targetPath;
 }

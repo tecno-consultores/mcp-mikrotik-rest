@@ -126,18 +126,18 @@ function writeInventoryTemplateFile(
   force: boolean,
   roots: SymlinkBoundaryRoots
 ): CliCommandOutput {
-  const parentDir = path.dirname(fullPath);
-  assertSafeTargetPath(fullPath, roots);
+  const safePath = assertSafeTargetPath(fullPath, roots);
+  const parentDir = path.dirname(safePath);
   fs.mkdirSync(parentDir, { recursive: true, mode: 0o700 });
   assertSafeTargetPath(fullPath, roots);
-  if (fs.existsSync(fullPath) && !force) {
+  if (fs.existsSync(safePath) && !force) {
     return {
       exitCode: 1,
       output: `Error [init-inventory]: File already exists at '${fullPath}'. Pass --force to overwrite.\n`,
       isError: true,
     };
   }
-  writeFileAtomic0600Sync(fullPath, serializeInventoryTemplate(fullPath));
+  writeFileAtomic0600Sync(safePath, serializeInventoryTemplate(safePath));
   return {
     exitCode: 0,
     output: `Created 0600 inventory template at ${fullPath} (using password_env & allow_writes: false).\n`,

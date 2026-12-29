@@ -10,6 +10,7 @@ import {
   assertNoSymlinkSegments,
   assertSafeTargetPath,
   copyFileAtomic0600Sync,
+  hasRawTraversalSegment,
   isPathInsideRoot,
   readFileSecureBufferSync,
   resolveCanonicalSymlinkTarget,
@@ -25,6 +26,7 @@ export {
   assertNoSymlinkSegments,
   assertSafeTargetPath,
   copyFileAtomic0600Sync,
+  hasRawTraversalSegment,
   isPathInsideRoot,
   readFileSecureBufferSync,
   resolveCanonicalSymlinkTarget,
@@ -61,11 +63,13 @@ function isStrictChildPath(root: string, candidate: string): boolean {
   return isPathInsideRoot(root, candidate) && candidate !== root;
 }
 
-function resolveLexicalBaselineCandidate(
-  resolvedRoot: string,
+export function resolveLexicalChildPath(
+  rootDir: string,
   realRoot: string,
-  candidatePath: string
+  candidatePath: string,
+  label = 'baselines directory'
 ): string {
+  const resolvedRoot = path.resolve(rootDir);
   const fromReal = path.resolve(realRoot, candidatePath);
   if (isStrictChildPath(realRoot, fromReal)) {
     return fromReal;
@@ -74,15 +78,14 @@ function resolveLexicalBaselineCandidate(
   if (isStrictChildPath(resolvedRoot, fromLexical)) {
     return path.join(realRoot, path.relative(resolvedRoot, fromLexical));
   }
-  throw new PathGuardError(`Path '${candidatePath}' escapes baselines directory.`);
+  throw new PathGuardError(`Path '${candidatePath}' escapes ${label}.`);
 }
 
 export function resolveContainedRealPath(rootDir: string, candidatePath: string): string {
   assertNoNullByte(rootDir);
   assertNoNullByte(candidatePath);
-  const resolvedRoot = path.resolve(rootDir);
-  const realRoot = safeRealpath(resolvedRoot, 'baselines root');
-  const resolvedCandidate = resolveLexicalBaselineCandidate(resolvedRoot, realRoot, candidatePath);
+  const realRoot = safeRealpath(path.resolve(rootDir), 'baselines root');
+  const resolvedCandidate = resolveLexicalChildPath(rootDir, realRoot, candidatePath);
   const realTarget = safeRealpath(resolvedCandidate, `'${candidatePath}'`);
   if (!isStrictChildPath(realRoot, realTarget)) {
     throw new PathGuardError(`Resolved symlink '${candidatePath}' escapes baselines directory.`);

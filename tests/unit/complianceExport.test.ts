@@ -1079,12 +1079,14 @@ describe('Compliance Export (SARIF 2.1.0, RoSGrid Federation Bundle v1, and atom
       expect((err as NodeJS.ErrnoException).code).toBe('ENOTDIR');
     }
 
-    // 6) Non-tmpdir parent paths hit fs.realpathSync(parentDir) !== parentDir branch
+    // 6) Non-tmpdir / non-home parent paths fall back to root boundary symlink validation
     const prevTmpDir = process.env.TMPDIR;
+    const prevHome = process.env.HOME;
     const altTmp = makeTempDir('mcp-alt-tmp-');
     const outsideTmpRoot = fs.realpathSync(makeTempDir('mcp-nontmp-root-'));
     try {
       process.env.TMPDIR = altTmp;
+      process.env.HOME = altTmp;
       const cleanOutside = path.join(outsideTmpRoot, 'direct.sarif');
       const writtenOutside = writeComplianceExportFile(cleanOutside, '{"ok":true}\n');
       expect(writtenOutside.path).toBe(cleanOutside);
@@ -1096,13 +1098,18 @@ describe('Compliance Export (SARIF 2.1.0, RoSGrid Federation Bundle v1, and atom
       const symLeafParent = path.join(extSym, 'leaf');
       expectPathGuardError(
         () => writeComplianceExportFile(path.join(symLeafParent, 'out.sarif'), '{}'),
-        `Parent directory '${symLeafParent}' contains a symlink segment.`
+        `Symlink segment detected at '${extSym}'.`
       );
     } finally {
       if (prevTmpDir === undefined) {
         delete process.env.TMPDIR;
       } else {
         process.env.TMPDIR = prevTmpDir;
+      }
+      if (prevHome === undefined) {
+        delete process.env.HOME;
+      } else {
+        process.env.HOME = prevHome;
       }
     }
 

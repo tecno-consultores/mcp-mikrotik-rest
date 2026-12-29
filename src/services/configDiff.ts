@@ -19,6 +19,7 @@ import {
   isPathInsideRoot,
   readFileSecureBufferSync,
   resolveContainedRealPath,
+  resolveLexicalChildPath,
   writeFileAtomic0600Sync,
 } from '../utils/pathGuard.js';
 import { WriteGateDeniedError } from './topology.js';
@@ -788,10 +789,7 @@ function validateContainedWriteTarget(
 ): ContainedWriteTarget {
   assertNoNullByte(targetPath);
   const realRoot = resolveBaselinesRoot(baselinesDir);
-  const resolvedTarget = path.resolve(realRoot, targetPath);
-  if (!isPathInsideRoot(realRoot, resolvedTarget) || resolvedTarget === realRoot) {
-    throw new PathGuardError(`Path '${targetPath}' escapes baselines directory.`);
-  }
+  const resolvedTarget = resolveLexicalChildPath(baselinesDir, realRoot, targetPath);
   assertNoSymlinkSegments(realRoot, resolvedTarget);
   return { realRoot, resolvedTarget };
 }

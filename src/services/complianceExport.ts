@@ -14,6 +14,7 @@ import {
   assertNoNullByte,
   assertNoSymlinkSegments,
   isPathInsideRoot,
+  resolveCanonicalSymlinkTarget,
   resolveSafeRootDir,
 } from '../utils/pathGuard.js';
 import { PACKAGE_NAME, PACKAGE_VERSION } from '../utils/version.js';
@@ -187,45 +188,17 @@ function isRealDirectory(stat: fs.Stats | null): boolean {
   return stat !== null && !stat.isSymbolicLink() && stat.isDirectory();
 }
 
-function assertNoSymlinkInsideKnownRoot(rootDir: string, parentDir: string): boolean {
-  const resolvedRoot = path.resolve(rootDir);
-  if (!isPathInsideRoot(resolvedRoot, parentDir)) {
-    return false;
-  }
-  const realRoot = fs.realpathSync(resolvedRoot);
-  const rel = path.relative(resolvedRoot, parentDir);
-  assertNoSymlinkSegments(realRoot, path.join(realRoot, rel));
-  return true;
-}
-
-function isSymlinkedHomeRoot(homeDir: string): boolean {
-  const resolvedHome = path.resolve(homeDir);
-  if (!fs.existsSync(resolvedHome)) {
-    return false;
-  }
-  return fs.realpathSync(resolvedHome) !== resolvedHome;
-}
-
-function isInsideAllowedSymlinkRoot(parentDir: string): boolean {
-  if (assertNoSymlinkInsideKnownRoot(os.tmpdir(), parentDir)) {
-    return true;
-  }
-  const homeDir = os.homedir();
-  return isSymlinkedHomeRoot(homeDir) && assertNoSymlinkInsideKnownRoot(homeDir, parentDir);
-}
-
-function assertNoParentSymlinkPath(parentDir: string): void {
+function assertSafeExportParent(
+  parentDir: string,
+  boundary: string,
+  displayParentDir: string
+): void {
   if (!isRealDirectory(tryLstat(parentDir))) {
     throw new PathGuardError(
-      `Parent directory '${parentDir}' must exist and be a real non-symlink directory.`
+      `Parent directory '${displayParentDir}' must exist and be a real non-symlink directory.`
     );
   }
-  if (isInsideAllowedSymlinkRoot(parentDir)) {
-    return;
-  }
-  if (fs.realpathSync(parentDir) !== parentDir) {
-    throw new PathGuardError(`Parent directory '${parentDir}' contains a symlink segment.`);
-  }
+  assertNoSymlinkSegments(boundary, parentDir);
 }
 
 function assertTargetNotSymlinkOrDir(resolvedTarget: string): void {
@@ -254,11 +227,7 @@ function assertBaseDirContainment(baseDir: string | undefined, resolvedTarget: s
   if (baseDir === undefined) {
     return;
   }
-  const resolvedBase = resolveSafeRootDir(baseDir);
-  if (resolvedTarget === resolvedBase) {
-    throw new PathGuardError('Compliance export path must name a file inside baseDir.');
-  }
-  assertNoSymlinkSegments(resolvedBase, resolvedTarget);
+  assertNoSymlinkSegments(resolveSafeRootDir(baseDir), resolvedTarget);
 }
 
 function unlinkQuietly(filePath: string): void {
@@ -281,11 +250,46 @@ function writeTempFileMode0600(tmpPath: string, content: string): void {
   }
 }
 
-function resolveExportTargetPath(filePath: string, baseDir?: string): string {
-  if (baseDir === undefined) {
-    return path.resolve(filePath);
+function resolveChildUnderRoot(root: string, filePath: string): string | null {
+  const resolved = path.resolve(root, filePath);
+  if (!isPathInsideRoot(root, resolved)) {
+    return null;
   }
-  return path.resolve(resolveSafeRootDir(baseDir), filePath);
+  if (resolved === root) {
+    throw new PathGuardError('Compliance export path must name a file inside baseDir.');
+  }
+  return resolved;
+}
+
+function resolveExportTargetPath(
+  filePath: string,
+  baseDir?: string
+): { readonly resolved: string; readonly boundary: string; readonly displayParent: string } {
+  if (baseDir === undefined) {
+    const lexicalTarget = path.resolve(filePath);
+    const canonical = resolveCanonicalSymlinkTarget(lexicalTarget, {
+      homeDir: os.homedir(),
+      cwd: process.cwd(),
+    });
+    return {
+      resolved: canonical.targetPath,
+      boundary: canonical.boundary,
+      displayParent: path.dirname(lexicalTarget),
+    };
+  }
+  const resolvedBase = path.resolve(baseDir);
+  const realBase = resolveSafeRootDir(resolvedBase);
+  const fromReal = resolveChildUnderRoot(realBase, filePath);
+  if (fromReal !== null) {
+    return { resolved: fromReal, boundary: realBase, displayParent: path.dirname(fromReal) };
+  }
+  const fromLexical = resolveChildUnderRoot(resolvedBase, filePath);
+  if (fromLexical !== null) {
+    const rebased = path.join(realBase, path.relative(resolvedBase, fromLexical));
+    return { resolved: rebased, boundary: realBase, displayParent: path.dirname(rebased) };
+  }
+  const escaped = path.resolve(realBase, filePath);
+  return { resolved: escaped, boundary: realBase, displayParent: path.dirname(escaped) };
 }
 
 const FORBIDDEN_EXPORT_EXTENSIONS: ReadonlySet<string> = new Set([
@@ -318,10 +322,10 @@ export function writeComplianceExportFile(
   options: { readonly baseDir?: string } = {}
 ): WrittenComplianceExportFile {
   assertCleanExportPath(filePath);
-  const resolved = resolveExportTargetPath(filePath, options.baseDir);
+  const { resolved, boundary, displayParent } = resolveExportTargetPath(filePath, options.baseDir);
   assertBaseDirContainment(options.baseDir, resolved);
   assertExportFileExtension(resolved, options.baseDir !== undefined);
-  assertNoParentSymlinkPath(path.dirname(resolved));
+  assertSafeExportParent(path.dirname(resolved), boundary, displayParent);
   assertTargetNotSymlinkOrDir(resolved);
   const tmpPath = `${resolved}.tmp-${process.pid}-${crypto.randomBytes(6).toString('hex')}`;
   try {

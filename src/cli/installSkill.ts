@@ -265,16 +265,16 @@ function installSkillToDestination(
   const skillDir = path.join(dest.rootDir, SKILL_FOLDER_NAME);
   const skillPath = path.join(skillDir, 'SKILL.md');
   const stampPath = path.join(skillDir, SKILL_VERSION_STAMP_FILE);
-  assertSafeTargetPath(skillPath, roots);
-  assertSafeTargetPath(stampPath, roots);
+  const safeSkillPath = assertSafeTargetPath(skillPath, roots);
+  const safeStampPath = assertSafeTargetPath(stampPath, roots);
   if (dryRun) {
     return { target: dest.target, skill_path: skillPath, stamp_path: stampPath, status: 'dry-run' };
   }
-  fs.mkdirSync(skillDir, { recursive: true, mode: 0o755 });
+  fs.mkdirSync(path.dirname(safeSkillPath), { recursive: true, mode: 0o755 });
   assertSafeTargetPath(skillPath, roots);
   assertSafeTargetPath(stampPath, roots);
-  writeFileAtomic0600Sync(skillPath, skillContent);
-  writeFileAtomic0600Sync(stampPath, `${PACKAGE_VERSION}\n`);
+  writeFileAtomic0600Sync(safeSkillPath, skillContent);
+  writeFileAtomic0600Sync(safeStampPath, `${PACKAGE_VERSION}\n`);
   return { target: dest.target, skill_path: skillPath, stamp_path: stampPath, status: 'installed' };
 }
 

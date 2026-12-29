@@ -8,10 +8,13 @@ import { afterEach, describe, expect, it } from 'vitest';
 import { runExportComplianceCli } from '../../src/cli/exportCompliance.js';
 import { runInitInventoryCli } from '../../src/cli/initInventory.js';
 import { runInstallSkillCli } from '../../src/cli/installSkill.js';
+import { runUpgradeCli } from '../../src/cli/upgrade.js';
 import { ConfigValidationError, parseRuntimeEnv } from '../../src/config/env.js';
 import { loadFleetInventory } from '../../src/config/inventory.js';
 import { sanitizePromptArg } from '../../src/mcp/prompts.js';
 import { parseRouterOsUptimeSeconds } from '../../src/mikrotik/normalizers.js';
+import { writeComplianceExportFile } from '../../src/services/complianceExport.js';
+import { saveGoldenSnapshot } from '../../src/services/configDiff.js';
 import {
   HttpAuditLogger,
   HttpRequestAuthenticator,
@@ -994,5 +997,146 @@ describe('utils (logger, version, pathGuard, ideConfigPaths)', () => {
       )
     ).toThrow(PathGuardError);
     expect(() => resolveContainedRealPath(linkBaselines, linkBaselines)).toThrow(PathGuardError);
+
+    // Round 5 hardening proofs:
+    // 1) HttpAuditLogger rejects raw <symlink>/.. traversal & linkHome/.. escape without touching outside dir
+    const safeDir = path.join(baseDir, 'safe');
+    const outsideSub = path.join(outsideDir, 'sub');
+    fs.mkdirSync(safeDir, { recursive: true });
+    fs.mkdirSync(outsideSub, { recursive: true });
+    const symInSafe = path.join(safeDir, 'sym');
+    fs.symlinkSync(outsideSub, symInSafe);
+    const traversalLogger = new HttpAuditLogger({
+      filePath: `${symInSafe}/../newdir/pwned.ndjson`,
+    });
+    expect(() =>
+      traversalLogger.log({
+        timestamp: '2026-12-29T00:00:00.000Z',
+        clientIp: '127.0.0.1',
+        method: 'POST',
+        status: 200,
+        outcome: 'allowed',
+        durationMs: 1,
+      })
+    ).toThrow(PathGuardError);
+    expect(fs.existsSync(path.join(outsideDir, 'newdir', 'pwned.ndjson'))).toBe(false);
+
+    const escapeHomeLogger = new HttpAuditLogger({
+      filePath: `${linkHome}/../escaped.ndjson`,
+    });
+    expect(() =>
+      escapeHomeLogger.log({
+        timestamp: '2026-12-29T00:00:00.000Z',
+        clientIp: '127.0.0.1',
+        method: 'POST',
+        status: 200,
+        outcome: 'allowed',
+        durationMs: 1,
+      })
+    ).toThrow(PathGuardError);
+
+    // 2) Sibling-prefix collision (link-home-evil vs link-home) MUST NOT match linkHome
+    const linkHomeEvil = path.join(baseDir, 'link-home-evil');
+    fs.symlinkSync(outsideDir, linkHomeEvil);
+    expect(() =>
+      assertSafeTargetPath(path.join(linkHomeEvil, 'audit.ndjson'), { homeDir: linkHome })
+    ).toThrow(PathGuardError);
+
+    // 3) init-inventory --output <linkHome> --force fails cleanly without replacing symlink
+    const clobberRes = runInitInventoryCli(['--output', linkHome, '--force'], {
+      homeDir: linkHome,
+      cwd: realHome,
+    });
+    expect(clobberRes.exitCode).toBe(1);
+    expect(fs.lstatSync(linkHome).isSymbolicLink()).toBe(true);
+
+    // 4) saveGoldenSnapshot supports symlinked MIKROTIK_BASELINES_DIR + lexical child path
+    const savedGolden = saveGoldenSnapshot({
+      baselinesDir: linkBaselines,
+      targetPath: path.join(linkBaselines, 'saved-r5.rsc'),
+      content: '/system identity set name=r5\n',
+    });
+    expect(savedGolden.path).toBe(path.join(fs.realpathSync(realBaselines), 'saved-r5.rsc'));
+    expect(fs.existsSync(path.join(realBaselines, 'saved-r5.rsc'))).toBe(true);
+
+    // 5) writeComplianceExportFile & export-compliance support symlinked $HOME (root & subdir), symlinked cwd, and symlinked baseDir
+    const realCwd = path.join(baseDir, 'real-cwd');
+    const linkCwd = path.join(baseDir, 'link-cwd');
+    fs.mkdirSync(realCwd, { recursive: true });
+    fs.symlinkSync(realCwd, linkCwd);
+    const subInHome = path.join(realHome, 'sub-export');
+    fs.mkdirSync(subInHome, { recursive: true });
+
+    const prevHomeExport = process.env.HOME;
+    const prevCwd = process.cwd();
+    const prevPwd = process.env.PWD;
+    process.env.HOME = linkHome;
+    process.chdir(linkCwd);
+    process.env.PWD = linkCwd;
+    try {
+      const rootHomeExport = writeComplianceExportFile(
+        path.join(linkHome, 'direct-home.sarif'),
+        '{"root":true}\n'
+      );
+      expect(fs.existsSync(rootHomeExport.path)).toBe(true);
+
+      const subHomeExport = writeComplianceExportFile(
+        path.join(linkHome, 'sub-export', 'nested.sarif'),
+        '{"sub":true}\n'
+      );
+      expect(fs.existsSync(subHomeExport.path)).toBe(true);
+
+      const cliHomeExport = await runExportComplianceCli(['--output', '~/cli-home.sarif'], {
+        env: { HOME: linkHome },
+      });
+      expect(cliHomeExport.exitCode).toBe(0);
+      expect(fs.existsSync(path.join(realHome, 'cli-home.sarif'))).toBe(true);
+
+      const cwdExport = writeComplianceExportFile(
+        path.join(linkCwd, 'cwd.sarif'),
+        '{"cwd":true}\n'
+      );
+      expect(fs.existsSync(cwdExport.path)).toBe(true);
+
+      // Spoofed PWD pointing elsewhere MUST NOT be trusted as a symlink boundary
+      process.env.PWD = linkHomeEvil;
+      expect(() =>
+        assertSafeTargetPath(path.join(linkHomeEvil, 'spoofed.sarif'), { cwd: process.cwd() })
+      ).toThrow(PathGuardError);
+    } finally {
+      process.chdir(prevCwd);
+      if (prevPwd === undefined) {
+        delete process.env.PWD;
+      } else {
+        process.env.PWD = prevPwd;
+      }
+      if (prevHomeExport === undefined) {
+        delete process.env.HOME;
+      } else {
+        process.env.HOME = prevHomeExport;
+      }
+    }
+
+    const baseDirLexicalExport = writeComplianceExportFile(
+      path.join(linkBaselines, 'fleet-r5.sarif'),
+      '{"base":true}\n',
+      { baseDir: linkBaselines }
+    );
+    expect(baseDirLexicalExport.path).toBe(
+      path.join(fs.realpathSync(realBaselines), 'fleet-r5.sarif')
+    );
+    expect(() =>
+      writeComplianceExportFile(linkBaselines, '{}', { baseDir: linkBaselines })
+    ).toThrow(PathGuardError);
+
+    // 6) upgrade preserves raw symlinked homeDir/cwd when delegating to install-skill
+    const upgradeRes = await runUpgradeCli(
+      ['--target', path.join(linkHome, 'upgrade-skills'), '--offline'],
+      { homeDir: linkHome, cwd: linkCwd }
+    );
+    expect(upgradeRes.exitCode).toBe(0);
+    expect(
+      fs.existsSync(path.join(realHome, 'upgrade-skills', 'mikrotik-noc-operator', 'SKILL.md'))
+    ).toBe(true);
   });
 });

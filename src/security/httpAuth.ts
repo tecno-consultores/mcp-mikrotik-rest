@@ -17,7 +17,7 @@ import {
 } from './ipCidr.js';
 import type { AuthMethod, OperatorRole } from './rbac.js';
 import { redactErrorMessage, redactSecrets } from './redactor.js';
-import { assertSafeTargetPath } from './symlinkGuard.js';
+import { PathGuardError, assertSafeTargetPath, hasRawTraversalSegment } from './symlinkGuard.js';
 
 export {
   canonicalizeClientIp,
@@ -283,13 +283,17 @@ async function appendLineSecureAsync(targetPath: string, line: string): Promise<
   }
 }
 
-function assertSafeAuditTargets(targetPath: string): void {
+function assertSafeAuditTargets(targetPath: string): string {
+  if (hasRawTraversalSegment(targetPath)) {
+    throw new PathGuardError('Path traversal ("..") is forbidden in HTTP audit log path.');
+  }
   const roots = {
     homeDir: os.homedir(),
     cwd: process.cwd(),
   };
-  assertSafeTargetPath(targetPath, roots);
-  assertSafeTargetPath(`${targetPath}.1`, roots);
+  const safeTarget = assertSafeTargetPath(targetPath, roots);
+  assertSafeTargetPath(`${safeTarget}.1`, roots);
+  return safeTarget;
 }
 
 export class HttpAuditLogger {
@@ -325,21 +329,21 @@ export class HttpAuditLogger {
   }
 
   private async rotateIfNeededAsync(targetPath: string, incomingBytes: number): Promise<void> {
-    const backupPath = `${targetPath}.1`;
-    assertSafeAuditTargets(targetPath);
-    const stat = await fs.promises.lstat(targetPath).catch(() => null);
+    const safeTarget = assertSafeAuditTargets(targetPath);
+    const backupPath = `${safeTarget}.1`;
+    const stat = await fs.promises.lstat(safeTarget).catch(() => null);
     if (stat && stat.size + incomingBytes >= this.maxBytes) {
-      await fs.promises.rename(targetPath, backupPath);
+      await fs.promises.rename(safeTarget, backupPath);
       await chmod0600IfPosix(backupPath);
     }
   }
 
   private async writeLineToFile(targetPath: string, line: string): Promise<void> {
-    assertSafeAuditTargets(targetPath);
-    const parentDir = path.dirname(targetPath);
+    const safeTarget = assertSafeAuditTargets(targetPath);
+    const parentDir = path.dirname(safeTarget);
     await fs.promises.mkdir(parentDir, { recursive: true, mode: 0o700 });
-    await this.rotateIfNeededAsync(targetPath, Buffer.byteLength(line, 'utf8'));
-    await appendLineSecureAsync(targetPath, line);
+    await this.rotateIfNeededAsync(safeTarget, Buffer.byteLength(line, 'utf8'));
+    await appendLineSecureAsync(safeTarget, line);
   }
 
   private enqueueFileWrite(targetPath: string, line: string): void {
@@ -366,9 +370,8 @@ export class HttpAuditLogger {
       process.stderr.write(line);
       return;
     }
-    const targetPath = this.filePath;
-    assertSafeAuditTargets(targetPath);
-    this.enqueueFileWrite(targetPath, line);
+    const safeTarget = assertSafeAuditTargets(this.filePath);
+    this.enqueueFileWrite(safeTarget, line);
   }
 
   async flush(): Promise<void> {

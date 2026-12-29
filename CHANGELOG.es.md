@@ -35,6 +35,9 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 - **Convergencia Ronda 4 (Endurecimiento `MEDIUM` en raíces confiables enlazadas simbólicamente):**
   - Añadidos `resolveCanonicalSymlinkTarget` y `assertSafeTargetPath` (`src/security/symlinkGuard.ts`, re-exportados por `src/utils/pathGuard.ts`) para que `HttpAuditLogger`, `initInventory` e `installSkill` rebasen destinos bajo raíces confiables enlazadas simbólicamente (`$HOME`, `cwd`, `os.tmpdir()`) conforme a `REQ-305`, rechazando igualmente cualquier segmento symlink por debajo de dichas raíces.
   - Actualizado `resolveContainedRealPath` (`src/utils/pathGuard.ts`) para aceptar rutas léxicas dentro de un `MIKROTIK_BASELINES_DIR` enlazado simbólicamente antes de la verificación estricta de contención tras `realpathSync`.
+- **Convergencia Ronda 5 (Cierre `HIGH` de traversal en auditoría y paridad en raíces symlink):**
+  - Endurecido `HttpAuditLogger` (`src/security/httpAuth.ts`) para rechazar segmentos `..` crudos (`hasRawTraversalSegment` en `src/security/symlinkGuard.ts`) y operar exclusivamente sobre la ruta canónica devuelta por `assertSafeTargetPath`, eliminando escapes POSIX `<symlink>/..`, y propagada la E/S canónica a `initInventory` e `installSkill`.
+  - Unificado el rebasado léxico-a-real en `saveGoldenSnapshot` (`src/services/configDiff.ts` vía `resolveLexicalChildPath`), `writeComplianceExportFile` (`src/services/complianceExport.ts` vía `resolveCanonicalSymlinkTarget`) y `upgrade` (`src/cli/upgrade.ts` preservando `homeDir`/`cwd` crudos).
 
 ## [3.0.0] - 2026-12-27
 

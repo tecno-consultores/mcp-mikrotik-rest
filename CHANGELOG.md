@@ -35,6 +35,9 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Convergence Round 4 (`MEDIUM` Symlinked Trusted-Root Hardening):**
   - Added `resolveCanonicalSymlinkTarget` and `assertSafeTargetPath` (`src/security/symlinkGuard.ts`, re-exported via `src/utils/pathGuard.ts`) so `HttpAuditLogger`, `initInventory`, and `installSkill` rebase targets under symlinked trusted roots (`$HOME`, `cwd`, `os.tmpdir()`) per `REQ-305` while still rejecting any symlink segment below those roots.
   - Updated `resolveContainedRealPath` (`src/utils/pathGuard.ts`) to accept lexical paths inside a symlinked `MIKROTIK_BASELINES_DIR` root before strict post-`realpathSync` containment verification.
+- **Convergence Round 5 (`HIGH` Audit Traversal & Symlinked-Root Parity Closure):**
+  - Hardened `HttpAuditLogger` (`src/security/httpAuth.ts`) to reject raw `..` traversal segments (`hasRawTraversalSegment` in `src/security/symlinkGuard.ts`) and operate exclusively on the canonical path returned by `assertSafeTargetPath`, eliminating POSIX `<symlink>/..` directory escapes, and propagated canonical target I/O into `initInventory` and `installSkill`.
+  - Unified lexical-to-real root rebasing across `saveGoldenSnapshot` (`src/services/configDiff.ts` via `resolveLexicalChildPath`), `writeComplianceExportFile` (`src/services/complianceExport.ts` via `resolveCanonicalSymlinkTarget`), and `upgrade` (`src/cli/upgrade.ts` preserving raw symlinked `homeDir`/`cwd`).
 
 ## [3.0.0] - 2026-12-27
 

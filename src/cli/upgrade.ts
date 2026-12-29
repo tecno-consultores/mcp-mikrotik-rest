@@ -274,14 +274,20 @@ async function resolveUpgradeUpdateCheck(
 }
 
 function resolveUpgradeDirs(deps: UpgradeCliDeps): {
+  readonly rawHomeDir: string;
+  readonly rawCwd: string;
   readonly homeDir: string;
   readonly cwd: string;
   readonly env: NodeJS.ProcessEnv;
   readonly activePackageRoot: string;
 } {
+  const rawHomeDir = deps.homeDir ?? os.homedir();
+  const rawCwd = deps.cwd ?? process.cwd();
   return {
-    homeDir: resolveSafeRootDir(deps.homeDir ?? os.homedir()),
-    cwd: resolveSafeRootDir(deps.cwd ?? process.cwd()),
+    rawHomeDir,
+    rawCwd,
+    homeDir: resolveSafeRootDir(rawHomeDir),
+    cwd: resolveSafeRootDir(rawCwd),
     env: deps.env ?? process.env,
     activePackageRoot: deps.activePackageRoot ?? getPackageRootDir(),
   };
@@ -291,7 +297,7 @@ async function executeUpgrade(
   args: readonly string[],
   deps: UpgradeCliDeps
 ): Promise<CliCommandOutput> {
-  const { homeDir, cwd, env, activePackageRoot } = resolveUpgradeDirs(deps);
+  const { rawHomeDir, rawCwd, homeDir, cwd, env, activePackageRoot } = resolveUpgradeDirs(deps);
   const customCache = resolveEffectiveNpmCache(deps);
   const parsed = parseUpgradeArgs(args, env);
   if (!parsed.cacheOnly) {
@@ -301,7 +307,7 @@ async function executeUpgrade(
   const targeted = findStaleNpxCacheTargets(homeDir, customCache, activePackageRoot);
   const removed = pruneTargets(targeted, npxRoot, parsed.dryRun);
   const updateCheck = await resolveUpgradeUpdateCheck(parsed.offline, deps);
-  const skillRes = syncSkillsForUpgrade(parsed, { homeDir, cwd });
+  const skillRes = syncSkillsForUpgrade(parsed, { homeDir: rawHomeDir, cwd: rawCwd });
   if (skillRes.errorOutput !== undefined) {
     return { exitCode: 1, output: skillRes.errorOutput, isError: true };
   }
