@@ -10,6 +10,8 @@ import {
   copyFileAtomic0600Sync,
   isPathInsideRoot,
   readFileSecureBufferSync,
+  resolveSafeRootDir,
+  resolveSymlinkBoundary,
   writeFileAtomic0600Sync,
 } from '../security/symlinkGuard.js';
 
@@ -20,18 +22,10 @@ export {
   copyFileAtomic0600Sync,
   isPathInsideRoot,
   readFileSecureBufferSync,
+  resolveSafeRootDir,
+  resolveSymlinkBoundary,
   writeFileAtomic0600Sync,
 };
-
-export function resolveSafeRootDir(rootDir: string): string {
-  assertNoNullByte(rootDir);
-  const resolved = path.resolve(rootDir);
-  try {
-    return fs.realpathSync(resolved);
-  } catch {
-    return resolved;
-  }
-}
 
 export function assertParentSegmentsNoSymlink(rootDir: string, targetPath: string): void {
   assertNoNullByte(rootDir);
@@ -46,9 +40,7 @@ export function assertParentSegmentsNoSymlink(rootDir: string, targetPath: strin
     return;
   }
   const parentDir = path.dirname(resolvedTarget);
-  if (isPathInsideRoot(resolvedRoot, parentDir)) {
-    assertNoSymlinkSegments(resolvedRoot, parentDir);
-  }
+  assertNoSymlinkSegments(resolvedRoot, parentDir);
 }
 
 function safeRealpath(target: string, label: string): string {

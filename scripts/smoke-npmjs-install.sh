@@ -10,13 +10,19 @@
 #
 # Usage:
 #   ./scripts/smoke-npmjs-install.sh            # tests @latest
-#   ./scripts/smoke-npmjs-install.sh 2.0.0      # tests @2.0.0
+#   ./scripts/smoke-npmjs-install.sh 3.0.0      # tests @3.0.0
 
 LC_ALL=C
 set -euo pipefail
 
 if [[ "${EUID}" -eq 0 ]] && [ ! -f /.dockerenv ]; then
   echo "ERROR: Do not run this script as root on the host." >&2
+  exit 1
+fi
+
+if [ "$#" -gt 1 ]; then
+  echo "ERROR: Unexpected extra arguments: $*" >&2
+  echo "Use --help to see supported options." >&2
   exit 1
 fi
 
@@ -170,7 +176,7 @@ function checkStdioMode(label, extraArgs, envOverrides, expectedTools, expectedP
       jsonrpc: "2.0",
       id: 1,
       method: "initialize",
-      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "npmjs-smoke", version: "2.0.0" } },
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "npmjs-smoke", version: "3.0.0" } },
     }) + "\n");
   });
 }

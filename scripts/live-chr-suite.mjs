@@ -2,7 +2,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 //
-// Extensive Live MikroTik RouterOS v7 CHR Verification Suite (v2.0.0)
+// Extensive Live MikroTik RouterOS v7 CHR Verification Suite (v3.0.0)
 // Exercises all 29 MCP tools (25 RO + 4 Mut), 10 SOP prompts (9 RO / 10 RW), 6 resources (5 RO / 6 RW),
 // CLI doctor, TOFU pinning (match & mismatch), 5-barrier adversarial security,
 // Safe Mode 60s (PUT/PATCH/POST-singleton/DELETE + live scheduler rollback execution),

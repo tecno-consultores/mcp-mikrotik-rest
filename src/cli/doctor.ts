@@ -172,11 +172,14 @@ export function detectBinaryOrigin(
 
 function inspectIdeConfigs(
   homeDir: string,
-  platform: NodeJS.Platform
+  platform: NodeJS.Platform,
+  currentVersion: string
 ): DoctorReport['ide_configs'] {
   return getDoctorIdeMcpTargets(platform)
     .flatMap((target) =>
-      target.relPaths.map((rel) => inspectSingleIdeFile(target.client, path.join(homeDir, rel)))
+      target.relPaths.map((rel) =>
+        inspectSingleIdeFile(target.client, path.join(homeDir, rel), currentVersion)
+      )
     )
     .filter((entry): entry is NonNullable<typeof entry> => entry !== null);
 }
@@ -195,16 +198,17 @@ function hasExactPinToken(text: string, needle: string): boolean {
   return false;
 }
 
-function hasCurrentOrLatestPin(text: string): boolean {
+function hasCurrentOrLatestPin(text: string, currentVersion: string): boolean {
   return (
-    hasExactPinToken(text, `${PACKAGE_NAME}@${PACKAGE_VERSION}`) ||
+    hasExactPinToken(text, `${PACKAGE_NAME}@${currentVersion}`) ||
     hasExactPinToken(text, `${PACKAGE_NAME}@latest`)
   );
 }
 
 function inspectSingleIdeFile(
   client: string,
-  fullPath: string
+  fullPath: string,
+  currentVersion: string
 ): { readonly client: string; readonly path: string; readonly version_drift: boolean } | null {
   if (!fs.existsSync(fullPath)) {
     return null;
@@ -214,7 +218,7 @@ function inspectSingleIdeFile(
     if (!text.includes(MCP_SERVER_KEY) && !text.includes(PACKAGE_NAME)) {
       return null;
     }
-    return { client, path: fullPath, version_drift: !hasCurrentOrLatestPin(text) };
+    return { client, path: fullPath, version_drift: !hasCurrentOrLatestPin(text, currentVersion) };
   } catch {
     return null;
   }
@@ -231,7 +235,8 @@ function readSkillStampSafe(stampPath: string): string | null {
 function collectTargetSkillStamps(
   homeDir: string,
   target: string,
-  relDir: string
+  relDir: string,
+  currentVersion: string
 ): { readonly target: string; readonly installed_version: string; readonly drift: boolean }[] {
   const found: {
     readonly target: string;
@@ -242,13 +247,17 @@ function collectTargetSkillStamps(
     const stampPath = path.join(homeDir, candidateRel, SKILL_FOLDER_NAME, SKILL_VERSION_STAMP_FILE);
     const installed = readSkillStampSafe(stampPath);
     if (installed !== null) {
-      found.push({ target, installed_version: installed, drift: installed !== PACKAGE_VERSION });
+      found.push({ target, installed_version: installed, drift: installed !== currentVersion });
     }
   }
   return found;
 }
 
-function inspectSkillStamps(homeDir: string, cwd: string): DoctorReport['skill_stamps'] {
+function inspectSkillStamps(
+  homeDir: string,
+  cwd: string,
+  currentVersion: string
+): DoctorReport['skill_stamps'] {
   const stamps: {
     readonly target: string;
     readonly installed_version: string;
@@ -266,11 +275,11 @@ function inspectSkillStamps(homeDir: string, cwd: string): DoctorReport['skill_s
     stamps.push({
       target: 'workspace',
       installed_version: wsInstalled,
-      drift: wsInstalled !== PACKAGE_VERSION,
+      drift: wsInstalled !== currentVersion,
     });
   }
   for (const [target, relDir] of Object.entries(GLOBAL_SKILL_TARGET_REL_DIRS)) {
-    stamps.push(...collectTargetSkillStamps(homeDir, target, relDir));
+    stamps.push(...collectTargetSkillStamps(homeDir, target, relDir, currentVersion));
   }
   return stamps;
 }
@@ -496,6 +505,7 @@ async function buildDoctorReport(
   opts: { readonly offline: boolean; readonly strict: boolean },
   deps: ResolvedDoctorDeps
 ): Promise<DoctorReport> {
+  const currentVersion = deps.currentVersion ?? PACKAGE_VERSION;
   const loaded = tryLoadInventory(deps.env);
   const [routers, docsReachable, updateCheck] = await Promise.all([
     probeDoctorRouters(loaded.inventory),
@@ -505,7 +515,7 @@ async function buildDoctorReport(
   return {
     package: PACKAGE_NAME,
     mcp_registry_name: MCP_REGISTRY_NAME,
-    version: deps.currentVersion ?? PACKAGE_VERSION,
+    version: currentVersion,
     binary_origin: detectBinaryOrigin(),
     offline: opts.offline,
     strict: opts.strict,
@@ -520,8 +530,8 @@ async function buildDoctorReport(
       deps.hasExplicitEnv,
       deps.hasExplicitHome
     ),
-    ide_configs: inspectIdeConfigs(deps.homeDir, deps.platform),
-    skill_stamps: inspectSkillStamps(deps.homeDir, deps.cwd),
+    ide_configs: inspectIdeConfigs(deps.homeDir, deps.platform, currentVersion),
+    skill_stamps: inspectSkillStamps(deps.homeDir, deps.cwd, currentVersion),
     npmjs_latest: toLegacyLatestVersionString(updateCheck),
     update_check: updateCheck,
   };

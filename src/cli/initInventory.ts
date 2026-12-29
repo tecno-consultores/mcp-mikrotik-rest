@@ -8,8 +8,8 @@ import { stringify as stringifyYaml } from 'yaml';
 import { expandLeadingTilde } from '../config/env.js';
 import {
   assertNoSymlinkSegments,
-  isPathInsideRoot,
   resolveSafeRootDir,
+  resolveSymlinkBoundary,
   writeFileAtomic0600Sync,
 } from '../utils/pathGuard.js';
 import { hasControlCharacters } from '../security/redactor.js';
@@ -94,16 +94,6 @@ function resolveTargetOutputPath(rawPath: string, homeDir: string, cwd: string):
   return path.resolve(cwd, expanded);
 }
 
-function resolveSymlinkBoundary(homeDir: string, cwd: string, targetPath: string): string {
-  if (isPathInsideRoot(homeDir, targetPath)) {
-    return homeDir;
-  }
-  if (isPathInsideRoot(cwd, targetPath)) {
-    return cwd;
-  }
-  return path.parse(targetPath).root;
-}
-
 function executeInitInventory(
   args: readonly string[],
   deps: { readonly homeDir?: string; readonly cwd?: string }
@@ -112,7 +102,7 @@ function executeInitInventory(
   const cwd = resolveSafeRootDir(deps.cwd ?? process.cwd());
   const parsed = parseInitArgs(args, homeDir);
   const fullPath = resolveTargetOutputPath(parsed.outputPath, homeDir, cwd);
-  const boundary = resolveSymlinkBoundary(homeDir, cwd, fullPath);
+  const boundary = resolveSymlinkBoundary(fullPath, { homeDir, cwd });
   return writeInventoryTemplateFile(fullPath, parsed.force, boundary);
 }
 

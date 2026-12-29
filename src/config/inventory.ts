@@ -1,6 +1,7 @@
 // SPDX-License-Identifier: MIT
 // Copyright (C) 2026 Tecno Consultores
 
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
@@ -141,15 +142,27 @@ function optionalField<K extends string, V>(key: K, value: V | undefined): Parti
   return value !== undefined ? ({ [key]: value } as Partial<Record<K, V>>) : {};
 }
 
-function normalizeOptionalInventoryPath(
-  raw: string | undefined,
-  label: string
-): string | undefined {
-  const trimmed = raw?.trim();
-  return trimmed ? expandLeadingTilde(assertNoControlChars(trimmed, label)) : undefined;
+function resolveInventoryHomeDir(env: NodeJS.ProcessEnv): string {
+  return env.HOME || env.USERPROFILE || os.homedir();
 }
 
-function extractOptionalTlsAndGolden(entry: ParsedInventoryEntry): {
+function normalizeOptionalInventoryPath(
+  raw: string | undefined,
+  label: string,
+  env: NodeJS.ProcessEnv
+): string | undefined {
+  if (raw === undefined) {
+    return undefined;
+  }
+  assertNoControlChars(raw, label);
+  const trimmed = raw.trim();
+  return trimmed ? expandLeadingTilde(trimmed, resolveInventoryHomeDir(env)) : undefined;
+}
+
+function extractOptionalTlsAndGolden(
+  entry: ParsedInventoryEntry,
+  env: NodeJS.ProcessEnv
+): {
   readonly fingerprint?: string;
   readonly caCertPath?: string;
   readonly goldenPath?: string;
@@ -160,11 +173,13 @@ function extractOptionalTlsAndGolden(entry: ParsedInventoryEntry): {
     : undefined;
   const caCertPath = normalizeOptionalInventoryPath(
     entry.ca_cert_path,
-    `${entry.router_id}.ca_cert_path`
+    `${entry.router_id}.ca_cert_path`,
+    env
   );
   const goldenPath = normalizeOptionalInventoryPath(
     entry.golden_rsc_path,
-    `${entry.router_id}.golden_rsc_path`
+    `${entry.router_id}.golden_rsc_path`,
+    env
   );
   return {
     ...optionalField('fingerprint', fingerprint),
@@ -173,10 +188,13 @@ function extractOptionalTlsAndGolden(entry: ParsedInventoryEntry): {
   };
 }
 
-function buildMetadataFromEntry(entry: ParsedInventoryEntry): RouterMetadata {
+function buildMetadataFromEntry(
+  entry: ParsedInventoryEntry,
+  env: NodeJS.ProcessEnv
+): RouterMetadata {
   const endpoint = parseRouterHostPort(entry.host, entry.port);
   assertNoControlChars(entry.username, `router ${entry.router_id} username`);
-  const extra = extractOptionalTlsAndGolden(entry);
+  const extra = extractOptionalTlsAndGolden(entry, env);
   return {
     router_id: entry.router_id,
     name: assertNoControlChars(entry.name, `${entry.router_id}.name`),
@@ -221,7 +239,7 @@ function assembleFleetRouters(
       throw new ConfigValidationError(`Duplicate router_id '${entry.router_id}' in inventory.`);
     }
     seen.add(entry.router_id);
-    routers.push(buildMetadataFromEntry(entry));
+    routers.push(buildMetadataFromEntry(entry, env));
     const password = resolvePasswordFromEnv(entry.password_env, entry.router_id, env);
     credentials.set(entry.router_id, { username: entry.username, password });
   }
@@ -288,7 +306,8 @@ function resolveSingleTlsOptions(env: NodeJS.ProcessEnv): {
     : undefined;
   const caCertPath = normalizeOptionalInventoryPath(
     env.MIKROTIK_CA_CERT_PATH,
-    'MIKROTIK_CA_CERT_PATH'
+    'MIKROTIK_CA_CERT_PATH',
+    env
   );
   const allowInsecure = parseStrictEnvBoolean(
     env.MIKROTIK_ALLOW_INSECURE_TLS,

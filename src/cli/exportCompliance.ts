@@ -217,7 +217,7 @@ function formatComplianceCliOutput(
 }
 
 function resolveHomeDirectory(env: NodeJS.ProcessEnv): string {
-  return env.HOME ?? env.USERPROFILE ?? os.homedir();
+  return env.HOME || env.USERPROFILE || os.homedir();
 }
 
 function buildCliExportOptions(

@@ -175,13 +175,13 @@ EOF
   cat >"${FAKE_BIN}/docker" <<EOF
 #!/usr/bin/env bash
 ARGS="\$*"
-if [[ "\$ARGS" == *"npm view"* ]]; then
+if [[ "\$ARGS" == *"pnpm view"* ]]; then
   c=\$(cat "${POLL_COUNT_FILE}")
   echo \$((c + 1)) >"${POLL_COUNT_FILE}"
   echo "1.3.0"
   exit 0
 fi
-if [[ "\$ARGS" == *"npm pack --dry-run"* ]]; then
+if [[ "\$ARGS" == *"pnpm pack --dry-run"* ]]; then
   echo "total files: 5"
   exit 0
 fi
@@ -197,7 +197,7 @@ EOF
     bash "${SCRIPT}" --skip-tests
   [ "$status" -eq 1 ]
   [[ "$output" == *"CDN propagation"* ]] || [[ "$output" == *"did not converge"* ]]
-  # 1 pre-publish check + 6 propagation polls = 7 npm view calls
+  # 1 pre-publish check + 6 propagation polls = 7 pnpm view calls
   [ "$(cat "${POLL_COUNT_FILE}")" -ge 6 ]
 }
 

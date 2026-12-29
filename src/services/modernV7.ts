@@ -398,9 +398,23 @@ const EXPLICIT_ZERO_DURATIONS: ReadonlySet<string> = new Set([
   '00:00:00',
 ]);
 
+const SUB_SECOND_UNIT_RE = /^\d{1,9}(?:ms|us|ns)$/;
+const SUB_SECOND_DECIMAL_UNIT_RE = /^\d{1,9}\.\d{1,9}(?:ms|us|ns)$/;
+const SUB_SECOND_SECONDS_RE = /^0\.\d{1,9}s$/;
+const SUB_SECOND_HMS_RE = /^00:00:00\.\d{1,9}$/;
+
+function isSubSecondDuration(lower: string): boolean {
+  return (
+    SUB_SECOND_UNIT_RE.test(lower) ||
+    SUB_SECOND_DECIMAL_UNIT_RE.test(lower) ||
+    SUB_SECOND_SECONDS_RE.test(lower) ||
+    SUB_SECOND_HMS_RE.test(lower)
+  );
+}
+
 function isExplicitZeroDuration(raw: string): boolean {
   const lower = raw.trim().toLowerCase();
-  return EXPLICIT_ZERO_DURATIONS.has(lower) || lower === '00:00:00.0';
+  return EXPLICIT_ZERO_DURATIONS.has(lower) || isSubSecondDuration(lower);
 }
 
 function parseHandshakeAge(rawHandshake: string | null): number | null {

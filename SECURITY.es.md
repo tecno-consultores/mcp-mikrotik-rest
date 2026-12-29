@@ -37,7 +37,7 @@
 2. **Normalización de ruta (3x `decodeURIComponent` + NFKC):** bloquea `..`, barras codificadas (`%2f`, `%5c`), bytes NUL, caracteres de control e inyección de query.
 3. **Denylist de rutas sensibles/DoS:** bloquea **41** rutas sensibles/DoS incluyendo `/user`, `/user-manager`, `/certificate`, `/file`, `/snmp/community`, `/container/envs`, `/ip/ipsec/key`, `/ip/ipsec/identity`, `/ip/ipsec/installed-sa`, `/ppp/secret`, `/radius`, `/ip/hotspot/user`, `/interface/wifi/security`, `/interface/wireless/security-profiles`, `/system/backup`, `/system/script`, `/system/scheduler`, `/system/console`, `/console`, `/tool/fetch`, `/tool/bandwidth-test`, `/tool/flood-ping`, etc. (Las auditorías dedicadas de ciclo de vida TLS `/certificate` y `/rest/console/inspect` usan consultas `.proplist`/`syntax` estrictas sin claves privadas ni exposición de `/console` en consultas genéricas.)
 4. **Denylist de verbos mutantes:** bloquea **44** verbos mutantes exactos (incluyendo `wg-import`, `show-client-config`, `move`, `unset`, `delete`, `create`, `restore`, `power-cycle`, `blink`, `comment`, `wol`) y **12** prefijos mutantes en cualquier segmento de la ruta.
-5. **Tope de respuesta de `5 MiB` y barrera anti-OOM:** limita cada respuesta HTTP a `5 MiB` e impone `limit <= 100` en **13** tablas de alta cardinalidad (protegido contra `NaN`, exigiendo `filters` en `ip/route`, `ipv6/route`, `routing/route` e `ip/firewall/connection`), más paginación `offset` y modo `compact: true`.
+5. **Tope de respuesta de `5 MiB` y barrera anti-OOM:** limita cada respuesta HTTP a `5 MiB` e impone `limit <= 100` en **13** tablas de alta cardinalidad (protegido contra `NaN`, exigiendo `filters` en `ip/route`, `ipv6/route`, `routing/route`, `ip/firewall/connection` e `ipv6/firewall/connection`), más paginación `offset` y modo `compact: true`.
 
 ### 4. Doble Candado, Safe Mode 60s Multi-Paso y Aprobación Humana Adaptable
 
@@ -73,6 +73,15 @@ El motor **Safe Mode 60s** (`safemode_seconds: 10..300`, defecto `60`, operació
   3. **Bearer heredado (`MCP_HTTP_BEARER_TOKEN`):** token `>= 32` caracteres (fallo cerrado `RbacConfigError` si es menor o contiene caracteres de control) comparado con `crypto.timingSafeEqual` (`Bearer` insensible a mayúsculas).
 - Rechaza `Content-Type` no JSON con `415 Unsupported Media Type`, emite cabeceras RFC/OWASP completas (`Referrer-Policy: no-referrer`, `Allow: POST`, `WWW-Authenticate`, `Retry-After`), aplica rate limiting compuesto pre/post-auth normalizado a `/64` en IPv6 (`60` lecturas/min, `15` mutaciones/min), limita cuerpos (incluyendo chunked) a `1 MiB` (`413` + `Connection: close`), aplica `headersTimeout`/`connectionsCheckingInterval` anti-Slowloris, drenaje limpio ante `SIGTERM` (`4500ms` HTTP / `5000ms` gracia CLI + flush auditoría/OTLP) y timeout `504` (`MCP_HTTP_REQUEST_TIMEOUT_MS`), y escribe auditoría NDJSON append-only `0600` anti-symlink (`MCP_HTTP_AUDIT_LOG_PATH`, `MCP_HTTP_AUDIT_MAX_BYTES`) con cola acotada, atribución `principal_id` y rotación `.1`.
 - **Cadena de Suministro, OWASP ZAP Bloqueante en CI y SBOM CycloneDX 1.5 Offline:** Las publicaciones se realizan exclusivamente en `npmjs` + Official MCP Registry (`server.json` declara estrictamente 1 paquete `npm`; `Dockerfile` es solo para compilación local), validado con OWASP ZAP 2.15 bloqueante en CI de PR (`make qa-zap`, incluyendo sondas parametrizadas `tools/call`), evaluaciones Promptfoo offline reales (`$0`, `ai-evals/mcpOfflineProvider.mjs`), `pnpm audit --prod --audit-level=high`, Trivy FS IaC/secretos (cubriendo `scripts/` y todo `.env*` rastreado) y `reports/sbom.cdx.json` determinista offline (`make qa-sbom`).
+
+---
+
+## Documentación de Seguridad y Registros de Decisiones de Arquitectura (ADRs)
+
+- [docs/SAFE_MODE_AND_SECURITY.es.md](docs/SAFE_MODE_AND_SECURITY.es.md) — Detalle de la guardia solo-lectura de 5 barreras, benchmark CIS de 36 directivas y ciclo de vida Safe Mode 60s.
+- [ADR-0001: Arquitectura REST-Only Cero SSH](docs/adr/0001-rest-only-zero-ssh-architecture.md)
+- [ADR-0002: Rollback Safe Mode 60s vía Scheduler](docs/adr/0002-safemode-scheduler-rollback.md)
+- [ADR-0003: Diff de Configuración Dual-Mode](docs/adr/0003-dual-mode-config-diff.md)
 
 ---
 

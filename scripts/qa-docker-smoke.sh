@@ -17,6 +17,11 @@ if [[ "${EUID}" -eq 0 ]] && [ ! -f /.dockerenv ]; then
   exit 1
 fi
 
+if [ "$#" -gt 1 ]; then
+  echo "ERROR: Unexpected extra arguments: $*" >&2
+  exit 1
+fi
+
 case "${1:-}" in
   "") ;;
   -h | --help)
@@ -89,7 +94,7 @@ STDIO_OUT="$(printf '%s\n%s\n' \
     mcp-mikrotik-rest:qa-smoke)"
 printf '%s\n' "${STDIO_OUT}" | grep -q '"mikrotik_get_router_health"'
 
-STDIO_CID="$(docker run -d -i --rm --network none --read-only \
+STDIO_CID="$(docker run -d -i --rm --restart=no --network none --read-only \
   --tmpfs /tmp:size=32M,noexec,nosuid,nodev \
   --security-opt=no-new-privileges:true --cap-drop=ALL \
   -e MIKROTIK_HOST="https://192.0.2.1" \
@@ -159,7 +164,7 @@ server.listen(8443, '0.0.0.0', () => {
 });
 EOF
 
-MOCK_CID="$(docker run -d --rm --network "${NET_NAME}" --network-alias mock-ros \
+MOCK_CID="$(docker run -d --rm --restart=no --network "${NET_NAME}" --network-alias mock-ros \
   --read-only --tmpfs /tmp:size=32M,noexec,nosuid,nodev \
   --security-opt=no-new-privileges:true --cap-drop=ALL \
   -u "${QA_UID}:${QA_GID}" -e HOME=/tmp \
@@ -181,7 +186,7 @@ if [ -z "${MOCK_FP}" ]; then
 fi
 
 echo "[Docker Smoke 4/4] Verifying pruned HTTP container -> live HTTPS mock RouterOS + HTTP HEALTHCHECK..."
-HTTP_CID="$(docker run -d --rm --network "${NET_NAME}" --read-only \
+HTTP_CID="$(docker run -d --rm --restart=no --network "${NET_NAME}" --read-only \
   --tmpfs /tmp:size=32M,noexec,nosuid,nodev \
   --security-opt=no-new-privileges:true --cap-drop=ALL \
   -e MIKROTIK_HOST="https://mock-ros:8443" \

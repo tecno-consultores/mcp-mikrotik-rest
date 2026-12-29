@@ -88,16 +88,24 @@ function prefixSecurityFields(sec: Record<string, unknown> | undefined): Record<
   return out;
 }
 
+function resolveSecurityProfile(
+  row: Record<string, unknown> | undefined,
+  secProfiles: ReadonlyMap<string, Record<string, unknown>>
+): Record<string, unknown> {
+  const secName = row ? readStr(row, 'security') : '';
+  return prefixSecurityFields(secProfiles.get(secName));
+}
+
 function resolveWifiSecurityRow(
   iface: Record<string, unknown>,
   configs: ReadonlyMap<string, Record<string, unknown>>,
   secProfiles: ReadonlyMap<string, Record<string, unknown>>
 ): Record<string, unknown> {
   const cfg = configs.get(readStr(iface, 'configuration'));
-  const secName = readStr(iface, 'security') || (cfg ? readStr(cfg, 'security') : '');
   const merged: Record<string, unknown> = {};
+  mergeNonEmptyAttrs(merged, resolveSecurityProfile(cfg, secProfiles));
   mergeNonEmptyAttrs(merged, cfg);
-  mergeNonEmptyAttrs(merged, prefixSecurityFields(secProfiles.get(secName)));
+  mergeNonEmptyAttrs(merged, resolveSecurityProfile(iface, secProfiles));
   mergeNonEmptyAttrs(merged, iface);
   return merged;
 }

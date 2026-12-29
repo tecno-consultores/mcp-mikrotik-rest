@@ -48,8 +48,8 @@
 
 #### 7. `mikrotik_query_readonly`
 
-- **Parameters:** `router_id: string`, `ros_path: string`, `filters?: Record<string, string>`, `proplist?: string[]`, `limit?: int [1..100] (default 50)`, `offset?: int [>= 0] (default 0)`, `compact?: boolean (default false)`
-- **Behavior:** Universal zero-trust RouterOS v7 `POST /rest/<menu>/print` (plus read-only singleton fallback) engine protected by 5 mandatory barriers (3x `decodeURIComponent` + NFKC, **41 denylisted paths**, **44 mutating verbs + 12 prefixes**, **13** high-cardinality anti-OOM tables capped at `limit <= 100` with mandatory `filters` on `ip/route`, `ipv6/route`, `routing/route`, and `ip/firewall/connection`, 27-substring + 5 bounded-token recursive `[REDACTED]` preserving allowlisted BGP communities). Returns `total_available`, `offset`, `returned_count`, `has_more`, optional `proplist_hint` on wide rows, and strips volatile live counters when `compact: true`.
+- **Parameters:** `router_id: string`, `ros_path: string`, `filters?: Record<string, string>`, `proplist?: string[]`, `limit?: int [1..100] (default 50)`, `offset?: int [0..10000] (default 0)`, `compact?: boolean (default false)`
+- **Behavior:** Universal zero-trust RouterOS v7 `POST /rest/<menu>/print` (plus read-only singleton fallback) engine protected by 5 mandatory barriers (3x `decodeURIComponent` + NFKC, **41 denylisted paths**, **44 mutating verbs + 12 prefixes**, **13** high-cardinality anti-OOM tables capped at `limit <= 100` with mandatory `filters` on `ip/route`, `ipv6/route`, `routing/route`, `ip/firewall/connection`, and `ipv6/firewall/connection`, 27-substring + 5 bounded-token recursive `[REDACTED]` preserving allowlisted BGP communities). Returns `total_available`, `offset`, `returned_count`, `has_more`, optional `proplist_hint` on wide rows, and strips volatile live counters when `compact: true`.
 
 #### 8. `mikrotik_inspect_menu_schema`
 

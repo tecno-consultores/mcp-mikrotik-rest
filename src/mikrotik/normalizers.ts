@@ -93,28 +93,58 @@ function parseUnitDurationSeconds(lower: string): number {
   return state.total;
 }
 
-const HMS_PART_RE = /^\d{1,3}$/;
+const TWO_DIGIT_RE = /^\d{2}$/;
+const FRAC_DIGITS_RE = /^\d{1,9}$/;
 
-function parseColonHmsSeconds(token: string): number | null {
-  const whole = token.split('.', 1)[0] ?? '';
-  const parts = whole.split(':');
-  if (parts.length !== 3 || !parts.every((p) => HMS_PART_RE.test(p))) {
+function parseSecondsToken(rawSeconds: string): number | null {
+  const dotIdx = rawSeconds.indexOf('.');
+  const whole = dotIdx === -1 ? rawSeconds : rawSeconds.slice(0, dotIdx);
+  if (!TWO_DIGIT_RE.test(whole)) {
     return null;
   }
-  return Number(parts[0]) * 3600 + Number(parts[1]) * 60 + Number(parts[2]);
+  if (dotIdx !== -1 && !FRAC_DIGITS_RE.test(rawSeconds.slice(dotIdx + 1))) {
+    return null;
+  }
+  return Number(whole);
+}
+
+function findHoursStartIndex(text: string, colonIdx: number): number {
+  let start = colonIdx;
+  while (start > 0 && isAsciiDigit(text.charAt(start - 1))) {
+    start -= 1;
+  }
+  const len = colonIdx - start;
+  if (len < 1 || len > 3) {
+    return -1;
+  }
+  return start;
+}
+
+function findTrailingHmsBounds(
+  text: string
+): { readonly hStart: number; readonly prevColon: number; readonly lastColon: number } | null {
+  const lastColon = text.lastIndexOf(':');
+  const prevColon = lastColon > 0 ? text.lastIndexOf(':', lastColon - 1) : -1;
+  if (prevColon <= 0) {
+    return null;
+  }
+  const hStart = findHoursStartIndex(text, prevColon);
+  return hStart === -1 ? null : { hStart, prevColon, lastColon };
 }
 
 function parseColonUptimeSeconds(trimmedLower: string): number {
-  const tokens = trimmedLower.split(/\s+/).filter((t) => t.length > 0);
-  const last = tokens.at(-1);
-  const hms = last !== undefined ? parseColonHmsSeconds(last) : null;
-  if (hms === null) {
+  const bounds = findTrailingHmsBounds(trimmedLower);
+  if (!bounds) {
     return parseUnitDurationSeconds(trimmedLower);
   }
-  const prefixTotal = tokens
-    .slice(0, -1)
-    .reduce((sum, tok) => sum + parseUnitDurationSeconds(tok), 0);
-  return prefixTotal + hms;
+  const mm = trimmedLower.slice(bounds.prevColon + 1, bounds.lastColon);
+  const secs = parseSecondsToken(trimmedLower.slice(bounds.lastColon + 1));
+  if (!TWO_DIGIT_RE.test(mm) || secs === null) {
+    return parseUnitDurationSeconds(trimmedLower);
+  }
+  const hours = Number(trimmedLower.slice(bounds.hStart, bounds.prevColon));
+  const prefix = trimmedLower.slice(0, bounds.hStart);
+  return parseUnitDurationSeconds(prefix) + hours * 3600 + Number(mm) * 60 + secs;
 }
 
 export function parseRouterOsUptimeSeconds(raw: unknown): number {

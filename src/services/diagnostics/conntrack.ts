@@ -86,13 +86,13 @@ function readPacketPair(row: Record<string, unknown>): {
   };
 }
 
-function incrementCounter(counts: Record<string, number>, raw: unknown): void {
+function incrementCounter(counts: Map<string, number>, raw: unknown): void {
   if (typeof raw !== 'string') {
     return;
   }
   const key = raw.trim().toLowerCase();
   if (key.length > 0) {
-    counts[key] = (counts[key] ?? 0) + 1;
+    counts.set(key, (counts.get(key) ?? 0) + 1);
   }
 }
 
@@ -105,12 +105,12 @@ function aggregateConnections(rows: readonly Record<string, unknown>[]): {
 } {
   const bySrc = new Map<string, IpAggregate>();
   const byDst = new Map<string, IpAggregate>();
-  const protocolBreakdown: Record<string, number> = {};
-  const tcpStateBreakdown: Record<string, number> = {};
+  const protocolCounts = new Map<string, number>();
+  const tcpStateCounts = new Map<string, number>();
   let ignoredBroadcastEntries = 0;
   for (const row of rows) {
-    incrementCounter(protocolBreakdown, row.protocol);
-    incrementCounter(tcpStateBreakdown, row['tcp-state']);
+    incrementCounter(protocolCounts, row.protocol);
+    incrementCounter(tcpStateCounts, row['tcp-state']);
     const srcIp = stripPortFromEndpoint(row['src-address']);
     const dstIp = stripPortFromEndpoint(row['dst-address']);
     if (isNoiseEndpoint(srcIp, dstIp)) {
@@ -122,7 +122,13 @@ function aggregateConnections(rows: readonly Record<string, unknown>[]): {
     addAggregate(bySrc, srcIp, totalPkts, pkts.rateBps);
     addAggregate(byDst, dstIp, totalPkts, pkts.rateBps);
   }
-  return { bySrc, byDst, ignoredBroadcastEntries, protocolBreakdown, tcpStateBreakdown };
+  return {
+    bySrc,
+    byDst,
+    ignoredBroadcastEntries,
+    protocolBreakdown: Object.fromEntries(protocolCounts),
+    tcpStateBreakdown: Object.fromEntries(tcpStateCounts),
+  };
 }
 
 interface SpikeRow {

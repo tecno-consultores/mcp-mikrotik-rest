@@ -347,7 +347,7 @@ function syncSkillsForUpgrade(
   if (res.exitCode !== 0) {
     return { synced: false, errorOutput: `Error [upgrade]: ${redactErrorMessage(res.output)}\n` };
   }
-  return { synced: true };
+  return { synced: !parsed.dryRun };
 }
 
 function formatUpgradeCommandLines(

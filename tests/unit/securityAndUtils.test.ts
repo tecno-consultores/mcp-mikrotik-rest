@@ -5,9 +5,13 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
+import { runExportComplianceCli } from '../../src/cli/exportCompliance.js';
 import { runInitInventoryCli } from '../../src/cli/initInventory.js';
 import { runInstallSkillCli } from '../../src/cli/installSkill.js';
+import { ConfigValidationError, parseRuntimeEnv } from '../../src/config/env.js';
+import { loadFleetInventory } from '../../src/config/inventory.js';
 import { sanitizePromptArg } from '../../src/mcp/prompts.js';
+import { parseRouterOsUptimeSeconds } from '../../src/mikrotik/normalizers.js';
 import {
   HttpAuditLogger,
   HttpRequestAuthenticator,
@@ -35,6 +39,7 @@ import {
   assertAllowedDocsUrl,
   assertAllowedLlmsUrl,
   assertAllowedNvdUrl,
+  createPinnedLookup,
   safeExternalFetch,
 } from '../../src/security/ssrfGuard.js';
 import {
@@ -61,6 +66,7 @@ import {
   copyFileAtomic0600Sync,
   isPathInsideRoot,
   resolveContainedRealPath,
+  resolveSymlinkBoundary,
 } from '../../src/utils/pathGuard.js';
 import {
   PACKAGE_NAME,
@@ -323,6 +329,48 @@ describe('security/ssrfGuard', () => {
       safeExternalFetch(assertAllowedLlmsUrl(), { maxBytes: 128, fetchFn: hugeFetch })
     ).rejects.toThrow(ResponseTooLargeError);
   });
+
+  it('selects requested IPv4/IPv6 family in createPinnedLookup while honoring all:true and fallback', () => {
+    const v4 = { address: '198.51.100.10', family: 4 as const };
+    const v6 = { address: '2001:db8::10', family: 6 as const };
+    const runLookup = (
+      records: readonly { readonly address: string; readonly family: 4 | 6 }[],
+      opts: Parameters<ReturnType<typeof createPinnedLookup>>[1]
+    ) => {
+      let captured: {
+        err: NodeJS.ErrnoException | null;
+        address: string | readonly { readonly address: string; readonly family: 4 | 6 }[];
+        family?: number;
+      } = { err: null, address: '' };
+      createPinnedLookup(records)('manual.mikrotik.com', opts, (err, address, family) => {
+        captured = family !== undefined ? { err, address, family } : { err, address };
+      });
+      return captured;
+    };
+
+    expect(runLookup([v4, v6], 6)).toEqual({ err: null, address: v6.address, family: 6 });
+    expect(runLookup([v4, v6], { family: 6 })).toEqual({
+      err: null,
+      address: v6.address,
+      family: 6,
+    });
+    expect(runLookup([v6, v4], 4)).toEqual({ err: null, address: v4.address, family: 4 });
+    expect(runLookup([v6, v4], { family: 4 })).toEqual({
+      err: null,
+      address: v4.address,
+      family: 4,
+    });
+    expect(runLookup([v4, v6], { all: true, family: 6 })).toEqual({ err: null, address: [v4, v6] });
+    expect(runLookup([v4, v6], undefined)).toEqual({ err: null, address: v4.address, family: 4 });
+    expect(runLookup([v4, v6], { family: 0 })).toEqual({
+      err: null,
+      address: v4.address,
+      family: 4,
+    });
+    expect(runLookup([v4], { family: 6 })).toEqual({ err: null, address: v4.address, family: 4 });
+    const emptyRes = runLookup([], undefined);
+    expect(emptyRes.err).toBeInstanceOf(Error);
+  });
 });
 
 describe('security/httpAuth', () => {
@@ -416,6 +464,29 @@ describe('security/httpAuth', () => {
     const rotated = fs.readFileSync(`${logPath}.1`, 'utf8');
     expect(rotated).not.toContain('secret123');
     expect(rotated).toContain(REDACTED_VALUE);
+  });
+
+  it('rejects external ancestor symlinks in HttpAuditLogger before creating directories (R3-P1-001)', async () => {
+    const extBase = makeTempDir('mcp-audit-ext-');
+    const realTarget = path.join(extBase, 'real-dir');
+    fs.mkdirSync(realTarget);
+    const symAncestor = path.join(extBase, 'sym-ancestor');
+    fs.symlinkSync(realTarget, symAncestor);
+
+    const auditPath = path.join(symAncestor, 'nested', 'audit.ndjson');
+    const logger = new HttpAuditLogger({ filePath: auditPath });
+    expect(() =>
+      logger.log({
+        timestamp: '2026-12-29T20:00:00Z',
+        clientIp: '127.0.0.1',
+        method: 'POST',
+        status: 200,
+        outcome: 'ok',
+        durationMs: 1,
+      })
+    ).toThrow(PathGuardError);
+    await logger.flush();
+    expect(fs.existsSync(path.join(realTarget, 'nested'))).toBe(false);
   });
 });
 
@@ -631,7 +702,20 @@ describe('utils (logger, version, pathGuard, ideConfigPaths)', () => {
     expect(agOnlyTargets).toContain('antigravity');
     expect(agOnlyTargets).not.toContain('gemini-cli');
 
-    fs.writeFileSync(path.join(agHome, '.gemini', 'settings.json'), '{}', { mode: 0o600 });
+    const settingsPath = path.join(agHome, '.gemini', 'settings.json');
+    fs.mkdirSync(settingsPath);
+    const dirSettingsAuto = runInstallSkillCli(['--target', 'auto', '--dry-run', '--json'], {
+      homeDir: agHome,
+      cwd: isoCwd,
+    });
+    expect(dirSettingsAuto.exitCode).toBe(0);
+    const dirSettingsTargets = (
+      JSON.parse(dirSettingsAuto.output) as { installed: { target: string }[] }
+    ).installed.map((item) => item.target);
+    expect(dirSettingsTargets).not.toContain('gemini-cli');
+    fs.rmSync(settingsPath, { recursive: true, force: true });
+
+    fs.writeFileSync(settingsPath, '{}', { mode: 0o600 });
     const withGeminiAuto = runInstallSkillCli(['--target', 'auto', '--dry-run', '--json'], {
       homeDir: agHome,
       cwd: isoCwd,
@@ -643,5 +727,140 @@ describe('utils (logger, version, pathGuard, ideConfigPaths)', () => {
     const withGeminiTargets = withGeminiParsed.installed.map((item) => item.target);
     expect(withGeminiTargets).toContain('antigravity');
     expect(withGeminiTargets).toContain('gemini-cli');
+  });
+
+  it('resolves closest symlink boundary, honors inventory env.HOME/control-char checks, falls back on empty exportCompliance HOME, and parses glued RouterOS uptimes', async () => {
+    const homeDir = makeTempDir('mcp-r3-home-');
+    const cwd = path.join(homeDir, 'workspace');
+    fs.mkdirSync(cwd);
+    expect(resolveSymlinkBoundary(path.join(cwd, 'out.yaml'), { homeDir, cwd })).toBe(
+      fs.realpathSync(cwd)
+    );
+    expect(resolveSymlinkBoundary(path.join(homeDir, 'out.yaml'), { homeDir, cwd })).toBe(
+      fs.realpathSync(homeDir)
+    );
+    expect(resolveSymlinkBoundary(path.join(os.tmpdir(), 'outside-leaf.log'))).toBe(
+      fs.realpathSync(os.tmpdir())
+    );
+    const fsRoot = path.parse(homeDir).root;
+    const outsideRootPath = path.join(fsRoot, 'nonexistent-boundary', 'a.log');
+    expect(resolveSymlinkBoundary(outsideRootPath, { homeDir, cwd })).toBe(fsRoot);
+    expect(() => resolveSymlinkBoundary('bad\0path')).toThrow(PathGuardError);
+    expect(() => assertParentSegmentsNoSymlink(homeDir, homeDir)).not.toThrow();
+
+    // inventory.ts: env.HOME tilde expansion + control-char-only rejection before trim()
+    const invDir = makeTempDir('mcp-r3-inv-');
+    const invFile = path.join(invDir, 'routers.json');
+    fs.writeFileSync(
+      invFile,
+      JSON.stringify({
+        routers: [
+          {
+            router_id: 'edge-01',
+            name: 'Edge 01',
+            host: 'https://192.0.2.10',
+            username: 'mcp-ro',
+            password_env: 'R3_PASS',
+            ca_cert_path: '~/certs/ca.pem',
+            golden_rsc_path: '~/golden/edge-01.rsc',
+          },
+        ],
+      }),
+      { mode: 0o600 }
+    );
+    const fleetEnv: NodeJS.ProcessEnv = {
+      HOME: homeDir,
+      MIKROTIK_INVENTORY_FILE: invFile,
+      R3_PASS: 'fake-r3-pass-1234',
+    };
+    const fleetInv = loadFleetInventory(parseRuntimeEnv(fleetEnv), fleetEnv);
+    expect(fleetInv.getRouter('edge-01').ca_cert_path).toBe(path.join(homeDir, 'certs', 'ca.pem'));
+    expect(fleetInv.getRouter('edge-01').golden_rsc_path).toBe(
+      path.join(homeDir, 'golden', 'edge-01.rsc')
+    );
+
+    const badInvFile = path.join(invDir, 'bad-ctrl.json');
+    fs.writeFileSync(
+      badInvFile,
+      JSON.stringify({
+        routers: [
+          {
+            router_id: 'edge-01',
+            name: 'Edge 01',
+            host: 'https://192.0.2.10',
+            username: 'mcp-ro',
+            password_env: 'R3_PASS',
+            ca_cert_path: '\n',
+          },
+        ],
+      }),
+      { mode: 0o600 }
+    );
+    const badFleetEnv: NodeJS.ProcessEnv = {
+      HOME: homeDir,
+      MIKROTIK_INVENTORY_FILE: badInvFile,
+      R3_PASS: 'fake-r3-pass-1234',
+    };
+    expect(() => loadFleetInventory(parseRuntimeEnv(badFleetEnv), badFleetEnv)).toThrow(
+      ConfigValidationError
+    );
+
+    const singleBase: NodeJS.ProcessEnv = {
+      MIKROTIK_HOST: 'https://192.0.2.11',
+      MIKROTIK_USERNAME: 'mcp-ro',
+      MIKROTIK_PASSWORD: 'fake-r3-pass-1234',
+    };
+    const singleWin = loadFleetInventory(parseRuntimeEnv(singleBase), {
+      ...singleBase,
+      HOME: '',
+      USERPROFILE: homeDir,
+      MIKROTIK_CA_CERT_PATH: '~/win-ca.pem',
+    });
+    expect(singleWin.getRouter('default').ca_cert_path).toBe(path.join(homeDir, 'win-ca.pem'));
+
+    const singleOsHome = loadFleetInventory(parseRuntimeEnv(singleBase), {
+      ...singleBase,
+      MIKROTIK_CA_CERT_PATH: '~/os-ca.pem',
+    });
+    expect(singleOsHome.getRouter('default').ca_cert_path).toBe(
+      path.join(os.homedir(), 'os-ca.pem')
+    );
+
+    const singleBlank = loadFleetInventory(parseRuntimeEnv(singleBase), {
+      ...singleBase,
+      MIKROTIK_CA_CERT_PATH: '   ',
+    });
+    expect(singleBlank.getRouter('default').ca_cert_path).toBeUndefined();
+
+    expect(() =>
+      loadFleetInventory(parseRuntimeEnv(singleBase), {
+        ...singleBase,
+        MIKROTIK_CA_CERT_PATH: '\n',
+      })
+    ).toThrow(ConfigValidationError);
+
+    // exportCompliance.ts: empty env.HOME falls back to USERPROFILE / os.homedir()
+    const expHome = makeTempDir('mcp-r3-exp-');
+    const expRes = await runExportComplianceCli(['--output', '~/compliance.sarif'], {
+      env: { HOME: '', USERPROFILE: expHome },
+    });
+    expect(expRes.exitCode).toBe(0);
+    expect(fs.existsSync(path.join(expHome, 'compliance.sarif'))).toBe(true);
+
+    const absSarif = path.join(expHome, 'abs.sarif');
+    const expFallbackRes = await runExportComplianceCli(['--output', absSarif], {
+      env: { HOME: '', USERPROFILE: '' },
+    });
+    expect(expFallbackRes.exitCode).toBe(0);
+    expect(fs.existsSync(absSarif)).toBe(true);
+
+    // normalizers.ts: glued day/week+HMS uptimes alongside spaced/fractional/invalid inputs
+    expect(parseRouterOsUptimeSeconds('1d02:03:04')).toBe(93784);
+    expect(parseRouterOsUptimeSeconds('2w1d02:03:04')).toBe(1303384);
+    expect(parseRouterOsUptimeSeconds('1d02:03:04.75')).toBe(93784);
+    expect(parseRouterOsUptimeSeconds('1d 02:03:04')).toBe(93784);
+    expect(parseRouterOsUptimeSeconds('02:03:04')).toBe(7384);
+    expect(parseRouterOsUptimeSeconds('1234:01:02')).toBe(0);
+    expect(parseRouterOsUptimeSeconds('invalid:uptime')).toBe(0);
   });
 });

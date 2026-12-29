@@ -37,7 +37,7 @@ Every read-only tool request passes through `src/mikrotik/readonlyGuard.ts`:
 2. **Path normalization & traversal rejection:** rejects `..`, encoded slashes (`%2f`, `%5c`), control characters, and query injection.
 3. **Sensitive path denylist:** blocks **41** sensitive/DoS paths including `/user`, `/user-manager`, `/certificate`, `/file`, `/snmp/community`, `/container/envs`, `/ip/ipsec/key`, `/ip/ipsec/identity`, `/ip/ipsec/installed-sa`, `/ppp/secret`, `/radius`, `/ip/hotspot/user`, `/interface/wifi/security`, `/interface/wireless/security-profiles`, `/system/backup`, `/system/script`, `/system/scheduler`, `/system/console`, `/console`, `/tool/fetch`, `/tool/bandwidth-test`, and `/tool/flood-ping`. (Dedicated `/certificate` lifecycle audits and `/rest/console/inspect` schema lookups use strict read-only `.proplist` / `syntax` endpoints and never leak private keys or expose `/console` to generic queries.)
 4. **Mutating verb denylist:** blocks **44** exact mutating REST verbs (including `wg-import`, `show-client-config`, `move`, `unset`, `delete`, `create`, `restore`, `power-cycle`, `blink`, `comment`, `wol`) and **12** mutating prefixes across any path segment (including `/add`, `/set`, `/remove`, `/reset`, `/reboot`, `/shutdown`, `/export`, `/import`, `/enable`, `/disable`, `/run`).
-5. **Response size ceiling & anti-OOM caps:** caps every HTTP response stream at `5 MiB` and enforces `limit <= 100` across **13** high-cardinality tables (`NaN`-safe, requiring explicit `filters` on `ip/route`, `ipv6/route`, `routing/route`, and `ip/firewall/connection`), plus `offset` pagination and `compact: true` volatile-counter stripping.
+5. **Response size ceiling & anti-OOM caps:** caps every HTTP response stream at `5 MiB` and enforces `limit <= 100` across **13** high-cardinality tables (`NaN`-safe, requiring explicit `filters` on `ip/route`, `ipv6/route`, `routing/route`, `ip/firewall/connection`, and `ipv6/firewall/connection`), plus `offset` pagination and `compact: true` volatile-counter stripping.
 
 ### 4. Double-Lock Multi-Step Safe Mode 60s & Adaptive Human-in-the-Loop Approval
 
@@ -73,6 +73,15 @@ Planned changes (classic single-step, multi-step `1..10` ops, **9** typed bluepr
   3. **Legacy single-tenant Bearer (`MCP_HTTP_BEARER_TOKEN`)**: `>= 32`-character token (failing closed with `RbacConfigError` if shorter or containing control chars) compared with `crypto.timingSafeEqual` (case-insensitive RFC 9110 `Bearer`).
 - Rejects non-JSON `Content-Type` pre-parse with `415 Unsupported Media Type`, emits full RFC & OWASP security headers (`Referrer-Policy: no-referrer`, `Strict-Transport-Security`, `Content-Security-Policy`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, `Cache-Control: no-store`, `Allow: POST`, `WWW-Authenticate`, `Retry-After`), enforces pre-auth + post-auth IPv6 `/64`-normalized composite atomic batch rate limits (`60` reads/min, `15` mutations/min), caps request bodies (including chunked streams) at `1 MiB` (`413` + `Connection: close`), enforces Slowloris `headersTimeout`/`connectionsCheckingInterval`, graceful `SIGTERM` drain (`4500ms` HTTP drain / `5000ms` CLI grace + audit/OTLP flush), and per-request `504` timeout (`MCP_HTTP_REQUEST_TIMEOUT_MS`), and records symlink-guarded append-only `0600` NDJSON audit logs (`MCP_HTTP_AUDIT_LOG_PATH`, `MCP_HTTP_AUDIT_MAX_BYTES`) with bounded pending queue, `principal_id` attribution, and `.1` rotation.
 - **Supply-Chain, Blocking OWASP ZAP CI & Offline CycloneDX 1.5 SBOM:** Releases publish exclusively to `npmjs` + Official MCP Registry (`server.json` declares strictly 1 `npm` package; local `Dockerfile` is self-build only), verified with blocking OWASP ZAP 2.15 in PR CI (`make qa-zap`, including parameterized `tools/call` probes), real `$0` offline Promptfoo policy evals (`ai-evals/mcpOfflineProvider.mjs`), `pnpm audit --prod --audit-level=high`, Trivy FS IaC/secret scans (covering `scripts/` and all tracked `.env*`), and deterministic offline `reports/sbom.cdx.json` (`make qa-sbom`).
+
+---
+
+## Security Documentation & Architecture Decision Records
+
+- [docs/SAFE_MODE_AND_SECURITY.md](docs/SAFE_MODE_AND_SECURITY.md) — Detailed 5-barrier read-only guard, 36-directive CIS benchmark, and Safe Mode 60s lifecycle.
+- [ADR-0001: REST-Only Zero-SSH Architecture](docs/adr/0001-rest-only-zero-ssh-architecture.md)
+- [ADR-0002: Safe Mode 60s Scheduler Rollback](docs/adr/0002-safemode-scheduler-rollback.md)
+- [ADR-0003: Dual-Mode Configuration Diff](docs/adr/0003-dual-mode-config-diff.md)
 
 ---
 

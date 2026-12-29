@@ -209,4 +209,73 @@ describe('Task 10: CLI serve, doctor --strict, and Live/Offline upgrade Semantic
     expect(badTarget.isError).toBe(true);
     expect(badTarget.output).toContain("Did you mean 'cursor'?");
   });
+
+  it('threads currentVersion into doctor IDE/skill drift checks and reports skills_synced:false on upgrade --dry-run', async () => {
+    const home = makeTempDir('doc-ver-home-');
+    const cwd = makeTempDir('doc-ver-cwd-');
+
+    const cursorCfgDir = path.join(home, '.cursor');
+    const cursorSkillDir = path.join(home, '.cursor', 'skills', SKILL_FOLDER_NAME);
+    const wsSkillDir = path.join(cwd, '.agents', 'skills', SKILL_FOLDER_NAME);
+    fs.mkdirSync(cursorCfgDir, { recursive: true });
+    fs.mkdirSync(cursorSkillDir, { recursive: true });
+    fs.mkdirSync(wsSkillDir, { recursive: true });
+    fs.writeFileSync(
+      path.join(cursorCfgDir, 'mcp.json'),
+      JSON.stringify({ mcpServers: { 'mikrotik-rest': { args: ['-y', `${PACKAGE_NAME}@9.8.7`] } } })
+    );
+    fs.writeFileSync(path.join(cursorSkillDir, SKILL_VERSION_STAMP_FILE), '9.8.7\n');
+    fs.writeFileSync(path.join(wsSkillDir, SKILL_VERSION_STAMP_FILE), '9.8.7\n');
+
+    const matchingRes = await runDoctorCli(['--offline', '--json'], {
+      homeDir: home,
+      cwd,
+      platform: 'linux',
+      env: {},
+      currentVersion: '9.8.7',
+    });
+    expect(matchingRes.exitCode).toBe(0);
+    const matchingReport = JSON.parse(matchingRes.output) as {
+      version: string;
+      ide_configs: { version_drift: boolean }[];
+      skill_stamps: { target: string; drift: boolean }[];
+    };
+    expect(matchingReport.version).toBe('9.8.7');
+    expect(matchingReport.ide_configs[0]?.version_drift).toBe(false);
+    expect(matchingReport.skill_stamps).toHaveLength(2);
+    expect(matchingReport.skill_stamps.every((s) => s.drift === false)).toBe(true);
+
+    const driftedRes = await runDoctorCli(['--offline', '--json'], {
+      homeDir: home,
+      cwd,
+      platform: 'linux',
+      env: {},
+      currentVersion: '9.8.8',
+    });
+    expect(driftedRes.exitCode).toBe(0);
+    const driftedReport = JSON.parse(driftedRes.output) as {
+      version: string;
+      ide_configs: { version_drift: boolean }[];
+      skill_stamps: { target: string; drift: boolean }[];
+    };
+    expect(driftedReport.version).toBe('9.8.8');
+    expect(driftedReport.ide_configs[0]?.version_drift).toBe(true);
+    expect(driftedReport.skill_stamps).toHaveLength(2);
+    expect(driftedReport.skill_stamps.every((s) => s.drift === true)).toBe(true);
+
+    const dryUpgrade = await runUpgradeCli(
+      ['--dry-run', '--offline', '--target', 'agents', '--json'],
+      { homeDir: home, cwd }
+    );
+    expect(dryUpgrade.exitCode).toBe(0);
+    const dryReport = JSON.parse(dryUpgrade.output) as {
+      dry_run: boolean;
+      skills_synced: boolean;
+    };
+    expect(dryReport.dry_run).toBe(true);
+    expect(dryReport.skills_synced).toBe(false);
+    expect(fs.existsSync(path.join(home, '.agents', 'skills', SKILL_FOLDER_NAME, 'SKILL.md'))).toBe(
+      false
+    );
+  });
 });

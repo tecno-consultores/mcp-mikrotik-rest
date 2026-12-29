@@ -150,7 +150,7 @@
   ],
   "controls": {
     "zero-trust-readonly-guard": {
-      "description": "5-barrier universal read-only guard: 3x decodeURIComponent + NFKC, 41-path denylist (including credential tables ppp/secret, radius, ip/ipsec/identity, ip/hotspot/user, interface/wifi/security, interface/wireless/security-profiles, user-manager, and /console), 44 mutating verbs + 12 prefixes, 13-table anti-OOM cap (adding ipv6/firewall/connection and ipv6/firewall/address-list; filters mandatory on ip/route, ipv6/route, routing/route, ip/firewall/connection) with compact pagination, and 27-substring + 5 bounded-token recursive redaction (camelCase/cak/cookie/set_cookie/pass/passwd/Buffer/PEM/Cookie).",
+      "description": "5-barrier universal read-only guard: 3x decodeURIComponent + NFKC, 41-path denylist (including credential tables ppp/secret, radius, ip/ipsec/identity, ip/hotspot/user, interface/wifi/security, interface/wireless/security-profiles, user-manager, and /console), 44 mutating verbs + 12 prefixes, 13-table anti-OOM cap (adding ipv6/firewall/connection and ipv6/firewall/address-list; filters mandatory on ip/route, ipv6/route, routing/route, ip/firewall/connection, ipv6/firewall/connection) with compact pagination, and 27-substring + 5 bounded-token recursive redaction (camelCase/cak/cookie/set_cookie/pass/passwd/Buffer/PEM/Cookie).",
       "nodes": ["mcp-mikrotik-rest-server"],
       "relationships": ["rel-server-to-routeros"],
       "requirements": [

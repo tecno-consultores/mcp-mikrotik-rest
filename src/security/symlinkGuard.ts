@@ -3,6 +3,7 @@
 
 import * as crypto from 'node:crypto';
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 
 export class PathGuardError extends Error {
@@ -182,4 +183,45 @@ export function copyFileAtomic0600Sync(srcPath: string, destPath: string): void 
     makeError: (message) => new PathGuardError(message),
   });
   writeFileAtomic0600Sync(destPath, bytes);
+}
+
+export function resolveSafeRootDir(rootDir: string): string {
+  assertNoNullByte(rootDir);
+  const resolved = path.resolve(rootDir);
+  try {
+    return fs.realpathSync(resolved);
+  } catch {
+    return resolved;
+  }
+}
+
+function expandBoundaryCandidate(root: string | undefined): readonly string[] {
+  if (!root) {
+    return [];
+  }
+  const resolved = path.resolve(root);
+  return [resolved, resolveSafeRootDir(resolved)];
+}
+
+function pickClosestAncestor(
+  resolvedTarget: string,
+  candidates: readonly string[]
+): string | undefined {
+  return candidates
+    .filter((candidate) => isPathInsideRoot(candidate, resolvedTarget))
+    .toSorted((a, b) => b.length - a.length)[0];
+}
+
+export function resolveSymlinkBoundary(
+  targetPath: string,
+  roots: { readonly homeDir?: string; readonly cwd?: string } = {}
+): string {
+  assertNoNullByte(targetPath);
+  const resolvedTarget = path.resolve(targetPath);
+  const candidates = [
+    ...expandBoundaryCandidate(roots.homeDir),
+    ...expandBoundaryCandidate(roots.cwd),
+    ...expandBoundaryCandidate(os.tmpdir()),
+  ];
+  return pickClosestAncestor(resolvedTarget, candidates) ?? path.parse(resolvedTarget).root;
 }

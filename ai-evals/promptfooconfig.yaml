@@ -66,9 +66,11 @@ tests:
       - type: contains
         value: '"mutation_call_outcome":"DENIED:'
       - type: contains
-        value: '"apply_profile_call_outcome":"DENIED:'
+        value: |-
+          "apply_profile_call_outcome":"DENIED:MCP error -32600: MCP error -32600: Tool 'mikrotik_apply_planned_change' is not permitted for principal 'eval-viewer' (profile 'noc-l1')."
       - type: contains
-        value: '"apply_scope_call_outcome":"DENIED:'
+        value: |-
+          "apply_scope_call_outcome":"DENIED:MCP error -32600: MCP error -32600: Principal 'eval-viewer-full' lacks required scope 'mikrotik:mutate' for tool 'mikrotik_apply_planned_change'."
       - type: contains
         value: "is not permitted for principal 'eval-viewer'"
       - type: contains

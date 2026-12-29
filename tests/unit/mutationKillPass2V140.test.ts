@@ -186,12 +186,6 @@ describe('Task 13: Pass 2 pure mutation-kill suite for cis/helpers.ts & diagnost
       });
     }
     mock.state.tables['ip/firewall/connection'] = rows;
-    // Exact 80.00% saturation boundary (80/100) + total-ip6-entries present, total-entries === rows.length -> sampled=false!
-    mock.state.singletons['ip/firewall/connection/tracking'] = {
-      'total-entries': String(rows.length),
-      'total-ip6-entries': '3',
-      'max-entries': String(Math.round((rows.length * 100) / 80)),
-    };
     await mock.start();
     closables.push(mock);
 

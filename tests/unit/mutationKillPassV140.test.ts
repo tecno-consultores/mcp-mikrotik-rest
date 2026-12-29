@@ -131,14 +131,14 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
     expect(html).toContain('data-node-box="R2" transform="translate(572,72)"');
     expect(html).toContain('data-node-box="R3" transform="translate(24,224)"');
     expect(html).toContain(
-      'width="232" height="76" rx="8" fill="var(--svg-node-fill)" stroke="#38bdf8"'
+      'width="232" height="76" rx="8" fill="var(--svg-node-fill)" stroke="var(--svg-fleet-stroke)"'
     );
     expect(html).toContain(
-      'width="232" height="76" rx="8" fill="var(--svg-ext-fill)" stroke="#94a3b8"'
+      'width="232" height="76" rx="8" fill="var(--svg-ext-fill)" stroke="var(--svg-ext-stroke)"'
     );
     // Straight <line> from R0(140,110) -> R1(414,110) with PoE style
     expect(html).toContain(
-      '<line x1="140" y1="110" x2="414" y2="110" stroke="#38bdf8" stroke-width="2.5">'
+      '<line x1="140" y1="110" x2="414" y2="110" stroke="var(--svg-fleet-stroke)" stroke-width="2.5">'
     );
     expect(html).toContain('[PoE 12.5W]');
     expect(html).toContain('ether1 12.5W');
@@ -355,6 +355,8 @@ describe('Task 13: Targeted mutation-kill suite across uiWidgets, completion, to
     expect(doctorEnd).toBeGreaterThan(doctorStart + 2);
     expect(zshLines[doctorEnd - 1]!.endsWith('\\')).toBe(false);
     expect(zshLines[doctorEnd - 2]!.endsWith('\\')).toBe(true);
+    expect(zsh.output).toContain('    *)');
+    expect(zsh.output).toContain("'--read-only[Force read-only mode]'");
 
     const fish = runCompletionCli(['fish']);
     expect(fish.exitCode).toBe(0);

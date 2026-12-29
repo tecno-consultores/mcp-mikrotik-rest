@@ -135,7 +135,7 @@ teardown() {
       console.error("networks.qa_bdd_internal.internal must be true");
       process.exit(1);
     }
-    const roServices = new Set(["qa-bash", "qa-bdd-sut", "qa-e2e", "qa-perf", "qa-dast", "qa-chaos", "zap"]);
+    const roServices = new Set(["qa-bash", "qa-bdd", "qa-bdd-sut", "qa-e2e", "qa-perf", "qa-dast", "qa-chaos", "zap"]);
     for (const [name, svc] of Object.entries(doc.services)) {
       if (typeof svc.user !== "string" || svc.user.length === 0 || /^(root|0(:0)?)$/.test(svc.user)) {
         console.error("Service must declare non-root user:", name, svc.user);

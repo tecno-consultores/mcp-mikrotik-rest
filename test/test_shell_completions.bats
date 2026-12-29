@@ -97,11 +97,17 @@ teardown() {
     words=(mcp-mikrotik-rest print-config --client "")
     CURRENT=4
     _mcp_mikrotik_rest
+
+    words=(mcp-mikrotik-rest --read-only "")
+    CURRENT=3
+    _mcp_mikrotik_rest
   '
   [ "${status}" -eq 0 ]
   [[ "${output}" == *"(stdio http)"* ]]
   [[ "${output}" == *"(sarif rosgrid-bundle)"* ]]
   [[ "${output}" == *"antigravity"* ]]
+  [[ "${output}" == *"--read-only[Force read-only mode]"* ]]
+  [[ "${output}" == *"--stdio[Start MCP server over stdio]"* ]]
 }
 
 @test "fish completion passes fish -n and resolves live subcommand-scoped flag and enum completions" {

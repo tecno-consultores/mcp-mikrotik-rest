@@ -17,9 +17,9 @@
 
 | REQ-ID  | Priority | Status | Implementation                       | Verification Test                                           | Notes                                         |
 | ------- | -------- | ------ | ------------------------------------ | ----------------------------------------------------------- | --------------------------------------------- |
-| REQ-201 | MUST     | PASS   | `src/mcp/prompts.ts:L50`             | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L87`  | SEC-17 prompt neutralization                  |
-| REQ-202 | MUST     | PASS   | `src/security/ssrfGuard.ts:L250`     | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L94`  | DNS-pinned undici Agent (streaming-safe v3.0) |
-| REQ-203 | MUST     | PASS   | `src/security/rbac.ts:L601`          | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L146` | JWT & scoped-file role-scope cross-check      |
-| REQ-204 | MUST     | PASS   | `src/server.ts:L1033`                | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L190` | Public URL Host & Origin equality             |
-| REQ-205 | MUST     | PASS   | `ai-evals/mcpOfflineProvider.mjs:L1` | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L223` | Mode 1 (29/10/6) & Mode 2 real offline evals  |
-| REQ-206 | MUST     | PASS   | `docker-compose.qa.yml:L6`           | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L270` | Capture parity & unified pinned digests       |
+| REQ-201 | MUST     | PASS   | `src/mcp/prompts.ts:L52`             | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L89`  | SEC-17 prompt neutralization                  |
+| REQ-202 | MUST     | PASS   | `src/security/ssrfGuard.ts:L250`     | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L96`  | DNS-pinned undici Agent (streaming-safe v3.0) |
+| REQ-203 | MUST     | PASS   | `src/security/rbac.ts:L601`          | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L210` | JWT & scoped-file role-scope cross-check      |
+| REQ-204 | MUST     | PASS   | `src/server.ts:L1044`                | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L254` | Public URL Host & Origin equality             |
+| REQ-205 | MUST     | PASS   | `ai-evals/mcpOfflineProvider.mjs:L1` | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L293` | Mode 1 (29/10/6) & Mode 2 real offline evals  |
+| REQ-206 | MUST     | PASS   | `docker-compose.qa.yml:L6`           | `tests/security/ola0HardeningAndToolPoisoning.test.ts:L340` | Capture parity & unified pinned digests       |

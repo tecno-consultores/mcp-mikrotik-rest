@@ -21,6 +21,7 @@ import { ResponseTooLargeError } from '../../src/security/ssrfGuard.js';
 import { ConsoleSchemaInspector } from '../../src/mikrotik/consoleInspect.js';
 import { parseMultiLaneNumbers } from '../../src/mikrotik/normalizers.js';
 import {
+  SafeModeError,
   executeMultiStepSafeMode,
   executeSafeModeMutation,
   prepareMultiStepRollbackPlan,
@@ -66,6 +67,7 @@ import { inspectModernRouterOsV7 } from '../../src/services/modernV7.js';
 import { MutationPlanner } from '../../src/services/mutationPlanner.js';
 import { inspectRoutingDeep, queryBgpLookingGlass } from '../../src/services/routing.js';
 import { getL2Topology } from '../../src/services/topology.js';
+import { PathGuardError } from '../../src/utils/pathGuard.js';
 import { MockRouterOsServer } from '../mocks/mockRouterOsServer.js';
 
 const tempDirs: string[] = [];
@@ -1672,7 +1674,7 @@ describe('Wave 2 Safe Mode, Syslog OR, CIS, RouterOS v7 Services & UI Widgets (R
     });
     expect(mixedPlan.steps[0]?.payload.name).toBe('siem2');
 
-    // CIS-1.15 topic tightening: system,!system and system,debug FAIL; system,info & account,debug PASS
+    // CIS-1.15 topic tightening: system,!system, system,debug & account,debug FAIL; system,info & account,!debug PASS
     mock.state.tables['system/logging/action'] = [
       {
         '.id': '*2',
@@ -1701,7 +1703,12 @@ describe('Wave 2 Safe Mode, Syslog OR, CIS, RouterOS v7 Services & UI Widgets (R
       { '.id': '*1', topics: 'account,debug', action: 'siemprod', disabled: 'false' },
     ];
     const acctDebugAudit = await runCisAudit(client, 'base');
-    expect(acctDebugAudit.findings.find((f) => f.id === 'CIS-1.15')?.status).toBe('PASS');
+    expect(acctDebugAudit.findings.find((f) => f.id === 'CIS-1.15')?.status).toBe('FAIL');
+    mock.state.tables['system/logging'] = [
+      { '.id': '*1', topics: 'account,!debug', action: 'siemprod', disabled: 'false' },
+    ];
+    const acctNotDebugAudit = await runCisAudit(client, 'base');
+    expect(acctNotDebugAudit.findings.find((f) => f.id === 'CIS-1.15')?.status).toBe('PASS');
 
     // 2. Syslog target control characters and leading/trailing whitespace rejected fail-closed
     for (const dirtyTarget of [' 10.0.0.5\r\n', '10.0.0.5\n', ' 10.0.0.5', '10.0.0.5 ']) {
@@ -2061,5 +2068,314 @@ describe('Wave 2 Safe Mode, Syslog OR, CIS, RouterOS v7 Services & UI Widgets (R
     expect(emptyFirst.source).toBe('offline_seed');
     expect(emptySecond.source).toBe('offline_seed');
     expect(emptyFeedCalls).toBe(1);
+  });
+
+  it('Round 3 regressions (R3-P2-001..005 & LOW polish): Wi-Fi v7 precedence, mgmtInterfaceList=all rejection, CIS-1.15/1.02, SNMP export redaction, sub-second WG handshakes, SFP policy, conntrack proto keys & export key extensions', async () => {
+    const mock = new MockRouterOsServer({ identity: 'r3-edge', version: '7.18.2 (stable)' });
+    await mock.start();
+    closables.push(mock);
+    const baseDir = makeTempDir('r3-baselines-');
+    const { inv, clients, client } = createClientForMock(mock, {
+      MIKROTIK_BASELINES_DIR: baseDir,
+    });
+    const planner = new MutationPlanner(inv, clients);
+    closables.push({ close: () => planner.close() });
+
+    // 1. R3-P2-001: RouterOS v7 Wi-Fi precedence: cfg.security < cfg inline < iface.security < iface inline
+    mock.state.tables['interface/wifi/security'] = [
+      {
+        '.id': '*1',
+        name: 'strong-sec',
+        'authentication-types': 'wpa3-psk',
+        wps: 'disable',
+        encryption: 'ccmp',
+        'management-protection': 'required',
+        ft: 'false',
+      },
+      {
+        '.id': '*2',
+        name: 'weak-sec',
+        'authentication-types': 'wpa-psk',
+        wps: 'push-button',
+        encryption: 'tkip',
+        'management-protection': 'disabled',
+        ft: 'true',
+      },
+    ];
+    mock.state.tables['interface/wifi/configuration'] = [
+      {
+        '.id': '*1',
+        name: 'corp-cfg',
+        security: 'strong-sec',
+        'security.wps': 'push-button',
+        'security.encryption': '',
+      },
+    ];
+    mock.state.tables['interface/wifi'] = [
+      {
+        '.id': '*1',
+        name: 'wifi1',
+        disabled: 'false',
+        configuration: 'corp-cfg',
+        'security.wps': '',
+      },
+    ];
+    // Inline cfg security.wps overrides cfg.security (strong-sec) -> CIS-3.04 FAIL, CIS-3.05 PASS
+    const cfgInlineOverride = await runCisAudit(client, 'corp');
+    expect(cfgInlineOverride.findings.find((f) => f.id === 'CIS-3.04')?.status).toBe('FAIL');
+    expect(cfgInlineOverride.findings.find((f) => f.id === 'CIS-3.05')?.status).toBe('PASS');
+
+    // Explicit iface.security overrides cfg.security and cfg inline; blank iface attrs keep profile
+    mock.state.tables['interface/wifi/configuration'] = [
+      {
+        '.id': '*1',
+        name: 'corp-cfg',
+        security: 'weak-sec',
+        'security.wps': 'push-button',
+      },
+    ];
+    mock.state.tables['interface/wifi'] = [
+      {
+        '.id': '*1',
+        name: 'wifi1',
+        disabled: 'false',
+        configuration: 'corp-cfg',
+        security: 'strong-sec',
+        'security.wps': '',
+        'security.encryption': '',
+      },
+    ];
+    const ifaceSecOverride = await runCisAudit(client, 'corp');
+    expect(ifaceSecOverride.findings.find((f) => f.id === 'CIS-3.04')?.status).toBe('PASS');
+    expect(ifaceSecOverride.findings.find((f) => f.id === 'CIS-3.05')?.status).toBe('PASS');
+
+    // Inline iface security.encryption overrides iface.security -> CIS-3.04 FAIL
+    mock.state.tables['interface/wifi'] = [
+      {
+        '.id': '*1',
+        name: 'wifi1',
+        disabled: 'false',
+        configuration: 'corp-cfg',
+        security: 'strong-sec',
+        'security.encryption': 'tkip',
+      },
+    ];
+    const ifaceInlineOverride = await runCisAudit(client, 'corp');
+    expect(ifaceInlineOverride.findings.find((f) => f.id === 'CIS-3.04')?.status).toBe('FAIL');
+
+    // 2. R3-P2-002: validateOptionalMgmtList fails closed on 'all' (case-insensitive)
+    mock.state.singletons['tool/mac-server'] = { 'allowed-interface-list': 'all' };
+    mock.state.singletons['ip/neighbor/discovery-settings'] = {
+      'discover-interface-list': 'all',
+    };
+    const mgmtAudit = await runCisAudit(client, 'base');
+    for (const forbiddenList of ['all', 'ALL', 'All']) {
+      expect(() =>
+        buildCisRemediationSteps(mgmtAudit, {
+          controlIds: ['CIS-1.08', 'CIS-1.09'],
+          mgmtInterfaceList: forbiddenList,
+        })
+      ).toThrow(SafeModeError);
+      try {
+        buildCisRemediationSteps(mgmtAudit, {
+          controlIds: ['CIS-1.08', 'CIS-1.09'],
+          mgmtInterfaceList: forbiddenList,
+        });
+      } catch (err) {
+        expect((err as SafeModeError).code).toBe('INVALID_INTERFACE_LIST');
+      }
+    }
+    await expect(
+      planner.planCisRemediation('default', {
+        audit_report: mgmtAudit,
+        control_ids: ['CIS-1.08', 'CIS-1.09'],
+        mgmt_interface_list: 'all',
+      })
+    ).rejects.toMatchObject({ code: 'INVALID_INTERFACE_LIST' });
+    const nonePlan = buildCisRemediationSteps(mgmtAudit, {
+      controlIds: ['CIS-1.08', 'CIS-1.09'],
+      mgmtInterfaceList: 'none',
+    });
+    expect(nonePlan.steps.length).toBeGreaterThanOrEqual(2);
+
+    // 3. R3-P2-003 + LOW: CIS-1.15 rejects account,debug & accepts !debug; CIS-1.02 zero active users reason
+    mock.state.tables.user = [
+      { '.id': '*1', name: 'admin', disabled: 'true', address: '10.0.0.0/24' },
+    ];
+    mock.state.tables['system/logging/action'] = [
+      {
+        '.id': '*1',
+        name: 'siemprod',
+        target: 'remote',
+        remote: '198.51.100.20',
+        disabled: 'false',
+      },
+    ];
+    mock.state.tables['system/logging'] = [
+      { '.id': '*1', topics: 'account,debug', action: 'siemprod', disabled: 'false' },
+    ];
+    const r3BaseFail = await runCisAudit(client, 'base');
+    const cis102Empty = r3BaseFail.findings.find((f) => f.id === 'CIS-1.02');
+    expect(cis102Empty?.status).toBe('FAIL');
+    expect(cis102Empty?.reason).toBe('No active local users found (fail-closed).');
+    expect(cis102Empty?.evidence).toEqual([]);
+    expect(r3BaseFail.findings.find((f) => f.id === 'CIS-1.15')?.status).toBe('FAIL');
+
+    mock.state.tables['system/logging'] = [
+      { '.id': '*1', topics: 'system,!debug', action: 'siemprod', disabled: 'false' },
+    ];
+    const r3SysNotDebug = await runCisAudit(client, 'base');
+    expect(r3SysNotDebug.findings.find((f) => f.id === 'CIS-1.15')?.status).toBe('PASS');
+
+    // 4. R3-P2-004: redactSnmpCommunityLine single-pass redacts escaped quotes and unquoted tokens on same line
+    mock.customPostHandlers.set('export', (body) => {
+      const fileBase = typeof body.file === 'string' ? body.file : 'mcp-export';
+      const snmpExport = [
+        '# 2026-12-29 12:00:00 by RouterOS 7.18.2',
+        '/system identity',
+        'set name=r3-edge',
+        '/snmp community',
+        'set [ find name=oldUnquoted ] name="sec\\"ret \\"comm\\"" addresses=10.0.0.0/24',
+        'add name="escaped-end\\\\" addresses=10.0.0.0/24',
+        'add name=plainSecret addresses=10.0.0.0/24',
+        '/ip dns',
+        'set allow-remote-requests=no',
+      ].join('\n');
+      mock.state.tables.file = [
+        {
+          '.id': '*F901',
+          name: `${fileBase}.rsc`,
+          type: 'script',
+          size: String(Buffer.byteLength(snmpExport, 'utf8')),
+          contents: snmpExport,
+        },
+      ];
+      return [];
+    });
+    await diffRouterConfig(inv, client, {
+      source: 'export_file',
+      save_golden_snapshot: true,
+      baseline_file_path: 'r3-snmp.rsc',
+    });
+    mock.customPostHandlers.delete('export');
+    const savedSnmpRsc = fs.readFileSync(path.join(baseDir, 'r3-snmp.rsc'), 'utf8');
+    expect(savedSnmpRsc).toContain('set name=r3-edge');
+    expect(savedSnmpRsc).toContain(
+      'set [ find name=[REDACTED] ] name="[REDACTED]" addresses=10.0.0.0/24'
+    );
+    expect(savedSnmpRsc).toContain('add name="[REDACTED]" addresses=10.0.0.0/24');
+    expect(savedSnmpRsc).toContain('add name=[REDACTED] addresses=10.0.0.0/24');
+    for (const leaked of ['oldUnquoted', 'sec', 'escaped-end', 'plainSecret']) {
+      expect(savedSnmpRsc).not.toContain(leaked);
+    }
+
+    // 5. R3-P2-005: WireGuard sub-second handshake formats recognized as 0s (never falsely STALE_HANDSHAKE)
+    mock.state.tables['interface/wireguard'] = [
+      { '.id': '*1', name: 'wg-subsec', disabled: 'false' },
+    ];
+    mock.state.tables['interface/wireguard/peers'] = [
+      { '.id': '*1', name: 'p-ms', interface: 'wg-subsec', 'last-handshake': '450ms' },
+      { '.id': '*2', name: 'p-us', interface: 'wg-subsec', 'last-handshake': '500us' },
+      { '.id': '*3', name: 'p-ns', interface: 'wg-subsec', 'last-handshake': '100ns' },
+      { '.id': '*4', name: 'p-dec-ms', interface: 'wg-subsec', 'last-handshake': '450.5ms' },
+      { '.id': '*5', name: 'p-dec-s', interface: 'wg-subsec', 'last-handshake': '0.5s' },
+      { '.id': '*6', name: 'p-hms', interface: 'wg-subsec', 'last-handshake': '00:00:00.450' },
+      { '.id': '*7', name: 'p-zero', interface: 'wg-subsec', 'last-handshake': '0s' },
+      { '.id': '*8', name: 'p-bad-hms', interface: 'wg-subsec', 'last-handshake': '00:00:00.abc' },
+      { '.id': '*9', name: 'p-bad', interface: 'wg-subsec', 'last-handshake': 'unparseable-junk' },
+    ];
+    const wgSubsec = await inspectModernRouterOsV7(client, 'default', 'wireguard_vpn');
+    expect(wgSubsec.summary?.stale_handshakes).toBe(2);
+    expect((wgSubsec.findings ?? []).map((f) => f.peer)).toEqual(['p-bad-hms', 'p-bad']);
+
+    // 6. LOW: sfp.ts maps INSUFFICIENT_POLICY (HTTP 500 or statusless) to INSUFFICIENT_PERMISSIONS
+    mock.setSimulatedPolicyDeniedPaths(['interface/ethernet/monitor']);
+    const sfpPolicy500 = await checkSfpOpticalDdm(client, 'sfp-sfpplus1');
+    mock.setSimulatedPolicyDeniedPaths([]);
+    expect(sfpPolicy500.readings[0]?.status).toBe('error');
+    expect(sfpPolicy500.readings[0]?.reason).toBe('INSUFFICIENT_PERMISSIONS');
+
+    const statuslessPolicyClient = Object.assign(Object.create(client) as MikrotikRestClient, {
+      postCommand: async () => {
+        throw new MikrotikRestError({
+          code: 'INSUFFICIENT_POLICY',
+          message: 'policy denied',
+          routerId: 'default',
+        });
+      },
+    });
+    const sfpPolicyNoStatus = await checkSfpOpticalDdm(statuslessPolicyClient, 'sfp-sfpplus1');
+    expect(sfpPolicyNoStatus.readings[0]?.reason).toBe('INSUFFICIENT_PERMISSIONS');
+
+    const genericErrClient = Object.assign(Object.create(client) as MikrotikRestClient, {
+      postCommand: async () => {
+        throw new Error('socket reset');
+      },
+    });
+    const sfpGenericErr = await checkSfpOpticalDdm(genericErrClient, 'sfp-sfpplus1');
+    expect(sfpGenericErr.readings[0]?.reason).toBe('MONITOR_TIMEOUT_OR_ERROR');
+
+    // 7. LOW: conntrack.ts safely tallies Object.prototype keys (toString, constructor, __proto__)
+    mock.customPostHandlers.set('ip/firewall/connection/print', () => [
+      {
+        'src-address': '198.51.100.1:1001',
+        'dst-address': '203.0.113.1:443',
+        protocol: 'toString',
+        'tcp-state': 'toString',
+        'orig-packets': '1',
+        'repl-packets': '1',
+      },
+      {
+        'src-address': '198.51.100.1:1002',
+        'dst-address': '203.0.113.1:443',
+        protocol: 'constructor',
+        'tcp-state': 'constructor',
+        'orig-packets': '1',
+        'repl-packets': '1',
+      },
+      {
+        'src-address': '198.51.100.1:1003',
+        'dst-address': '203.0.113.1:443',
+        protocol: 'constructor',
+        'tcp-state': '__proto__',
+        'orig-packets': '1',
+        'repl-packets': '1',
+      },
+      {
+        'src-address': '198.51.100.1:1004',
+        'dst-address': '203.0.113.1:443',
+        protocol: '__proto__',
+        'tcp-state': '',
+        'orig-packets': '1',
+        'repl-packets': '1',
+      },
+    ]);
+    mock.customPostHandlers.set('ipv6/firewall/connection/print', () => []);
+    const ctProto = await detectTrafficAnomalies(client);
+    mock.customPostHandlers.delete('ip/firewall/connection/print');
+    mock.customPostHandlers.delete('ipv6/firewall/connection/print');
+    const protoMap = ctProto.protocol_breakdown as Record<string, number>;
+    const tcpMap = ctProto.tcp_state_breakdown as Record<string, number>;
+    expect(Object.getPrototypeOf(protoMap)).toBe(Object.prototype);
+    expect(Object.hasOwn(protoMap, '__proto__')).toBe(true);
+    expect(protoMap['__proto__']).toBe(1);
+    expect(protoMap.constructor).toBe(2);
+    expect(protoMap.tostring).toBe(1);
+    expect(Object.hasOwn(tcpMap, '__proto__')).toBe(true);
+    expect(tcpMap['__proto__']).toBe(1);
+    expect(tcpMap.constructor).toBe(1);
+    expect(tcpMap.tostring).toBe(1);
+
+    // 8. LOW: complianceExport.ts rejects .pem, .pub, and .key in FORBIDDEN_EXPORT_EXTENSIONS
+    const exportDir = makeTempDir('r3-export-ext-');
+    for (const keyFile of ['signing.pem', 'signing.PEM', 'signing.pub', 'private.key']) {
+      expect(() => writeComplianceExportFile(path.join(exportDir, keyFile), '{}')).toThrow(
+        PathGuardError
+      );
+      expect(() => writeComplianceExportFile(keyFile, '{}', { baseDir: exportDir })).toThrow(
+        /protected baseline extension/
+      );
+      expect(fs.existsSync(path.join(exportDir, keyFile))).toBe(false);
+    }
   });
 });

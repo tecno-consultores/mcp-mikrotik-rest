@@ -435,7 +435,7 @@ describe('Wave 3 Core Mutation Hardening — Security, Auth, OTLP, Catalog & Cli
     expect(recorder.recordSpan({ name: 'after', startTimeMs: 1, endTimeMs: 2 })).toBeNull();
     expect(recorder.startSpan('after').end()).toBeNull();
 
-    // DNS blocked + 60s error warning throttle
+    // DNS blocked + 10s error warning throttle
     const warns: string[] = [];
     vi.spyOn(process.stderr, 'write').mockImplementation((chunk) => {
       warns.push(String(chunk));
@@ -941,7 +941,7 @@ describe('Wave 3 Core Mutation Hardening — Security, Auth, OTLP, Catalog & Cli
       body: { status: 'ok' },
     });
 
-    // Live stateless HTTP server: 404, 405 Allow:POST, 401 WWW-Authenticate, 415, 400 bad Host, conditional mutating rate-limit buckets, HEAD /healthz
+    // Live stateless HTTP server: 404, 405 Allow:POST, 401 WWW-Authenticate, 415, conditional mutating rate-limit buckets, HEAD /healthz
     const mock = new MockRouterOsServer();
     await mock.start();
     closables.push(mock);

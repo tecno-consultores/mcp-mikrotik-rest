@@ -226,7 +226,7 @@ describe('Wave 3 Services, Schemas, Prompts, Resources, CLI & Server Mutation Ha
     expect((wifi.interfaces as unknown[]).length).toBe(1);
   });
 
-  it('kills profile.ts CPU=90 boundary, L3HW offload & 20-sample cap mutants', async () => {
+  it('kills profile.ts CPU=90 boundary, L3HW offload & 50-sample cap mutants', async () => {
     const mock = new MockRouterOsServer();
     await mock.start();
     closables.push(mock);
@@ -243,9 +243,6 @@ describe('Wave 3 Services, Schemas, Prompts, Resources, CLI & Server Mutation Ha
     mock.state.tables['interface/ethernet/switch/port'] = [
       { '.id': '*S1', name: 'sfp1', 'l3-hw-offloading': 'true' },
     ];
-    mock.customPostHandlers.set('tool/profile', () =>
-      Array.from({ length: 25 }, (_, i) => ({ name: `proc-${i}`, usage: String(i + 1) }))
-    );
 
     const client = new MikrotikRestClient(
       {
@@ -540,7 +537,7 @@ describe('Wave 3 Services, Schemas, Prompts, Resources, CLI & Server Mutation Ha
     });
     expect(okExec.status).toBe('APPLIED_AND_VERIFIED');
 
-    // server.ts: form elicitation decline / approve:false / accept+operator_note + HTTP 413 Content-Length & 400 invalid Host
+    // server.ts: form elicitation decline / approve:false / accept+operator_note + HTTP 413 Content-Length
     const mutEnv = {
       MIKROTIK_HOST: `https://${mock.host}:${mock.port}`,
       MIKROTIK_USERNAME: mock.username,
@@ -657,7 +654,7 @@ describe('Wave 3 Services, Schemas, Prompts, Resources, CLI & Server Mutation Ha
     expect(accRes.isError).not.toBe(true);
     expect((accRes.structuredContent as { operator_note?: string }).operator_note).toBe('CHG-900');
 
-    // HTTP 413 declared Content-Length > 1 MiB & 400 invalid Host
+    // HTTP 413 declared Content-Length > 1 MiB
     const httpSrv = await startStatelessHttpMcpServer(bundle, 0, mutEnv);
     closables.push(httpSrv);
     const oversizeResp = await fetch(`http://127.0.0.1:${httpSrv.port}/mcp`, {

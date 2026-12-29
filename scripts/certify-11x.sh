@@ -50,14 +50,9 @@ QA_UID="$(id -u)"
 QA_GID="$(id -g)"
 export QA_UID QA_GID
 
-SMOKE_CID=""
 COMPOSE_ACTIVE=0
 
 cleanup() {
-  if [ -n "${SMOKE_CID}" ]; then
-    docker rm -f "${SMOKE_CID}" >/dev/null 2>&1 || true
-    SMOKE_CID=""
-  fi
   if [ "${COMPOSE_ACTIVE}" -eq 1 ]; then
     docker compose -f docker-compose.qa.yml --profile dast down --remove-orphans >/dev/null 2>&1 || true
     COMPOSE_ACTIVE=0

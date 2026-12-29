@@ -8,8 +8,8 @@ import { expandLeadingTilde } from '../config/env.js';
 import { readEmbeddedSkillMarkdown } from '../mcp/resources.js';
 import {
   assertNoSymlinkSegments,
-  isPathInsideRoot,
   resolveSafeRootDir,
+  resolveSymlinkBoundary,
   writeFileAtomic0600Sync,
 } from '../utils/pathGuard.js';
 import { PACKAGE_VERSION } from '../utils/version.js';
@@ -113,9 +113,17 @@ function hasSpecialAutoTargetMarker(homeDir: string, name: string): boolean {
   return name === 'antigravity' && fs.existsSync(path.join(homeDir, '.gemini', 'antigravity'));
 }
 
+function isExistingFile(filePath: string): boolean {
+  try {
+    return fs.statSync(filePath).isFile();
+  } catch {
+    return false;
+  }
+}
+
 function hasAutoTargetMarkerDir(homeDir: string, name: string, relDir: string): boolean {
   if (name === 'gemini-cli') {
-    return fs.existsSync(path.join(homeDir, '.gemini', 'settings.json'));
+    return isExistingFile(path.join(homeDir, '.gemini', 'settings.json'));
   }
   if (fs.existsSync(path.join(homeDir, path.dirname(relDir)))) {
     return true;
@@ -282,16 +290,6 @@ function formatInstallOutput(
   return `${lines.join('\n')}\n`;
 }
 
-function resolveSymlinkBoundary(homeDir: string, cwd: string, targetPath: string): string {
-  if (isPathInsideRoot(homeDir, targetPath)) {
-    return homeDir;
-  }
-  if (isPathInsideRoot(cwd, targetPath)) {
-    return cwd;
-  }
-  return path.parse(targetPath).root;
-}
-
 function executeInstallSkill(
   args: readonly string[],
   deps: { readonly homeDir?: string; readonly cwd?: string }
@@ -302,7 +300,7 @@ function executeInstallSkill(
   const skillContent = readEmbeddedSkillMarkdown();
   const dests = resolveInstallDestinations(parsed.target, homeDir, cwd);
   const items = dests.map((dest) => {
-    const boundary = resolveSymlinkBoundary(homeDir, cwd, dest.rootDir);
+    const boundary = resolveSymlinkBoundary(dest.rootDir, { homeDir, cwd });
     const item = installSkillToDestination(dest, skillContent, parsed.dryRun, boundary);
     cleanupLegacyAntigravitySkill(dest, homeDir, parsed.dryRun);
     return item;

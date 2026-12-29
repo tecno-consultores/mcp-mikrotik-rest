@@ -288,7 +288,14 @@ function resolveExportTargetPath(filePath: string, baseDir?: string): string {
   return path.resolve(resolveSafeRootDir(baseDir), filePath);
 }
 
-const FORBIDDEN_EXPORT_EXTENSIONS: ReadonlySet<string> = new Set(['.rsc', '.sha256', '.sig']);
+const FORBIDDEN_EXPORT_EXTENSIONS: ReadonlySet<string> = new Set([
+  '.rsc',
+  '.sha256',
+  '.sig',
+  '.pem',
+  '.pub',
+  '.key',
+]);
 const ALLOWED_CONTAINED_EXPORT_EXTENSIONS: ReadonlySet<string> = new Set(['.sarif', '.json']);
 
 function assertExportFileExtension(resolvedTarget: string, requireContainedExt: boolean): void {

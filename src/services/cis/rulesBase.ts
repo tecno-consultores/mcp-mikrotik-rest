@@ -40,8 +40,11 @@ async function evalCis102(
 ): Promise<CisDirectiveFinding> {
   const users = await ctx.client.print<Record<string, unknown>>('user');
   const active = users.filter((u) => !parseRouterOsBool(u.disabled));
+  if (active.length === 0) {
+    return makeFinding(meta, 'FAIL', 'No active local users found (fail-closed).');
+  }
   const unrestricted = active.filter((u) => !hasNonEmptyRestriction(u.address));
-  if (active.length === 0 || unrestricted.length > 0) {
+  if (unrestricted.length > 0) {
     return makeFinding(
       meta,
       'FAIL',
@@ -367,8 +370,6 @@ const SECURITY_SYSLOG_TOPICS: ReadonlySet<string> = new Set([
   'system',
 ]);
 
-const NON_DEBUG_SECURITY_TOPICS: ReadonlySet<string> = new Set(['critical', 'error', 'account']);
-
 const SYSLOG_SEVERITY_TOPICS: ReadonlySet<string> = new Set([
   'critical',
   'error',
@@ -396,7 +397,7 @@ function hasMutuallyExclusiveSeverities(tokens: readonly string[]): boolean {
 }
 
 function isDebugOnlySecurityRule(tokens: readonly string[]): boolean {
-  return tokens.includes('debug') && !tokens.some((tok) => NON_DEBUG_SECURITY_TOPICS.has(tok));
+  return tokens.includes('debug');
 }
 
 function hasSecuritySyslogTopics(rule: Record<string, unknown>): boolean {

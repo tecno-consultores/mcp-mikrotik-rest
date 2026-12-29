@@ -246,17 +246,17 @@ export async function captureReadonlyRestSnapshot(client: MikrotikRestClient): P
   return (await captureReadonlyRestSnapshotDetailed(client)).snapshot;
 }
 
-const SNMP_NAME_QUOTED_RE = /(\bname=)"[^"]*"/g;
-const SNMP_NAME_UNQUOTED_RE = /(\bname=)[^\s]+/g;
+const SNMP_NAME_TOKEN_RE = /(\bname=)("(?:[^"\\]|\\.)*"|\S+)/g;
+
+function replaceSnmpNameToken(_match: string, prefix: string, value: string): string {
+  return value.startsWith('"') ? `${prefix}"${REDACTED_VALUE}"` : `${prefix}${REDACTED_VALUE}`;
+}
 
 function redactSnmpCommunityLine(line: string, inSnmpCommunity: boolean): string {
   if (!inSnmpCommunity) {
     return line;
   }
-  if (line.includes('name="')) {
-    return line.replace(SNMP_NAME_QUOTED_RE, `$1"${REDACTED_VALUE}"`);
-  }
-  return line.replace(SNMP_NAME_UNQUOTED_RE, `$1${REDACTED_VALUE}`);
+  return line.replace(SNMP_NAME_TOKEN_RE, replaceSnmpNameToken);
 }
 
 function isVolatileExportComment(trimmed: string): boolean {

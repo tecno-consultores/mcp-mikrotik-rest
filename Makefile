@@ -44,7 +44,7 @@ help:
 	@echo "  make qa-pack         Verify npm pack --dry-run and isolated .tgz smoke test"
 	@echo "  make qa-graph        Refresh Graphify AST knowledge graph in offline Docker"
 	@echo "  make smoke-npm       Run clean-room npx smoke test against live registry.npmjs.org"
-	@echo "  make qa-all          Run full PR QA gate (lint, format, unit, bats, bdd, e2e, perf, dast, chaos, pack, governance)"
+	@echo "  make qa-all          Run full PR QA gate (lint, format, unit, ai-evals, bats, bdd, e2e, perf, dast, chaos, docker, sbom, pack, governance)"
 	@echo "  make sync-governance Verify all 6 manifests, CALM architecture, and bilingual docs"
 	@echo "  make certify         Run full Enterprise QA-11X certification pipeline"
 	@echo "  make publish-mcp-dry Dry-run npmjs + Official MCP Registry validation in local Docker"

@@ -2,6 +2,7 @@
 // Copyright (C) 2026 Tecno Consultores
 
 import * as fs from 'node:fs';
+import * as os from 'node:os';
 import * as path from 'node:path';
 import { promisify } from 'node:util';
 import {
@@ -16,7 +17,7 @@ import {
 } from './ipCidr.js';
 import type { AuthMethod, OperatorRole } from './rbac.js';
 import { redactErrorMessage, redactSecrets } from './redactor.js';
-import { assertNoSymlinkSegments } from './symlinkGuard.js';
+import { assertNoSymlinkSegments, resolveSymlinkBoundary } from './symlinkGuard.js';
 
 export {
   canonicalizeClientIp,
@@ -282,6 +283,15 @@ async function appendLineSecureAsync(targetPath: string, line: string): Promise<
   }
 }
 
+function assertSafeAuditTargets(targetPath: string): void {
+  const boundary = resolveSymlinkBoundary(targetPath, {
+    homeDir: os.homedir(),
+    cwd: process.cwd(),
+  });
+  assertNoSymlinkSegments(boundary, targetPath);
+  assertNoSymlinkSegments(boundary, `${targetPath}.1`);
+}
+
 export class HttpAuditLogger {
   private readonly filePath?: string;
   private readonly maxBytes: number;
@@ -316,9 +326,7 @@ export class HttpAuditLogger {
 
   private async rotateIfNeededAsync(targetPath: string, incomingBytes: number): Promise<void> {
     const backupPath = `${targetPath}.1`;
-    const parentDir = path.dirname(targetPath);
-    assertNoSymlinkSegments(parentDir, targetPath);
-    assertNoSymlinkSegments(parentDir, backupPath);
+    assertSafeAuditTargets(targetPath);
     const stat = await fs.promises.lstat(targetPath).catch(() => null);
     if (stat && stat.size + incomingBytes >= this.maxBytes) {
       await fs.promises.rename(targetPath, backupPath);
@@ -327,6 +335,7 @@ export class HttpAuditLogger {
   }
 
   private async writeLineToFile(targetPath: string, line: string): Promise<void> {
+    assertSafeAuditTargets(targetPath);
     const parentDir = path.dirname(targetPath);
     await fs.promises.mkdir(parentDir, { recursive: true, mode: 0o700 });
     await this.rotateIfNeededAsync(targetPath, Buffer.byteLength(line, 'utf8'));
@@ -358,9 +367,7 @@ export class HttpAuditLogger {
       return;
     }
     const targetPath = this.filePath;
-    const parentDir = path.dirname(targetPath);
-    assertNoSymlinkSegments(parentDir, targetPath);
-    assertNoSymlinkSegments(parentDir, `${targetPath}.1`);
+    assertSafeAuditTargets(targetPath);
     this.enqueueFileWrite(targetPath, line);
   }
 

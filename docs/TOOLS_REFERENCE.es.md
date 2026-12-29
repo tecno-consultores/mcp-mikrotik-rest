@@ -48,8 +48,8 @@
 
 #### 7. `mikrotik_query_readonly`
 
-- **Parámetros:** `router_id: string`, `ros_path: string`, `filters?: Record<string, string>`, `proplist?: string[]`, `limit?: int [1..100] (defecto 50)`, `offset?: int [>= 0] (defecto 0)`, `compact?: boolean (defecto false)`
-- **Comportamiento:** Motor universal Zero-Trust RouterOS v7 `POST /rest/<menu>/print` (más fallback solo-lectura de singletons) protegido por 5 barreras obligatorias (3x `decodeURIComponent` + NFKC, **41 rutas prohibidas**, **44 verbos mutantes + 12 prefijos**, **13** tablas anti-OOM de alta cardinalidad acotadas a `limit <= 100` con `filters` obligatorios en `ip/route`, `ipv6/route`, `routing/route` e `ip/firewall/connection`, y redacción recursiva `[REDACTED]` de 27 subcadenas + 5 tokens acotados preservando comunidades BGP allowlisted). Devuelve `total_available`, `offset`, `returned_count`, `has_more`, `proplist_hint` opcional en filas anchas y elimina contadores volátiles con `compact: true`.
+- **Parámetros:** `router_id: string`, `ros_path: string`, `filters?: Record<string, string>`, `proplist?: string[]`, `limit?: int [1..100] (defecto 50)`, `offset?: int [0..10000] (defecto 0)`, `compact?: boolean (defecto false)`
+- **Comportamiento:** Motor universal Zero-Trust RouterOS v7 `POST /rest/<menu>/print` (más fallback solo-lectura de singletons) protegido por 5 barreras obligatorias (3x `decodeURIComponent` + NFKC, **41 rutas prohibidas**, **44 verbos mutantes + 12 prefijos**, **13** tablas anti-OOM de alta cardinalidad acotadas a `limit <= 100` con `filters` obligatorios en `ip/route`, `ipv6/route`, `routing/route`, `ip/firewall/connection` e `ipv6/firewall/connection`, y redacción recursiva `[REDACTED]` de 27 subcadenas + 5 tokens acotados preservando comunidades BGP allowlisted). Devuelve `total_available`, `offset`, `returned_count`, `has_more`, `proplist_hint` opcional en filas anchas y elimina contadores volátiles con `compact: true`.
 
 #### 8. `mikrotik_inspect_menu_schema`
 

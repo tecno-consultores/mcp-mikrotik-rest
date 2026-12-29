@@ -101,7 +101,11 @@ describe('Task 9: Interactive L2 SVG & CIS Scorecard Widgets with SHA-256 CSP', 
     expect(html).toContain('PoE Only');
     expect(html).toContain('.table-wrap');
     expect(html).toContain('.neutral');
-    expect(html).toMatch(/<(line|path)\b[^>]*stroke="#38bdf8"/);
+    expect(html).toContain('--svg-fleet-stroke:#38bdf8;--svg-ext-stroke:#94a3b8');
+    expect(html).toContain('--svg-fleet-stroke:#0284c7;--svg-ext-stroke:#64748b');
+    expect(html).toContain('stroke="var(--svg-fleet-stroke)"');
+    expect(html).toContain('stroke="var(--svg-ext-stroke)"');
+    expect(html).toMatch(/<(line|path)\b[^>]*stroke="var\(--svg-fleet-stroke\)"/);
     expect(html).toMatch(/<(line|path)\b[^>]*stroke="#64748b"/);
     expect(html).toContain('…');
     expect(html).toContain('<title>');

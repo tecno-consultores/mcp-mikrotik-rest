@@ -286,7 +286,7 @@ describe('Task 6: RouterOS v7 Domain Fidelity (Normalizers, Probes, L1/QSFP, Hig
     expect(emptyCage.readings[0]?.semaphore).toBe('NO_SIGNAL');
   });
 
-  it('enforces readonlyGuard /print rejection, 11 high-cardinality tables, auto .proplist, required filters, logs topics array, and conntrack 6-field breakdown', async () => {
+  it('enforces readonlyGuard /print rejection, 13 high-cardinality tables, auto .proplist, required filters, logs topics array, and conntrack 6-field breakdown', async () => {
     const mock = await startMock();
     mock.state.tables.log = [
       { '.id': '*1', topics: 'bgp,error', message: 'BGP peer 192.0.2.1 down' },

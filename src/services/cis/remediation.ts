@@ -243,14 +243,24 @@ function validateOptionalManagementCidr(raw: string | undefined): string | undef
   return tokens.join(',');
 }
 
+function isInvalidMgmtListSyntax(raw: string): boolean {
+  return hasControlCharacters(raw) || !SAFE_LIST_NAME_RE.test(raw);
+}
+
 function validateOptionalMgmtList(raw: string | undefined): string {
   if (raw === undefined) {
     return 'none';
   }
-  if (hasControlCharacters(raw) || !SAFE_LIST_NAME_RE.test(raw)) {
+  if (isInvalidMgmtListSyntax(raw)) {
     throw new SafeModeError(
       'INVALID_INTERFACE_LIST',
       'mgmtInterfaceList must be a valid RouterOS interface-list identifier.'
+    );
+  }
+  if (raw.toLowerCase() === 'all') {
+    throw new SafeModeError(
+      'INVALID_INTERFACE_LIST',
+      'mgmtInterfaceList cannot be "all" (violates CIS-1.08/CIS-1.09 interface-list restriction).'
     );
   }
   return raw;

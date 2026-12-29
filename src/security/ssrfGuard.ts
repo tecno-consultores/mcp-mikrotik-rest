@@ -9,8 +9,12 @@ import { isPublicRoutableIp } from './ipCidr.js';
 import { hasControlCharacters } from './redactor.js';
 
 const requirePkg = createRequire(import.meta.url);
-const pkgMeta = requirePkg('../../package.json') as { readonly version: string };
-const DEFAULT_USER_AGENT = `mcp-mikrotik-rest/${pkgMeta.version}`;
+const pkgJson = requirePkg('../../package.json') as { readonly version?: unknown };
+const PKG_VERSION =
+  typeof pkgJson.version === 'string' && pkgJson.version.trim() !== ''
+    ? pkgJson.version.trim()
+    : '0.0.0';
+const DEFAULT_USER_AGENT = `mcp-mikrotik-rest/${PKG_VERSION}`;
 
 export const MIKROTIK_DOCS_ORIGIN = 'https://manual.mikrotik.com';
 export const MIKROTIK_LLMS_TXT_URL = 'https://manual.mikrotik.com/llms.txt';
@@ -247,11 +251,44 @@ async function resolvePublicDnsRecords(
   return records.map(toResolvedIpRecord);
 }
 
+type PinnedLookupOptions =
+  { readonly all?: boolean; readonly family?: number | string } | number | null | undefined;
+
+function parseRequestedFamily(raw: unknown): 4 | 6 | undefined {
+  if (raw === 4 || raw === 6) {
+    return raw;
+  }
+  return undefined;
+}
+
+function extractRequestedIpFamily(opts: PinnedLookupOptions): 4 | 6 | undefined {
+  if (typeof opts === 'number') {
+    return parseRequestedFamily(opts);
+  }
+  return parseRequestedFamily(opts?.family);
+}
+
+function isLookupAllOptions(opts: PinnedLookupOptions): boolean {
+  return typeof opts === 'object' && opts !== null && opts.all === true;
+}
+
+function selectPinnedRecord(
+  records: readonly ResolvedIpRecord[],
+  first: ResolvedIpRecord,
+  opts: PinnedLookupOptions
+): ResolvedIpRecord {
+  const requestedFamily = extractRequestedIpFamily(opts);
+  if (requestedFamily === undefined) {
+    return first;
+  }
+  return records.find((r) => r.family === requestedFamily) ?? first;
+}
+
 export function createPinnedLookup(
   records: readonly ResolvedIpRecord[]
 ): (
   hostname: string,
-  options: { all?: boolean } | number | null | undefined,
+  options: PinnedLookupOptions,
   callback: (
     err: NodeJS.ErrnoException | null,
     address: string | readonly ResolvedIpRecord[],
@@ -264,11 +301,12 @@ export function createPinnedLookup(
       cb(new Error('No pinned DNS records available'), '');
       return;
     }
-    if (typeof opts === 'object' && opts !== null && opts.all === true) {
+    if (isLookupAllOptions(opts)) {
       cb(null, [...records]);
       return;
     }
-    cb(null, first.address, first.family);
+    const chosen = selectPinnedRecord(records, first, opts);
+    cb(null, chosen.address, chosen.family);
   };
 }
 

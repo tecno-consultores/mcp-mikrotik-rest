@@ -142,6 +142,20 @@ function buildZshSubcommandListLines(): string[] {
   ];
 }
 
+function buildZshGlobalFlagFallbackCase(): string[] {
+  return [
+    '    *)',
+    '      _arguments \\',
+    "        '--help[Show top-level usage help]' \\",
+    "        '-h[Show top-level usage help]' \\",
+    "        '--version[Show package version]' \\",
+    "        '-v[Show package version]' \\",
+    "        '--stdio[Start MCP server over stdio]' \\",
+    "        '--read-only[Force read-only mode]'",
+    '      ;;',
+  ];
+}
+
 function buildZshCompletion(): string {
   const subLines = buildZshSubcommandListLines();
   const cases = CLI_COMMAND_CATALOG.flatMap(buildZshSubcommandCase);
@@ -158,6 +172,7 @@ function buildZshCompletion(): string {
     '  fi',
     '  case "${words[2]}" in',
     ...cases,
+    ...buildZshGlobalFlagFallbackCase(),
     '  esac',
     '}',
     `(( $+functions[compdef] )) && compdef _mcp_mikrotik_rest ${CLI_BIN_NAME}`,

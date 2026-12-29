@@ -207,11 +207,21 @@ const MONITOR_ERROR_BY_STATUS: Readonly<Record<number, string>> = {
   404: 'UNSUPPORTED_ON_HARDWARE',
 };
 
-function classifyMonitorErrorReason(err: unknown): string {
-  if (err instanceof MikrotikRestError && err.status !== undefined) {
-    return MONITOR_ERROR_BY_STATUS[err.status] ?? 'MONITOR_TIMEOUT_OR_ERROR';
+function classifyRestStatusReason(status: number | undefined): string {
+  if (status === undefined) {
+    return 'MONITOR_TIMEOUT_OR_ERROR';
   }
-  return 'MONITOR_TIMEOUT_OR_ERROR';
+  return MONITOR_ERROR_BY_STATUS[status] ?? 'MONITOR_TIMEOUT_OR_ERROR';
+}
+
+function classifyMonitorErrorReason(err: unknown): string {
+  if (!(err instanceof MikrotikRestError)) {
+    return 'MONITOR_TIMEOUT_OR_ERROR';
+  }
+  if (err.code === 'INSUFFICIENT_POLICY') {
+    return 'INSUFFICIENT_PERMISSIONS';
+  }
+  return classifyRestStatusReason(err.status);
 }
 
 async function monitorSingleSfp(
