@@ -38,6 +38,7 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 - **Convergencia Ronda 5 (Cierre `HIGH` de traversal en auditoría y paridad en raíces symlink):**
   - Endurecido `HttpAuditLogger` (`src/security/httpAuth.ts`) para rechazar segmentos `..` crudos (`hasRawTraversalSegment` en `src/security/symlinkGuard.ts`) y operar exclusivamente sobre la ruta canónica devuelta por `assertSafeTargetPath`, eliminando escapes POSIX `<symlink>/..`, y propagada la E/S canónica a `initInventory` e `installSkill`.
   - Unificado el rebasado léxico-a-real en `saveGoldenSnapshot` (`src/services/configDiff.ts` vía `resolveLexicalChildPath`), `writeComplianceExportFile` (`src/services/complianceExport.ts` vía `resolveCanonicalSymlinkTarget`) y `upgrade` (`src/cli/upgrade.ts` preservando `homeDir`/`cwd` crudos).
+  - Ratificado el umbral global Stryker MSI de `REQ-313` en `>= 80%` (`thresholds.break: 80`, alineado con `stryker.config.json`, `TESTING.{md,es.md}` y la línea base en caché `80.54%`) y actualizadas las citas `:Lnn` de las matrices de conformidad `v201`/`v300` (`56/56` BATS).
 
 ## [3.0.0] - 2026-12-27
 

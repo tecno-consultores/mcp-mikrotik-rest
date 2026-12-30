@@ -38,6 +38,7 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 - **Convergence Round 5 (`HIGH` Audit Traversal & Symlinked-Root Parity Closure):**
   - Hardened `HttpAuditLogger` (`src/security/httpAuth.ts`) to reject raw `..` traversal segments (`hasRawTraversalSegment` in `src/security/symlinkGuard.ts`) and operate exclusively on the canonical path returned by `assertSafeTargetPath`, eliminating POSIX `<symlink>/..` directory escapes, and propagated canonical target I/O into `initInventory` and `installSkill`.
   - Unified lexical-to-real root rebasing across `saveGoldenSnapshot` (`src/services/configDiff.ts` via `resolveLexicalChildPath`), `writeComplianceExportFile` (`src/services/complianceExport.ts` via `resolveCanonicalSymlinkTarget`), and `upgrade` (`src/cli/upgrade.ts` preserving raw symlinked `homeDir`/`cwd`).
+  - Ratified `REQ-313` overall Stryker MSI threshold at `>= 80%` (`thresholds.break: 80`, aligned with `stryker.config.json`, `TESTING.{md,es.md}`, and cached `80.54%` baseline) and refreshed `v201`/`v300` Conformance Matrix line citations (`56/56` BATS).
 
 ## [3.0.0] - 2026-12-27
 
