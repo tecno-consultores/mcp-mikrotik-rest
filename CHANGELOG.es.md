@@ -6,6 +6,8 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [Unreleased]
 
+## [3.0.1] - 2026-12-29
+
 ### Seguridad
 
 - **Convergencia Ronda 1 (Endurecimiento `CRITICAL`/`HIGH`):**
