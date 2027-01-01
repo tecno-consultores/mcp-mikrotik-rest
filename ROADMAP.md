@@ -14,6 +14,7 @@ Strategic roadmap for `@sinfallas/mcp-mikrotik-rest` aligned with QA-11X Enterpr
 | Enterprise v3.0   | `v3.0.0–3.0.1` | Completed | 14-REQ audit remediation + 3-round convergence: SSRF/IPv6/Origin/RBAC, Safe Mode/CIS, real offline evals |
 | Enterprise v3.1   | `v3.1.0`       | Completed | `modernV7` DoH/VRF/IPv6 ND, CIS IPv6 firewall parity, REST mTLS, dynamic JWKS/OIDC & maintenance waves   |
 | Safe Mode v3.1.1  | `v3.1.1`       | Completed | 15 RouterOS v7 singletons, strict-boolean `on-link` allowlist, elicitation diagnostics & CLI ergonomics  |
+| Query UX v3.2.0   | `v3.2.0`       | Completed | Guided `next_offset`/`pagination_hint`, secure in-memory `group_by` & IPv4/IPv6 `address-list` `dynamic` |
 
 ---
 
@@ -113,3 +114,11 @@ Strategic roadmap for `@sinfallas/mcp-mikrotik-rest` aligned with QA-11X Enterpr
 - [x] Expanded `CANONICAL_SINGLETON_MENUS` with 15 curated non-destructive RouterOS v7.13–7.25+ singletons (`ipv6/nd/prefix/default`, `interface/bridge/settings`, `ip/dhcp-server/config`, `system/ntp/server`, etc.; excluding `system/watchdog`), matching offline schemas in `consoleInspect.ts`, and actionable `SINGLETON_REQUIRES_POST_SET` / `SINGLETON_DELETE_UNSUPPORTED` errors (`REQ-321`).
 - [x] Eliminated the `SCRIPT_ATTRIBUTE_BLOCKED` false positive on RFC 4861 boolean `on-link` (`yes|no|true|false`) exclusively on `ipv6/nd/prefix` and `ipv6/nd/prefix/default` across all 4 `safeMode.ts` call sites while keeping non-boolean values and real script attributes fail-closed (`REQ-322`).
 - [x] Differentiated fail-closed elicitation codes (`ELICITATION_DECLINED`, `ELICITATION_CANCELED`, `ELICITATION_UNAVAILABLE_ON_TRANSPORT`, `ELICITATION_TRANSPORT_ERROR`) across `mikrotik_apply_planned_change` and `mikrotik_reconnect_pppoe_session`, added `mcp-config --approval-mode` across 21 clients + Bash/Zsh/Fish completions, and exposed informational `approval_mode` / `approval_hint` in `doctor` (`REQ-323`).
+
+---
+
+## v3.2.0 — Completed Guided Pagination, Zero-Trust `group_by` & Address-List `dynamic` Parity
+
+- [x] Added optional `next_offset` (`<= 10000`) and actionable `pagination_hint` to `mikrotik_query_readonly` plus explicit per-property LLM descriptions in `inputSchema` while keeping uniform `limit: 1..100` (`REQ-325`, `REQ-328`).
+- [x] Added zero-trust in-memory `group_by` aggregation (`1..64` chars, flat ReDoS-free validation, minimal `.proplist: [group_by]`, pre-grouping redaction preserving `BGP_COMMUNITY_ALLOWLIST`, `"(empty)"` normalization, prototype-safe `Map`, deterministic `count` DESC / `value` ASC sorting, paginated `groups[]` with `items: []`) preserving all 5 read-only barriers (`REQ-326`).
+- [x] Added `'dynamic'` to `DEFAULT_HIGH_CARDINALITY_PROPLISTS` for IPv4 and IPv6 `firewall/address-list` (`REQ-327`).

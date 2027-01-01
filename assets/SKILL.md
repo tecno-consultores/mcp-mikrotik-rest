@@ -3,7 +3,7 @@ name: mikrotik-noc-operator
 description: Zero-trust NOC operator runbook for MikroTik RouterOS v7.13+ fleets via @sinfallas/mcp-mikrotik-rest HTTPS REST MCP server (30 tools: 26 RO + 4 Mut, 9/10 SOPs, 5/6 resources, 9 blueprints, 9 CLI commands, mTLS, JWKS/OIDC, multi-step Safe Mode 60s).
 ---
 
-# MikroTik RouterOS v7 NOC Operator Skill (`@sinfallas/mcp-mikrotik-rest` v3.1.1)
+# MikroTik RouterOS v7 NOC Operator Skill (`@sinfallas/mcp-mikrotik-rest` v3.2.0)
 
 ## 1. Zero-Trust Operating Principles
 

@@ -6,6 +6,8 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [3.2.0] - 2027-01-01
+
 ### Added
 
 - **Guided Pagination Signaling & LLM Schema Descriptions in `mikrotik_query_readonly` (`REQ-325`, `REQ-328`, `src/services/diagnostics/logs.ts`, `src/mcp/outputSchemas.ts`, `src/mcp/tools/diagnostics.ts`):** Added optional `next_offset` (emitted when `has_more === true` and `offset + returned_count <= 10000`) and actionable `pagination_hint` (explaining exact next `offset` or the `10000` cap with recommendations toward `filters`/`proplist`/`group_by`) while keeping all 11 existing required output fields and uniform `limit: 1..100` unchanged. Added explicit per-property descriptions to `mikrotik_query_readonly.inputSchema` clarifying that `limit` is page size (not a hard table cutoff), `offset`/`next_offset` continues pagination, and `filters` runs server-side `.query` filtering.

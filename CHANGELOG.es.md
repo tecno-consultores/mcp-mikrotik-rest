@@ -6,6 +6,8 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [Unreleased]
 
+## [3.2.0] - 2027-01-01
+
 ### Añadido
 
 - **Señalización Guiada de Paginación y Descripciones LLM en `mikrotik_query_readonly` (`REQ-325`, `REQ-328`, `src/services/diagnostics/logs.ts`, `src/mcp/outputSchemas.ts`, `src/mcp/tools/diagnostics.ts`):** Añadidos `next_offset` opcional (emitido cuando `has_more === true` y `offset + returned_count <= 10000`) y `pagination_hint` accionable (indicando el `offset` exacto siguiente o el tope `10000` con recomendación de `filters`/`proplist`/`group_by`), manteniendo intactos los 11 campos requeridos existentes y el límite uniforme `limit: 1..100`. Añadidas descripciones explícitas por propiedad en `mikrotik_query_readonly.inputSchema` aclarando que `limit` es el tamaño de página (no un corte duro de la tabla), que `offset`/`next_offset` continúa la paginación y que `filters` aplica `.query` en RouterOS.

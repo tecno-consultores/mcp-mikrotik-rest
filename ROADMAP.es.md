@@ -16,6 +16,7 @@ Hoja de ruta estratégica de `@sinfallas/mcp-mikrotik-rest` bajo gobernanza QA-1
 | Enterprise v3.0     | `v3.0.0–3.0.1` | Completado | Remediación 14 REQs + 3 rondas convergencia: SSRF/IPv6/Origin/RBAC, Safe Mode/CIS, evals offline     |
 | Enterprise v3.1     | `v3.1.0`       | Completado | Dominios `modernV7` DoH/VRF/IPv6 ND, paridad CIS IPv6, mTLS REST, JWKS/OIDC y oleadas mantenimiento  |
 | Safe Mode v3.1.1    | `v3.1.1`       | Completado | 15 singletons RouterOS v7, allowlist booleana `on-link`, diagnóstico elicitación y ergonomía CLI     |
+| Consulta UX v3.2.0  | `v3.2.0`       | Completado | `next_offset`/`pagination_hint` guiados, `group_by` seguro en memoria y `dynamic` en `address-list`  |
 
 ---
 
@@ -115,3 +116,11 @@ Hoja de ruta estratégica de `@sinfallas/mcp-mikrotik-rest` bajo gobernanza QA-1
 - [x] Ampliado `CANONICAL_SINGLETON_MENUS` con 15 singletons no destructivos RouterOS v7.13–7.25+ (`ipv6/nd/prefix/default`, `interface/bridge/settings`, `ip/dhcp-server/config`, `system/ntp/server`, etc.; excluyendo `system/watchdog`), esquemas offline en `consoleInspect.ts` y errores accionables `SINGLETON_REQUIRES_POST_SET` / `SINGLETON_DELETE_UNSUPPORTED` (`REQ-321`).
 - [x] Eliminado el falso positivo `SCRIPT_ATTRIBUTE_BLOCKED` sobre el booleano RFC 4861 `on-link` (`yes|no|true|false`) exclusivamente en `ipv6/nd/prefix` e `ipv6/nd/prefix/default` en los 4 call sites de `safeMode.ts`, manteniendo fail-closed valores no booleanos y todos los atributos de script reales (`REQ-322`).
 - [x] Diferenciados los códigos fail-closed de elicitación (`ELICITATION_DECLINED`, `ELICITATION_CANCELED`, `ELICITATION_UNAVAILABLE_ON_TRANSPORT`, `ELICITATION_TRANSPORT_ERROR`) en `mikrotik_apply_planned_change` y `mikrotik_reconnect_pppoe_session`, añadido `mcp-config --approval-mode` en 21 clientes + autocompletado Bash/Zsh/Fish y expuestos `approval_mode` / `approval_hint` informativos en `doctor` (`REQ-323`).
+
+---
+
+## v3.2.0 — Paginación Guiada, `group_by` Zero-Trust y Paridad `dynamic` en `address-list` Completado
+
+- [x] Añadidos `next_offset` (`<= 10000`) y `pagination_hint` accionable en `mikrotik_query_readonly`, además de descripciones explícitas por propiedad en `inputSchema` manteniendo `limit: 1..100` uniforme (`REQ-325`, `REQ-328`).
+- [x] Añadida agregación Zero-Trust en memoria `group_by` (`1..64` chars, validación plana libre de ReDoS, `.proplist: [group_by]` mínimo, redacción previa al conteo preservando `BGP_COMMUNITY_ALLOWLIST`, normalización `"(empty)"`, `Map` inmune a prototipos, orden determinista `count` DESC / `value` ASC, `groups[]` paginados con `items: []`) preservando íntegras las 5 barreras (`REQ-326`).
+- [x] Añadido `'dynamic'` a `DEFAULT_HIGH_CARDINALITY_PROPLISTS` en `firewall/address-list` IPv4 e IPv6 (`REQ-327`).

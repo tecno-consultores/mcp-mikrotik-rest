@@ -6,6 +6,8 @@
 - **Spec-ID:** SPEC-READONLY-QUERY-PAGINATION-GROUPBY
 - **Status:** APPROVED
 - **Lifecycle:** IMPLEMENTED
+- **Released-in:** `v3.2.0`
+- **Target-Version:** `v3.2.0`
 - **Origin:** FORWARD
 - **Standard:** QA-11X v3.32 (Enterprise)
 - **Scope:** `src/mikrotik/readonlyGuard.ts`, `src/services/diagnostics/logs.ts`, `src/mcp/outputSchemas.ts`, `src/mcp/tools/diagnostics.ts`, `assets/SKILL.md`, `docs/TOOLS_REFERENCE.md`, `docs/TOOLS_REFERENCE.es.md`, `docs/SAFE_MODE_AND_SECURITY.md`, `docs/SAFE_MODE_AND_SECURITY.es.md`, `CHANGELOG.md`, `CHANGELOG.es.md`, `test/api_test.feature`, `tests/`
