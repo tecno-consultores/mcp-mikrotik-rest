@@ -3,12 +3,15 @@
 
 import type { MikrotikRestClient } from '../../mikrotik/client.js';
 import {
+  MAX_READONLY_OFFSET,
   applyRowCapAndRedact,
   assertReadonlyPathAllowed,
   evaluateHighCardinalityPolicy,
   stripVolatileReadonlyCounters,
+  validateReadonlyGroupBy,
+  type HighCardinalityPolicy,
 } from '../../mikrotik/readonlyGuard.js';
-import { redactSecrets } from '../../security/redactor.js';
+import { BGP_COMMUNITY_ALLOWLIST, redactSecrets } from '../../security/redactor.js';
 
 export type LogSeverity = 'debug' | 'info' | 'warning' | 'error' | 'critical';
 
@@ -139,9 +142,34 @@ export interface ReadonlyQueryParams {
   readonly limit?: number;
   readonly offset?: number;
   readonly compact?: boolean;
+  readonly group_by?: string;
+}
+
+export interface ReadonlyQueryGroup {
+  readonly value: string;
+  readonly count: number;
+}
+
+interface PaginationGuidanceInput {
+  readonly hasMore: boolean;
+  readonly offset: number;
+  readonly returnedCount: number;
+  readonly totalCount: number;
+  readonly totalRows: number;
+  readonly grouped: boolean;
+}
+
+interface ReadonlyQueryContext {
+  readonly routerId: string;
+  readonly rosPath: string;
+  readonly policy: HighCardinalityPolicy;
+  readonly compactEnabled: boolean;
+  readonly offset: number;
+  readonly rows: readonly Record<string, unknown>[];
 }
 
 const WIDE_ROW_KEY_THRESHOLD = 8;
+const EMPTY_GROUP_VALUE = '(empty)';
 
 function normalizeOffset(rawOffset: number | undefined): number {
   if (rawOffset === undefined || !Number.isFinite(rawOffset)) {
@@ -206,38 +234,192 @@ function resolveEffectiveProplist(
   return requested?.length ? requested : defaultProplist;
 }
 
+function resolveGroupedProplist(
+  requested: readonly string[] | undefined,
+  groupBy: string
+): readonly string[] {
+  if (!requested?.length) {
+    return [groupBy];
+  }
+  return requested.includes(groupBy) ? requested : [...requested, groupBy];
+}
+
+function resolveQueryProplist(
+  requested: readonly string[] | undefined,
+  defaultProplist: readonly string[] | undefined,
+  groupBy: string | undefined
+): readonly string[] | undefined {
+  if (groupBy !== undefined) {
+    return resolveGroupedProplist(requested, groupBy);
+  }
+  return resolveEffectiveProplist(requested, defaultProplist);
+}
+
+function formatNonEmptyGroupValue(value: unknown): string {
+  if (typeof value === 'string') {
+    return value;
+  }
+  if (typeof value === 'number' || typeof value === 'boolean') {
+    return String(value);
+  }
+  return JSON.stringify(value);
+}
+
+function normalizeGroupValue(value: unknown): string {
+  if (value === undefined || value === null || value === '') {
+    return EMPTY_GROUP_VALUE;
+  }
+  return formatNonEmptyGroupValue(value);
+}
+
+function extractRedactedGroupValue(row: Record<string, unknown>, groupBy: string): string {
+  const raw = Object.hasOwn(row, groupBy) ? row[groupBy] : undefined;
+  const wrapped = Object.create(null) as Record<string, unknown>;
+  wrapped[groupBy] = raw;
+  const redacted = redactSecrets(wrapped, { allowlistKeys: BGP_COMMUNITY_ALLOWLIST });
+  return normalizeGroupValue(redacted[groupBy]);
+}
+
+function compareGroupEntries(a: ReadonlyQueryGroup, b: ReadonlyQueryGroup): number {
+  if (b.count !== a.count) {
+    return b.count - a.count;
+  }
+  return a.value < b.value ? -1 : 1;
+}
+
+function aggregateRowsByField(
+  rows: readonly Record<string, unknown>[],
+  groupBy: string
+): ReadonlyQueryGroup[] {
+  const counts = new Map<string, number>();
+  for (const row of rows) {
+    const value = extractRedactedGroupValue(row, groupBy);
+    counts.set(value, (counts.get(value) ?? 0) + 1);
+  }
+  return [...counts.entries()]
+    .map(([value, count]) => ({ value, count }))
+    .sort(compareGroupEntries);
+}
+
+function buildPaginationHint(
+  args: PaginationGuidanceInput,
+  nextOffset: number | undefined
+): string {
+  const subject = args.grouped
+    ? `${args.returnedCount} of ${args.totalCount} groups from ${args.totalRows} rows`
+    : `${args.returnedCount} of ${args.totalCount} rows`;
+  const narrowTip = args.grouped ? 'filters' : 'filters, proplist, or group_by';
+  if (nextOffset !== undefined) {
+    return `Showing ${subject} (offset ${args.offset}). Call again with offset=${nextOffset} for the next page, or narrow results with ${narrowTip}.`;
+  }
+  return `Showing ${subject} (offset ${args.offset}). Next offset exceeds max offset (${MAX_READONLY_OFFSET}); narrow results with ${narrowTip}.`;
+}
+
+function buildPaginationGuidance(args: PaginationGuidanceInput): Record<string, unknown> {
+  if (!args.hasMore) {
+    return {};
+  }
+  const candidateNext = args.offset + args.returnedCount;
+  const nextOffset = candidateNext <= MAX_READONLY_OFFSET ? candidateNext : undefined;
+  return {
+    ...(nextOffset !== undefined ? { next_offset: nextOffset } : {}),
+    pagination_hint: buildPaginationHint(args, nextOffset),
+  };
+}
+
+function buildGroupedQueryResponse(
+  ctx: ReadonlyQueryContext,
+  groupBy: string
+): Record<string, unknown> {
+  const allGroups = aggregateRowsByField(ctx.rows, groupBy);
+  const pagedGroups = allGroups.slice(ctx.offset);
+  const hasMore = pagedGroups.length > ctx.policy.effectiveLimit;
+  const groups = pagedGroups.slice(0, ctx.policy.effectiveLimit);
+  const pagination = buildPaginationGuidance({
+    hasMore,
+    offset: ctx.offset,
+    returnedCount: groups.length,
+    totalCount: allGroups.length,
+    totalRows: ctx.rows.length,
+    grouped: true,
+  });
+  return {
+    router_id: ctx.routerId,
+    ros_path: ctx.rosPath,
+    high_cardinality_table: ctx.policy.highCardinality,
+    compact: ctx.compactEnabled,
+    total_available: ctx.rows.length,
+    offset: ctx.offset,
+    returned_count: groups.length,
+    total_returned: groups.length,
+    has_more: hasMore,
+    truncated: hasMore,
+    ...pagination,
+    group_by: groupBy,
+    total_groups: allGroups.length,
+    groups,
+    items: [],
+  };
+}
+
+function buildRowQueryResponse(
+  ctx: ReadonlyQueryContext,
+  effectiveProplist: readonly string[] | undefined
+): Record<string, unknown> {
+  const pagedRows = ctx.offset > 0 ? ctx.rows.slice(ctx.offset) : ctx.rows;
+  const capped = applyRowCapAndRedact(pagedRows, ctx.policy.effectiveLimit);
+  const items = ctx.compactEnabled ? stripVolatileReadonlyCounters(capped.items) : capped.items;
+  const hasMore = ctx.offset + items.length < ctx.rows.length;
+  const pagination = buildPaginationGuidance({
+    hasMore,
+    offset: ctx.offset,
+    returnedCount: items.length,
+    totalCount: ctx.rows.length,
+    totalRows: ctx.rows.length,
+    grouped: false,
+  });
+  const proplistHint = buildProplistHint(effectiveProplist, items);
+  return {
+    router_id: ctx.routerId,
+    ros_path: ctx.rosPath,
+    high_cardinality_table: ctx.policy.highCardinality,
+    compact: ctx.compactEnabled,
+    total_available: ctx.rows.length,
+    offset: ctx.offset,
+    returned_count: items.length,
+    total_returned: items.length,
+    has_more: hasMore,
+    truncated: capped.truncated,
+    ...pagination,
+    ...(proplistHint !== undefined ? { proplist_hint: proplistHint } : {}),
+    items,
+  };
+}
+
 export async function executeReadonlyQuery(
   client: MikrotikRestClient,
   params: ReadonlyQueryParams
 ): Promise<Record<string, unknown>> {
   const normalizedPath = assertReadonlyPathAllowed(params.ros_path);
+  const groupBy =
+    params.group_by !== undefined ? validateReadonlyGroupBy(params.group_by) : undefined;
   const policy = evaluateHighCardinalityPolicy(normalizedPath, params.filters, params.limit);
   const query = buildRpnQueryFromFilters(params.filters);
-  const effectiveProplist = resolveEffectiveProplist(params.proplist, policy.defaultProplist);
+  const effectiveProplist = resolveQueryProplist(params.proplist, policy.defaultProplist, groupBy);
   const raw = await client.postCommand<unknown>(
     `${normalizedPath}/print`,
     buildPrintBody(effectiveProplist, query),
     policy.highCardinality ? 'diagnostic' : 'standard'
   );
-  const rows = normalizePrintRows(raw);
-  const offset = normalizeOffset(params.offset);
-  const pagedRows = offset > 0 ? rows.slice(offset) : rows;
-  const capped = applyRowCapAndRedact(pagedRows, policy.effectiveLimit);
-  const compactEnabled = params.compact === true;
-  const items = compactEnabled ? stripVolatileReadonlyCounters(capped.items) : capped.items;
-  const proplistHint = buildProplistHint(effectiveProplist, items);
-  return {
-    router_id: client.router.router_id,
-    ros_path: normalizedPath,
-    high_cardinality_table: policy.highCardinality,
-    compact: compactEnabled,
-    total_available: rows.length,
-    offset,
-    returned_count: items.length,
-    total_returned: items.length,
-    has_more: offset + items.length < rows.length,
-    truncated: capped.truncated,
-    ...(proplistHint !== undefined ? { proplist_hint: proplistHint } : {}),
-    items,
+  const ctx: ReadonlyQueryContext = {
+    routerId: client.router.router_id,
+    rosPath: normalizedPath,
+    policy,
+    compactEnabled: params.compact === true,
+    offset: normalizeOffset(params.offset),
+    rows: normalizePrintRows(raw),
   };
+  return groupBy !== undefined
+    ? buildGroupedQueryResponse(ctx, groupBy)
+    : buildRowQueryResponse(ctx, effectiveProplist);
 }

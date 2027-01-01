@@ -213,6 +213,7 @@ export const DEFAULT_HIGH_CARDINALITY_PROPLISTS: Readonly<Record<string, readonl
       '.id',
       'list',
       'address',
+      'dynamic',
       'timeout',
       'disabled',
       'comment',
@@ -221,6 +222,7 @@ export const DEFAULT_HIGH_CARDINALITY_PROPLISTS: Readonly<Record<string, readonl
       '.id',
       'list',
       'address',
+      'dynamic',
       'timeout',
       'disabled',
       'comment',
@@ -238,6 +240,10 @@ export const DEFAULT_HIGH_CARDINALITY_PROPLISTS: Readonly<Record<string, readonl
 const VALID_SEGMENT_RE = /^[a-z0-9-]+$/;
 const MAX_HIGH_CARDINALITY_LIMIT = 100;
 const DEFAULT_READONLY_LIMIT = 50;
+export const MAX_READONLY_OFFSET = 10_000;
+export const MAX_READONLY_GROUP_BY_LEN = 64;
+const READONLY_GROUP_BY_BODY_RE = /^[a-z0-9.-]+$/;
+const READONLY_GROUP_BY_BAD_EDGES_RE = /^[.-]|[.-]$|[.-]{2}/;
 
 export class ReadonlyGuardError extends Error {
   readonly code: string;
@@ -246,6 +252,31 @@ export class ReadonlyGuardError extends Error {
     this.name = 'ReadonlyGuardError';
     this.code = code;
   }
+}
+
+export function isValidReadonlyGroupBy(raw: string): boolean {
+  const body = raw.startsWith('.') ? raw.slice(1) : raw;
+  return (
+    raw.length <= MAX_READONLY_GROUP_BY_LEN &&
+    READONLY_GROUP_BY_BODY_RE.test(body) &&
+    !READONLY_GROUP_BY_BAD_EDGES_RE.test(body)
+  );
+}
+
+export function validateReadonlyGroupBy(raw: string): string {
+  if (hasControlCharacters(raw)) {
+    throw new ReadonlyGuardError(
+      'INVALID_GROUP_BY',
+      'group_by must not contain control characters.'
+    );
+  }
+  if (!isValidReadonlyGroupBy(raw)) {
+    throw new ReadonlyGuardError(
+      'INVALID_GROUP_BY',
+      'group_by must be 1..64 chars matching ^\\.?[a-z0-9]+(?:[.-][a-z0-9]+)*$.'
+    );
+  }
+  return raw;
 }
 
 function decodeOnce(raw: string): string {

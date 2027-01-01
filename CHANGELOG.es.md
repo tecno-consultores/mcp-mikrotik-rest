@@ -6,6 +6,15 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [Unreleased]
 
+### Añadido
+
+- **Señalización Guiada de Paginación y Descripciones LLM en `mikrotik_query_readonly` (`REQ-325`, `REQ-328`, `src/services/diagnostics/logs.ts`, `src/mcp/outputSchemas.ts`, `src/mcp/tools/diagnostics.ts`):** Añadidos `next_offset` opcional (emitido cuando `has_more === true` y `offset + returned_count <= 10000`) y `pagination_hint` accionable (indicando el `offset` exacto siguiente o el tope `10000` con recomendación de `filters`/`proplist`/`group_by`), manteniendo intactos los 11 campos requeridos existentes y el límite uniforme `limit: 1..100`. Añadidas descripciones explícitas por propiedad en `mikrotik_query_readonly.inputSchema` aclarando que `limit` es el tamaño de página (no un corte duro de la tabla), que `offset`/`next_offset` continúa la paginación y que `filters` aplica `.query` en RouterOS.
+- **Agregación Zero-Trust en Memoria `group_by` en `mikrotik_query_readonly` (`REQ-326`, `src/mikrotik/readonlyGuard.ts`, `src/services/diagnostics/logs.ts`, `src/mcp/outputSchemas.ts`, `src/mcp/tools/diagnostics.ts`):** Añadido parámetro opcional `group_by` validado estrictamente (`1..64` caracteres cumpliendo `^\.?[a-z0-9]+(?:[.-][a-z0-9]+)*$`, sin caracteres de control, rechazo fail-closed `INVALID_GROUP_BY` / MCP `-32602`) preservando íntegras las 5 barreras de solo lectura (incluidos los `filters` obligatorios en las 5 tablas de alta cardinalidad filtradas). Minimiza el payload REST hacia RouterOS enviando `.proplist: [group_by]` si se omite `proplist` (o añadiendo `group_by` si falta en un `proplist` explícito), redacta cada valor en contexto `{ [group_by]: rawValue }` antes de agrupar (evitando fugas de cardinalidad en claves sensibles y preservando `BGP_COMMUNITY_ALLOWLIST`), normaliza vacíos/ausentes a `"(empty)"`, acumula en un `Map<string, number>` inmune a prototipos, ordena deterministamente (`count` DESC, `value` ASC), pagina los grupos con `limit`/`offset` y devuelve `group_by`, `total_groups`, `groups[]` e `items: []`.
+
+### Cambiado
+
+- **Paridad de `'dynamic'` en el `.proplist` por Defecto de `address-list` (`REQ-327`, `src/mikrotik/readonlyGuard.ts`):** Añadido `'dynamic'` a `DEFAULT_HIGH_CARDINALITY_PROPLISTS` tanto en `'ip/firewall/address-list'` como en `'ipv6/firewall/address-list'`, alineándolos con `'ip/route'`, `'ipv6/route'`, `'ip/arp'`, `'ip/dhcp-server/lease'` e `'interface/bridge/host'` para inspeccionar entradas estáticas y dinámicas en una sola consulta.
+
 ## [3.1.1] - 2027-01-01
 
 ### Añadido

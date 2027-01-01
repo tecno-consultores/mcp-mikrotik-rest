@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Guided Pagination Signaling & LLM Schema Descriptions in `mikrotik_query_readonly` (`REQ-325`, `REQ-328`, `src/services/diagnostics/logs.ts`, `src/mcp/outputSchemas.ts`, `src/mcp/tools/diagnostics.ts`):** Added optional `next_offset` (emitted when `has_more === true` and `offset + returned_count <= 10000`) and actionable `pagination_hint` (explaining exact next `offset` or the `10000` cap with recommendations toward `filters`/`proplist`/`group_by`) while keeping all 11 existing required output fields and uniform `limit: 1..100` unchanged. Added explicit per-property descriptions to `mikrotik_query_readonly.inputSchema` clarifying that `limit` is page size (not a hard table cutoff), `offset`/`next_offset` continues pagination, and `filters` runs server-side `.query` filtering.
+- **Zero-Trust In-Memory `group_by` Aggregation in `mikrotik_query_readonly` (`REQ-326`, `src/mikrotik/readonlyGuard.ts`, `src/services/diagnostics/logs.ts`, `src/mcp/outputSchemas.ts`, `src/mcp/tools/diagnostics.ts`):** Added strictly validated optional `group_by` (`1..64` chars matching `^\.?[a-z0-9]+(?:[.-][a-z0-9]+)*$`, zero control chars, fail-closed `INVALID_GROUP_BY` / MCP `-32602`) preserving all 5 read-only barriers (including mandatory `filters` on the 5 filtered high-cardinality tables). Minimizes RouterOS REST payloads via `.proplist: [group_by]` when `proplist` is omitted (or appends `group_by` if missing from explicit `proplist`), redacts each value in `{ [group_by]: rawValue }` context prior to grouping (preventing distinct-secret cardinality leaks while preserving `BGP_COMMUNITY_ALLOWLIST`), normalizes empty/missing values to `"(empty)"`, accumulates counts in a prototype-safe `Map<string, number>`, sorts deterministically (`count` DESC, `value` ASC), paginates groups with `limit`/`offset`, and returns `group_by`, `total_groups`, `groups[]`, and `items: []`.
+
+### Changed
+
+- **Address-List Default `.proplist` Parity (`REQ-327`, `src/mikrotik/readonlyGuard.ts`):** Added `'dynamic'` to `DEFAULT_HIGH_CARDINALITY_PROPLISTS` for both `'ip/firewall/address-list'` and `'ipv6/firewall/address-list'`, aligning them with `'ip/route'`, `'ipv6/route'`, `'ip/arp'`, `'ip/dhcp-server/lease'`, and `'interface/bridge/host'` so static and dynamic entries can be inspected in a single query.
+
 ## [3.1.1] - 2027-01-01
 
 ### Added

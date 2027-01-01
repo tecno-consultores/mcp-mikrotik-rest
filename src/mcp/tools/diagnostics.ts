@@ -4,7 +4,12 @@
 import { ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { z } from 'zod';
 import { ConsoleSchemaInspector } from '../../mikrotik/consoleInspect.js';
-import { ReadonlyGuardError } from '../../mikrotik/readonlyGuard.js';
+import {
+  MAX_READONLY_GROUP_BY_LEN,
+  MAX_READONLY_OFFSET,
+  ReadonlyGuardError,
+  isValidReadonlyGroupBy,
+} from '../../mikrotik/readonlyGuard.js';
 import {
   ISP_METADATA_ALLOWLIST,
   detectTrafficAnomalies,
@@ -38,8 +43,17 @@ const READONLY_QUERY_SCHEMA = z
     filters: z.record(z.string().min(1).max(64), z.string().max(256)).optional(),
     proplist: z.array(strictNonEmptyString(64)).max(32).optional(),
     limit: strictIntRange(1, 100).optional(),
-    offset: strictIntRange(0, 10_000).optional(),
+    offset: strictIntRange(0, MAX_READONLY_OFFSET).optional(),
     compact: STRICT_BOOL.optional(),
+    group_by: z
+      .string()
+      .min(1)
+      .max(MAX_READONLY_GROUP_BY_LEN)
+      .refine(
+        isValidReadonlyGroupBy,
+        'group_by must match ^\\.?[a-z0-9]+(?:[.-][a-z0-9]+)*$ (1..64 chars)'
+      )
+      .optional(),
   })
   .strict();
 
@@ -164,20 +178,62 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
     definition: {
       name: 'mikrotik_query_readonly',
       description:
-        'Universal zero-trust RouterOS v7 read-only REST query guarded by 5 security barriers (denylist, verb blocker, anti-OOM pagination/compact mode, deep redaction).',
+        'Universal zero-trust RouterOS v7 read-only REST query guarded by 5 security barriers (denylist, verb blocker, anti-OOM pagination with offset/next_offset, compact mode, in-memory group_by aggregation, deep redaction).',
       annotations: TOOL_ANNOTATIONS.mikrotik_query_readonly!,
       inputSchema: {
         type: 'object',
         additionalProperties: false,
         required: ['router_id', 'ros_path'],
         properties: {
-          router_id: { type: 'string' },
-          ros_path: { type: 'string' },
-          filters: { type: 'object', additionalProperties: { type: 'string' } },
-          proplist: { type: 'array', items: { type: 'string' }, maxItems: 32 },
-          limit: { type: 'integer', minimum: 1, maximum: 100 },
-          offset: { type: 'integer', minimum: 0, maximum: 10000 },
-          compact: { type: 'boolean' },
+          router_id: {
+            type: 'string',
+            description: 'Target router identifier from mikrotik_list_routers.',
+          },
+          ros_path: {
+            type: 'string',
+            description:
+              'Canonical RouterOS v7 menu path without leading /rest or trailing /print (e.g., "ip/firewall/address-list", "ip/address").',
+          },
+          filters: {
+            type: 'object',
+            additionalProperties: { type: 'string' },
+            description:
+              'Exact key-value equality filters translated to server-side RouterOS .query predicates (mandatory on ip/route, ipv6/route, routing/route, ip/firewall/connection, ipv6/firewall/connection).',
+          },
+          proplist: {
+            type: 'array',
+            items: { type: 'string' },
+            maxItems: 32,
+            description:
+              'Optional RouterOS .proplist attribute subset to minimize payload size (max 32 attributes).',
+          },
+          limit: {
+            type: 'integer',
+            minimum: 1,
+            maximum: 100,
+            description:
+              'Page size (1..100, default 50). This is a per-page limit, NOT a hard table cutoff; when has_more is true, continue paginating with offset: next_offset.',
+          },
+          offset: {
+            type: 'integer',
+            minimum: 0,
+            maximum: MAX_READONLY_OFFSET,
+            description:
+              'Zero-based pagination offset (0..10000, default 0). When has_more is true, pass next_offset from the previous response to fetch the next page.',
+          },
+          compact: {
+            type: 'boolean',
+            description:
+              'When true, strips volatile live traffic/timestamp counters from returned items to reduce payload noise (default false).',
+          },
+          group_by: {
+            type: 'string',
+            minLength: 1,
+            maxLength: MAX_READONLY_GROUP_BY_LEN,
+            pattern: '^\\.?[a-z0-9]+(?:[.-][a-z0-9]+)*$',
+            description:
+              'Optional RouterOS attribute name (e.g., "list", "dynamic", "routing-table") to group and count distinct redacted values in memory in one call. Sends minimal .proplist: [group_by] when proplist is omitted, enforces all 5 security barriers, sorts by count DESC then value ASC, paginates groups with limit/offset, and returns groups[] with items: [].',
+          },
         },
       },
       outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_query_readonly!,

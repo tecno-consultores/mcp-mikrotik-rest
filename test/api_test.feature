@@ -106,13 +106,13 @@ Feature: MCP MikroTik REST v3.0.0 Streamable HTTP Contract, Safe Mode & Zero-Tru
     And match response.bearer_methods_supported contains 'header'
     And match response.scopes_supported contains ['mikrotik:read', 'mikrotik:audit', 'mikrotik:mutate']
 
-  Scenario: Authenticated admin tools/list exposes all 29 v3.0.0 MCP tools (25 RO + 4 Mut) with outputSchema and annotations
+  Scenario: Authenticated admin tools/list exposes all 30 v3.1+ MCP tools (26 RO + 4 Mut) with outputSchema and annotations
     Given url baseUrl + '/mcp'
     And headers mcpHeaders
     And request { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} }
     When method post
     Then status 200
-    And match response.result.tools == '#[29]'
+    And match response.result.tools == '#[30]'
     And match each response.result.tools contains { outputSchema: '#notnull', annotations: '#notnull' }
     * def toolNames = $response.result.tools[*].name
     And match toolNames contains 'mikrotik_inspect_menu_schema'
@@ -120,6 +120,7 @@ Feature: MCP MikroTik REST v3.0.0 Streamable HTTP Contract, Safe Mode & Zero-Tru
     And match toolNames contains 'mikrotik_export_compliance_sarif'
     And match toolNames contains 'mikrotik_plan_cis_remediation'
     And match toolNames contains 'mikrotik_plan_poe_aware_upgrade'
+    And match toolNames contains 'mikrotik_plan_maintenance_waves'
 
   Scenario: Authenticated tools/call mikrotik_get_router_health returns live RouterOS v7 metadata and TLS cert summary with zero secret leakage
     Given url baseUrl + '/mcp'
@@ -445,3 +446,94 @@ Feature: MCP MikroTik REST v3.0.0 Streamable HTTP Contract, Safe Mode & Zero-Tru
     And match response.error.message contains 'not permitted'
     And match response.error.message contains 'bdd-noc-ro'
     And match response.error.message contains 'noc-l1'
+
+  @REQ-325 @REQ-326
+  Scenario: Authenticated mikrotik_query_readonly paginates with next_offset/pagination_hint, aggregates with group_by, and rejects invalid group_by (-32602)
+    Given url baseUrl + '/mcp'
+    And headers mcpHeaders
+    And request
+      """
+      {
+        "jsonrpc": "2.0",
+        "id": 23,
+        "method": "tools/call",
+        "params": {
+          "name": "mikrotik_query_readonly",
+          "arguments": { "router_id": "bdd-edge", "ros_path": "ip/firewall/address-list", "limit": 1, "offset": 0 }
+        }
+      }
+      """
+    When method post
+    Then status 200
+    And match response.result.structuredContent.has_more == true
+    And match response.result.structuredContent.truncated == true
+    And match response.result.structuredContent.returned_count == 1
+    And match response.result.structuredContent.next_offset == 1
+    And match response.result.structuredContent.pagination_hint == '#string'
+    And match response.result.structuredContent.pagination_hint contains 'offset=1'
+
+    Given url baseUrl + '/mcp'
+    And headers mcpHeaders
+    And request
+      """
+      {
+        "jsonrpc": "2.0",
+        "id": 24,
+        "method": "tools/call",
+        "params": {
+          "name": "mikrotik_query_readonly",
+          "arguments": { "router_id": "bdd-edge", "ros_path": "ip/firewall/address-list", "limit": 1, "offset": 1 }
+        }
+      }
+      """
+    When method post
+    Then status 200
+    And match response.result.structuredContent.offset == 1
+    And match response.result.structuredContent.returned_count == 1
+
+    Given url baseUrl + '/mcp'
+    And headers mcpHeaders
+    And request
+      """
+      {
+        "jsonrpc": "2.0",
+        "id": 25,
+        "method": "tools/call",
+        "params": {
+          "name": "mikrotik_query_readonly",
+          "arguments": { "router_id": "bdd-edge", "ros_path": "ip/firewall/address-list", "group_by": "list", "limit": 1 }
+        }
+      }
+      """
+    When method post
+    Then status 200
+    And match response.result.structuredContent.group_by == 'list'
+    And match response.result.structuredContent.total_groups == '#? _ >= 2'
+    And match response.result.structuredContent.returned_count == 1
+    And match response.result.structuredContent.total_returned == 1
+    And match response.result.structuredContent.has_more == true
+    And match response.result.structuredContent.truncated == true
+    And match response.result.structuredContent.next_offset == 1
+    And match response.result.structuredContent.pagination_hint == '#string'
+    And match response.result.structuredContent.items == []
+    And match response.result.structuredContent.groups == '#[1]'
+    And match response.result.structuredContent.groups[0].value == '#string'
+    And match response.result.structuredContent.groups[0].count == '#number'
+
+    Given url baseUrl + '/mcp'
+    And headers mcpHeaders
+    And request
+      """
+      {
+        "jsonrpc": "2.0",
+        "id": 26,
+        "method": "tools/call",
+        "params": {
+          "name": "mikrotik_query_readonly",
+          "arguments": { "router_id": "bdd-edge", "ros_path": "ip/firewall/address-list", "group_by": "../bad" }
+        }
+      }
+      """
+    When method post
+    Then status 200
+    And match response.error.code == -32602

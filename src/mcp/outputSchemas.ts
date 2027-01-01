@@ -166,7 +166,23 @@ export const TOOL_OUTPUT_SCHEMAS: Readonly<Record<string, ToolOutputSchema>> = O
       total_returned: INT,
       has_more: BOOL,
       truncated: BOOL,
+      next_offset: INT,
+      pagination_hint: STR,
       proplist_hint: STR,
+      group_by: STR,
+      total_groups: INT,
+      groups: {
+        type: 'array',
+        items: {
+          type: 'object',
+          required: ['value', 'count'],
+          additionalProperties: false,
+          properties: {
+            value: STR,
+            count: INT,
+          },
+        },
+      },
       items: OBJ_ARR,
     },
     [
