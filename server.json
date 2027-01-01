@@ -2,8 +2,8 @@
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.tecno-consultores/mcp-mikrotik-rest",
   "title": "MikroTik RouterOS v7 REST MCP",
-  "description": "Zero-trust RouterOS v7 HTTPS REST MCP: 29 tools (25 RO, 4 Mut), Safe Mode 60s, 36 CIS & SARIF.",
-  "version": "3.0.1",
+  "description": "Zero-trust RouterOS v7 REST MCP: 30 tools (26 RO, 4 Mut), Safe Mode 60s, mTLS, JWKS & 36 CIS.",
+  "version": "3.1.0",
   "websiteUrl": "https://mcp-mikrotik-rest.tecnoconsultores.net/",
   "repository": {
     "url": "https://github.com/tecno-consultores/mcp-mikrotik-rest",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@sinfallas/mcp-mikrotik-rest",
-      "version": "3.0.1",
+      "version": "3.1.0",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -291,6 +291,45 @@
           "description": "Optional NIST NVD v2.0 API key for higher CVE lookup rate limits.",
           "isRequired": false,
           "isSecret": true
+        },
+        {
+          "name": "MIKROTIK_TLS_CLIENT_CERT_FILE",
+          "description": "Optional mutual TLS (mTLS) client certificate PEM path paired with MIKROTIK_TLS_CLIENT_KEY_FILE.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "MIKROTIK_TLS_CLIENT_KEY_FILE",
+          "description": "Optional 0600 mutual TLS (mTLS) client private key PEM path paired with MIKROTIK_TLS_CLIENT_CERT_FILE.",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "MCP_HTTP_JWT_JWKS_URL",
+          "description": "Optional HTTPS OIDC/JWKS endpoint for dynamic ES256/RS256 public key rotation in HTTP mode (requires MCP_HTTP_JWT_JWKS_ALLOWED_HOSTS).",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "MCP_HTTP_JWT_JWKS_ALLOWED_HOSTS",
+          "description": "Mandatory comma-separated hostname allowlist for MCP_HTTP_JWT_JWKS_URL (SSRF fail-closed).",
+          "isRequired": false,
+          "isSecret": false
+        },
+        {
+          "name": "MCP_HTTP_JWT_JWKS_TTL_SECONDS",
+          "description": "JWKS cache TTL in seconds (1..3600, default 300).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "300"
+        },
+        {
+          "name": "MCP_HTTP_JWT_JWKS_ALG",
+          "description": "Expected asymmetric JWT algorithm for remote JWKS verification (ES256 or RS256, default ES256).",
+          "isRequired": false,
+          "isSecret": false,
+          "default": "ES256",
+          "choices": ["ES256", "RS256"]
         },
         {
           "name": "LOG_LEVEL",

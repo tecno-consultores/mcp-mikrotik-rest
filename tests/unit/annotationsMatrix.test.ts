@@ -189,6 +189,12 @@ describe('TOOL_ANNOTATIONS & MUTATION_TOOL_NAMES exact 29-tool matrix (REQ-313)'
         idempotentHint: false,
         openWorldHint: true,
       },
+      mikrotik_plan_maintenance_waves: {
+        readOnlyHint: true,
+        destructiveHint: false,
+        idempotentHint: true,
+        openWorldHint: false,
+      },
       mikrotik_plan_cis_remediation: {
         readOnlyHint: false,
         destructiveHint: false,

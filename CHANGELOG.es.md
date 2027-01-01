@@ -6,6 +6,16 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-31
+
+### Añadido
+
+- **Nuevos Dominios RouterOS v7 (`REQ-315`, `src/services/modernV7.ts`):** Ampliado `mikrotik_inspect_modern_v7` con `doh` (verificación TLS `/ip/dns` y HTTPS obligatorio), `vrf` (higiene `/ip/vrf` + `/routing/table`) e `ipv6_nd` (auditoría SLAAC/RDNSS `/ipv6/nd` + `/ipv6/nd/prefix`) con degradación limpia `UNSUPPORTED_ON_HARDWARE`.
+- **Paridad de Firewall IPv6 en CIS (`REQ-316`, `src/services/cis/{helpers,rulesBase,rulesCorp,remediation}.ts`):** Aplicada paridad de reglas firewall IPv6 en `CIS-1.16` (drop por defecto en `input`) y `CIS-3.10` (drop `connection-state=invalid` en `forward`) cuando IPv6 está activo, con pasos de remediación `/ipv6/firewall/filter` en `mikrotik_plan_cis_remediation`.
+- **Autenticación Mutua TLS (mTLS) Nativa en REST RouterOS v7 (`REQ-317`, `src/config/inventory.ts`, `src/mikrotik/client.ts`):** Añadido soporte pareado `tls_client_cert_path` / `tls_client_key_path` (y `MIKROTIK_TLS_CLIENT_CERT_FILE` / `MIKROTIK_TLS_CLIENT_KEY_FILE`) con carga `0600` anti-symlink `O_NOFOLLOW` compatible con CA bundle y pinning TOFU SHA-256.
+- **Rotación Dinámica Externa OIDC/JWKS (`REQ-318`, `src/security/oidcJwks.ts`, `src/security/rbac.ts`, `src/server.ts`):** Añadida verificación JWKS HTTPS con pinning DNS anti-SSRF (`MCP_HTTP_JWT_JWKS_URL`, `MCP_HTTP_JWT_JWKS_ALLOWED_HOSTS` obligatorio, `MCP_HTTP_JWT_JWKS_TTL_SECONDS`, `MCP_HTTP_JWT_JWKS_ALG`), deduplicación `inFlightFetch`, enfriamiento por `kid`, fallback stale-if-error y corte fail-closed con `MIKROTIK_OFFLINE=true`.
+- **Orquestación de Ventanas de Mantenimiento Multi-Router (`REQ-319`, `src/services/maintenanceWaves.ts`):** Añadida la 30.ª tool curada `mikrotik_plan_maintenance_waves` (`26` RO + `4` Mut, `RO_LOCAL`) que calcula oleadas DAG acíclicas dentro de una ventana UTC con compuertas de telemetría en vivo y criterios de aborto post-cambio.
+
 ## [3.0.1] - 2026-12-29
 
 ### Seguridad

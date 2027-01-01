@@ -7,6 +7,7 @@ import {
   isNonDynamicActive,
   makeFinding,
   mergeNonEmptyAttrs,
+  probeActiveIpv6Firewall,
   readStr,
 } from './helpers.js';
 import type {
@@ -403,30 +404,69 @@ function buildCis310FailEvidence(
   return firstForwardAccept ? [firstForwardAccept] : [];
 }
 
-async function evalCis310(
-  ctx: CisAuditContext,
-  meta: CisDirectiveMeta
-): Promise<CisDirectiveFinding> {
-  const rules = await ctx.client.print<Record<string, unknown>>('ip/firewall/filter');
+function evaluateForwardInvalidRules(rules: readonly Record<string, unknown>[]) {
   const dropIdx = rules.findIndex(isForwardInvalidDrop);
   const acceptAllIdx = rules.findIndex(isShadowingForwardAccept);
   const shadowed = isForwardDropShadowed(dropIdx, acceptAllIdx);
-  if (dropIdx !== -1 && !shadowed) {
+  return {
+    ok: dropIdx !== -1 && !shadowed,
+    shadowed,
+    dropIdx,
+    evidence:
+      dropIdx !== -1 && !shadowed ? [rules[dropIdx]!] : buildCis310FailEvidence(rules, dropIdx),
+  };
+}
+
+function finalizeCis310WithIpv6(
+  meta: CisDirectiveMeta,
+  v4Evidence: readonly Record<string, unknown>[],
+  ipv6Rules: readonly Record<string, unknown>[]
+): CisDirectiveFinding {
+  const v6 = evaluateForwardInvalidRules(ipv6Rules);
+  if (v6.ok) {
     return makeFinding(
       meta,
       'PASS',
-      'Non-dynamic forward chain invalid packet drop rule present.',
-      [rules[dropIdx]!]
+      'Non-dynamic IPv4 and IPv6 forward chain invalid packet drop rules present.',
+      [...v4Evidence, ...v6.evidence]
     );
   }
   return makeFinding(
     meta,
     'FAIL',
-    shadowed
-      ? 'Forward invalid drop rule is shadowed by an earlier unscoped accept rule.'
-      : 'Missing non-dynamic forward chain rule dropping connection-state=invalid.',
-    buildCis310FailEvidence(rules, dropIdx)
+    v6.shadowed
+      ? 'IPv6 forward invalid drop rule is shadowed by an earlier unscoped accept rule.'
+      : 'Missing non-dynamic IPv6 forward chain rule dropping connection-state=invalid.',
+    v6.evidence
   );
+}
+
+async function evalCis310(
+  ctx: CisAuditContext,
+  meta: CisDirectiveMeta
+): Promise<CisDirectiveFinding> {
+  const rules = await ctx.client.print<Record<string, unknown>>('ip/firewall/filter');
+  const v4 = evaluateForwardInvalidRules(rules);
+  if (!v4.ok) {
+    return makeFinding(
+      meta,
+      'FAIL',
+      v4.shadowed
+        ? 'Forward invalid drop rule is shadowed by an earlier unscoped accept rule.'
+        : 'Missing non-dynamic forward chain rule dropping connection-state=invalid.',
+      v4.evidence
+    );
+  }
+  const ipv6 = await probeActiveIpv6Firewall(ctx.client);
+  if (!ipv6.active) {
+    return makeFinding(
+      meta,
+      'PASS',
+      'Non-dynamic forward chain invalid packet drop rule present.',
+      v4.evidence
+    );
+  }
+  return finalizeCis310WithIpv6(meta, v4.evidence, ipv6.rules);
 }
 
 export const CORP_RULE_EVALUATORS: Readonly<Record<string, CisRuleEvaluator>> = {

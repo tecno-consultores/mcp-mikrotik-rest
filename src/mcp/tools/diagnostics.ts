@@ -16,6 +16,7 @@ import {
   runLiveDiagnostic,
 } from '../../services/diagnostics.js';
 import { MODERN_V7_DOMAINS, inspectModernRouterOsV7 } from '../../services/modernV7.js';
+import { MaintenanceWavePlanError, planMaintenanceWaves } from '../../services/maintenanceWaves.js';
 import { TOOL_OUTPUT_SCHEMAS } from '../outputSchemas.js';
 import {
   ROUTER_ID_SCHEMA,
@@ -117,6 +118,34 @@ const INSPECT_MENU_SCHEMA = z
     router_id: ROUTER_ID_SCHEMA,
     menu_path: strictNonEmptyString(256),
     routeros_version: strictNonEmptyString(64).optional(),
+  })
+  .strict();
+
+const MAINTENANCE_DEP_SCHEMA = z
+  .object({
+    router_id: ROUTER_ID_SCHEMA,
+    depends_on: ROUTER_ID_SCHEMA,
+  })
+  .strict();
+
+const MAINTENANCE_GATES_SCHEMA = z
+  .object({
+    max_cpu_pct: strictIntRange(1, 100).optional(),
+    min_free_memory_pct: strictIntRange(1, 99).optional(),
+    require_bgp_sessions_established: STRICT_BOOL.optional(),
+    max_interface_errors: strictIntRange(0, 1_000_000).optional(),
+  })
+  .strict();
+
+const PLAN_MAINTENANCE_WAVES_SCHEMA = z
+  .object({
+    router_ids: z.array(ROUTER_ID_SCHEMA).min(1).max(64),
+    dependencies: z.array(MAINTENANCE_DEP_SCHEMA).max(128).optional(),
+    window_start_utc: strictNonEmptyString(64),
+    window_duration_minutes: strictIntRange(5, 1440),
+    max_parallel_per_wave: strictIntRange(1, 20).optional(),
+    estimated_minutes_per_wave: strictIntRange(1, 120).optional(),
+    telemetry_gates: MAINTENANCE_GATES_SCHEMA.optional(),
   })
   .strict();
 
@@ -411,7 +440,7 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
     definition: {
       name: 'mikrotik_inspect_modern_v7',
       description:
-        'Inspect modern RouterOS v7.13–v7.25+ domains (certificates, wireguard_vpn, ipsec_ikev2, containers without /container/envs, netwatch_v7, bgp_evpn_rpki) with hardware graceful degradation.',
+        'Inspect modern RouterOS v7.13–v7.25+ domains (certificates, wireguard_vpn, ipsec_ikev2, containers without /container/envs, netwatch_v7, bgp_evpn_rpki, doh, vrf, ipv6_nd) with hardware graceful degradation.',
       annotations: TOOL_ANNOTATIONS.mikrotik_inspect_modern_v7!,
       inputSchema: {
         type: 'object',
@@ -428,6 +457,9 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
               'containers',
               'netwatch_v7',
               'bgp_evpn_rpki',
+              'doh',
+              'vrf',
+              'ipv6_nd',
             ],
           },
           stale_handshake_seconds: { type: 'integer', minimum: 0, maximum: 86400 },
@@ -450,4 +482,89 @@ export const DIAGNOSTIC_TOOLS: readonly RegisteredToolSpec[] = [
       return toDualToolResult(report as unknown as Record<string, unknown>);
     },
   },
+  {
+    name: 'mikrotik_plan_maintenance_waves',
+    category: 'readonly',
+    definition: {
+      name: 'mikrotik_plan_maintenance_waves',
+      description:
+        'Compute dependency-ordered multi-router maintenance waves inside a scheduled UTC window with live pre-change telemetry gates and post-change rollback criteria (strictly read-only).',
+      annotations: TOOL_ANNOTATIONS.mikrotik_plan_maintenance_waves!,
+      inputSchema: {
+        type: 'object',
+        additionalProperties: false,
+        required: ['router_ids', 'window_start_utc', 'window_duration_minutes'],
+        properties: {
+          router_ids: { type: 'array', items: { type: 'string' }, minItems: 1, maxItems: 64 },
+          dependencies: {
+            type: 'array',
+            maxItems: 128,
+            items: {
+              type: 'object',
+              additionalProperties: false,
+              required: ['router_id', 'depends_on'],
+              properties: {
+                router_id: { type: 'string' },
+                depends_on: { type: 'string' },
+              },
+            },
+          },
+          window_start_utc: { type: 'string' },
+          window_duration_minutes: { type: 'integer', minimum: 5, maximum: 1440 },
+          max_parallel_per_wave: { type: 'integer', minimum: 1, maximum: 20 },
+          estimated_minutes_per_wave: { type: 'integer', minimum: 1, maximum: 120 },
+          telemetry_gates: {
+            type: 'object',
+            additionalProperties: false,
+            properties: {
+              max_cpu_pct: { type: 'integer', minimum: 1, maximum: 100 },
+              min_free_memory_pct: { type: 'integer', minimum: 1, maximum: 99 },
+              require_bgp_sessions_established: { type: 'boolean' },
+              max_interface_errors: { type: 'integer', minimum: 0, maximum: 1000000 },
+            },
+          },
+        },
+      },
+      outputSchema: TOOL_OUTPUT_SCHEMAS.mikrotik_plan_maintenance_waves!,
+    },
+    handler: async (ctx, rawArgs) => {
+      const args = parseStrictToolArgs(PLAN_MAINTENANCE_WAVES_SCHEMA, rawArgs);
+      try {
+        const plan = await planMaintenanceWaves(
+          ctx.inventory,
+          (id) => getAuthorizedRouterClient(ctx, id),
+          buildMaintenanceWavesInput(args, ctx.principal)
+        );
+        return toDualToolResult(plan as unknown as Record<string, unknown>);
+      } catch (err) {
+        if (err instanceof MaintenanceWavePlanError) {
+          throw new McpError(ErrorCode.InvalidParams, `${err.code}: ${err.message}`);
+        }
+        throw err;
+      }
+    },
+  },
 ];
+
+function buildMaintenanceWavesInput(
+  args: ReturnType<typeof parseStrictToolArgs<typeof PLAN_MAINTENANCE_WAVES_SCHEMA>>,
+  principal: Parameters<typeof planMaintenanceWaves>[2]['principal']
+): Parameters<typeof planMaintenanceWaves>[2] {
+  const input: Record<string, unknown> = {
+    router_ids: args.router_ids,
+    window_start_utc: args.window_start_utc,
+    window_duration_minutes: args.window_duration_minutes,
+  };
+  for (const [k, v] of [
+    ['dependencies', args.dependencies],
+    ['max_parallel_per_wave', args.max_parallel_per_wave],
+    ['estimated_minutes_per_wave', args.estimated_minutes_per_wave],
+    ['telemetry_gates', args.telemetry_gates],
+    ['principal', principal],
+  ] as const) {
+    if (v !== undefined) {
+      input[k] = v;
+    }
+  }
+  return input as unknown as Parameters<typeof planMaintenanceWaves>[2];
+}

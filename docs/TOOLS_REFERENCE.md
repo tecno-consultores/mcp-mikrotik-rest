@@ -1,14 +1,14 @@
-# Complete MCP Surface Reference (29 Tools, 9/10 SOP Prompts, 5/6 Resources & 9 CLI Commands)
+# Complete MCP Surface Reference (30 Tools, 9/10 SOP Prompts, 5/6 Resources & 9 CLI Commands)
 
 > **English** | [Español](TOOLS_REFERENCE.es.md) · [Back to README](../README.md)
 
-`@sinfallas/mcp-mikrotik-rest` implements **Model Context Protocol (MCP `2025-03-26` / `2026` extensions)** over `@modelcontextprotocol/sdk`. Every one of the **29 tools** returns dual `content` (redacted JSON text) and `structuredContent` payloads, declares strict JSON Schema **`outputSchema`** and explicit MCP **`annotations`** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), and validates parameters strictly (JSON-RPC `-32602` on invalid types, string booleans like `"false"`, `NaN`/`Infinity`, floats where integers are required, or `\x00` NUL bytes).
+`@sinfallas/mcp-mikrotik-rest` implements **Model Context Protocol (MCP `2025-03-26` / `2026` extensions)** over `@modelcontextprotocol/sdk`. Every one of the **30 tools** returns dual `content` (redacted JSON text) and `structuredContent` payloads, declares strict JSON Schema **`outputSchema`** and explicit MCP **`annotations`** (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), and validates parameters strictly (JSON-RPC `-32602` on invalid types, string booleans like `"false"`, `NaN`/`Infinity`, floats where integers are required, or `\x00` NUL bytes).
 
 ---
 
-## 1. Read-Only Tools (25 — Always Enabled, Profile-Filterable)
+## 1. Read-Only Tools (26 — Always Enabled, Profile-Filterable)
 
-### 1.1 Inventory, Health, L1/L2 & Topology (6 Tools)
+### 1.1 Inventory, Health, L1/L2 & Topology (7 Tools)
 
 #### 1. `mikrotik_list_routers`
 
@@ -42,6 +42,12 @@
 - **Parameters:** `router_ids: string[]`, `channel?: "stable" | "long-term" | "testing" | "development"`, `safety_stop_threshold_percent?: number [0.1..100]`, `check_for_updates?: boolean (default false)`
 - **Behavior:** Passive reverse-DAG wave upgrade planner (`GET /rest/system/package/update` + L2/PoE topology -> PoE leaves first, PoE switches/core last; never reboots). Switches with active/unknown PoE loads are promoted to the final wave in `unknown_poe_load_parents` with explicit warnings. If `check_for_updates === true`, enforces the double-lock write gate on every router before invoking `check-for-updates`.
 
+#### 6b. `mikrotik_plan_maintenance_waves`
+
+- **Annotations:** `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`
+- **Parameters:** `router_ids: string[]`, `dependencies?: { router_id: string, depends_on: string }[]`, `window_start_utc: string`, `window_duration_minutes: int [5..1440]`, `max_parallel_per_wave?: int [1..20]`, `estimated_minutes_per_wave?: int [1..120]`, `telemetry_gates?: { max_cpu_pct?, min_free_memory_pct?, require_bgp_sessions_established?, max_interface_errors? }`
+- **Behavior:** Computes acyclic dependency-ordered multi-router maintenance waves inside a scheduled UTC window, probing live pre-change telemetry gates (`/system/resource`, optional `/routing/bgp/session` and `/interface` error counters) and emitting `READY | BLOCKED_BY_TELEMETRY | WINDOW_EXCEEDED` with post-change abort criteria (strictly read-only).
+
 ---
 
 ### 1.2 Universal Guarded Query, Schema Discovery, Modern v7 & Routing (9 Tools)
@@ -58,7 +64,7 @@
 
 #### 9. `mikrotik_inspect_modern_v7`
 
-- **Parameters:** `router_id: string`, `domain: "certificates" | "wireguard_vpn" | "ipsec_ikev2" | "containers" | "netwatch_v7" | "bgp_evpn_rpki"`, `stale_handshake_seconds?: int (default 180)`
+- **Parameters:** `router_id: string`, `domain: "certificates" | "wireguard_vpn" | "ipsec_ikev2" | "containers" | "netwatch_v7" | "bgp_evpn_rpki" | "doh" | "vrf" | "ipv6_nd"`, `stale_handshake_seconds?: int (default 180)`
 - **Behavior:** Deep read-only audit of modern RouterOS `v7.13–v7.25+` subsystems:
   - `certificates`: TLS `/certificate` lifecycle (`WARN < 30d`, `CRITICAL < 7d`/expired, RSA `< 2048`-bit, usages `www-ssl`/`api-ssl`/`ipsec`/`acme`, zero private keys via strict `.proplist`).
   - `wireguard_vpn`: active interface/peer inventory (skipping disabled interfaces), stale handshakes (`> stale_handshake_seconds`), and overlapping `allowed-address` CIDRs (redacting keys).
@@ -66,6 +72,9 @@
   - `containers`: `/container` status/config/mounts audit (never touching `/container/envs`).
   - `netwatch_v7`: `/tool/netwatch` probe types (`icmp`, `http-get`, `https-get`, `tcp-conn`, `dns`, `simple`) and down alerts.
   - `bgp_evpn_rpki`: BGP EVPN instances/VPNs and RPKI validation sessions/state (`/routing/rpki/session`).
+  - `doh`: `/ip/dns` DNS-over-HTTPS TLS verification (`verify-doh-cert`), HTTPS scheme enforcement, and `allow-remote-requests` hygiene.
+  - `vrf`: `/ip/vrf` interface assignment completeness and orphaned custom `/routing/table` FIB detection.
+  - `ipv6_nd`: `/ipv6/nd` & `/ipv6/nd/prefix` SLAAC/RDNSS, `ra-lifetime`, and autonomous/on-link flag hygiene.
   - Degrades cleanly with `status: "UNSUPPORTED_ON_HARDWARE"` when optional packages are not installed.
 
 #### 10. `mikrotik_inspect_routing_bgp_ospf`
@@ -219,13 +228,13 @@ Disabled and hidden from `tools/list` unless `MIKROTIK_ENABLE_MUTATIONS=true` (w
 
 Configure `MIKROTIK_TOOLSET_PROFILE` globally (default `full`) or per HTTP RBAC principal (`toolset_profile` in `MCP_HTTP_SCOPED_TOKENS_FILE` / JWT claim):
 
-| Profile        | Intended Persona          | Tool Scope (Exact `src/mcp/toolProfiles.ts` Membership)                                                                                                                                                                                                                                                                                                                                                            |
-| -------------- | ------------------------- | ------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------ |
-| `full`         | Senior NOC / NetOps Admin | All **29** tools (25 read-only + 4 opt-in mutation tools when double-lock & scopes permit).                                                                                                                                                                                                                                                                                                                        |
-| `noc-l1`       | Tier-1 NOC Triage         | **17** read-only tools: `list_routers`, `get_router_health`, `check_sfp_optical_ddm`, `inspect_interfaces_and_l1`, `get_l2_topology`, `plan_poe_aware_upgrade`, `query_readonly`, `run_live_diagnostic`, `run_360_diagnostics`, `profile_router_performance`, `detect_traffic_anomalies`, `get_router_logs`, `router_triage_snapshot`, `inspect_menu_schema`, `inspect_modern_v7`, `search_docs`, `get_doc_topic`. |
-| `isp-bras`     | ISP BRAS / Subscriber Ops | **21** tools: all 17 `noc-l1` tools + `inspect_isp_services` + opt-in `reconnect_pppoe_session`, `plan_network_change`, `apply_planned_change` (no BGP/OSPF/Looking Glass tools).                                                                                                                                                                                                                                  |
-| `core-routing` | Core / Backbone Routing   | **22** tools: inventory, health, SFP DDM, L1/L2, PoE upgrade planner, `query_readonly`, `inspect_routing_bgp_ospf`, `query_bgp_looking_glass`, `inspect_routing_deep`, live/360° probes, performance, logs, triage, `diff_config`, schema, `modern_v7`, docs + opt-in `plan_network_change`, `apply_planned_change`.                                                                                               |
-| `secops-audit` | SecOps & Compliance Audit | **14** tools: `list_routers`, `get_router_health`, `query_readonly`, `get_router_logs`, `run_cis_audit`, `check_fleet_cves`, `diff_config`, `export_compliance_sarif`, `inspect_menu_schema`, `inspect_modern_v7`, `search_docs`, `get_doc_topic` + opt-in `plan_cis_remediation`, `apply_planned_change`.                                                                                                         |
+| Profile        | Intended Persona          | Tool Scope (Exact `src/mcp/toolProfiles.ts` Membership)                                                                                                                                                                                                                                                                                                                                                                                      |
+| -------------- | ------------------------- | -------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `full`         | Senior NOC / NetOps Admin | All **30** tools (26 read-only + 4 opt-in mutation tools when double-lock & scopes permit).                                                                                                                                                                                                                                                                                                                                                  |
+| `noc-l1`       | Tier-1 NOC Triage         | **18** read-only tools: `list_routers`, `get_router_health`, `check_sfp_optical_ddm`, `inspect_interfaces_and_l1`, `get_l2_topology`, `plan_poe_aware_upgrade`, `plan_maintenance_waves`, `query_readonly`, `run_live_diagnostic`, `run_360_diagnostics`, `profile_router_performance`, `detect_traffic_anomalies`, `get_router_logs`, `router_triage_snapshot`, `inspect_menu_schema`, `inspect_modern_v7`, `search_docs`, `get_doc_topic`. |
+| `isp-bras`     | ISP BRAS / Subscriber Ops | **22** tools: all 18 `noc-l1` tools + `inspect_isp_services` + opt-in `reconnect_pppoe_session`, `plan_network_change`, `apply_planned_change` (no BGP/OSPF/Looking Glass tools).                                                                                                                                                                                                                                                            |
+| `core-routing` | Core / Backbone Routing   | **23** tools: inventory, health, SFP DDM, L1/L2, PoE upgrade & maintenance wave planners, `query_readonly`, `inspect_routing_bgp_ospf`, `query_bgp_looking_glass`, `inspect_routing_deep`, live/360° probes, performance, logs, triage, `diff_config`, schema, `modern_v7`, docs + opt-in `plan_network_change`, `apply_planned_change`.                                                                                                     |
+| `secops-audit` | SecOps & Compliance Audit | **15** tools: `list_routers`, `get_router_health`, `query_readonly`, `get_router_logs`, `run_cis_audit`, `check_fleet_cves`, `diff_config`, `export_compliance_sarif`, `inspect_menu_schema`, `inspect_modern_v7`, `plan_maintenance_waves`, `search_docs`, `get_doc_topic` + opt-in `plan_cis_remediation`, `apply_planned_change`.                                                                                                         |
 
 ---
 

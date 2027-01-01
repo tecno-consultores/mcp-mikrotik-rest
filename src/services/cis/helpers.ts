@@ -115,6 +115,63 @@ export function isNonDynamicActive(row: Record<string, unknown>): boolean {
   );
 }
 
+const OPTIONAL_IPV6_UNSUPPORTED = new Set([400, 404, 501]);
+
+export interface OptionalIpv6FirewallState {
+  readonly active: boolean;
+  readonly rules: readonly Record<string, unknown>[];
+}
+
+function isIpv6UnsupportedErr(err: unknown): boolean {
+  return (
+    err instanceof MikrotikRestError &&
+    err.status !== undefined &&
+    OPTIONAL_IPV6_UNSUPPORTED.has(err.status)
+  );
+}
+
+function isGlobalIpv6String(addr: string): boolean {
+  return addr.length > 0 && !addr.startsWith('fe80:') && !addr.startsWith('::1');
+}
+
+function isActiveGlobalIpv6Address(row: Record<string, unknown>): boolean {
+  if (parseRouterOsBool(row.disabled) || parseRouterOsBool(row.invalid)) {
+    return false;
+  }
+  const rawAddr = typeof row.address === 'string' ? row.address.trim().toLowerCase() : '';
+  return isGlobalIpv6String(rawAddr);
+}
+
+async function tryPrintOptionalIpv6(
+  client: { print: <T>(menu: string) => Promise<T[]> },
+  menu: string
+): Promise<readonly Record<string, unknown>[] | null> {
+  try {
+    const rows = await client.print<Record<string, unknown>>(menu);
+    return Array.isArray(rows) ? rows : null;
+  } catch (err) {
+    if (isIpv6UnsupportedErr(err)) {
+      return null;
+    }
+    throw err;
+  }
+}
+
+export async function probeActiveIpv6Firewall(client: {
+  print: <T>(menu: string) => Promise<T[]>;
+}): Promise<OptionalIpv6FirewallState> {
+  const v6Rules = await tryPrintOptionalIpv6(client, 'ipv6/firewall/filter');
+  if (v6Rules === null) {
+    return { active: false, rules: [] };
+  }
+  if (v6Rules.length > 0) {
+    return { active: true, rules: v6Rules };
+  }
+  const v6Addrs = await tryPrintOptionalIpv6(client, 'ipv6/address');
+  const hasGlobal = v6Addrs !== null && v6Addrs.some(isActiveGlobalIpv6Address);
+  return { active: hasGlobal, rules: v6Rules };
+}
+
 export function isEnabledOrAuto(value: unknown): boolean {
   if (parseRouterOsBool(value)) {
     return true;

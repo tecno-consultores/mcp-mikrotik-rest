@@ -161,8 +161,8 @@ describe('Task 8: PoE Upgrade Unknown Load, 25/5/9 vs 29/6/10 RBAC Surface, 6th 
   });
 
   it('reclassifies mikrotik_plan_poe_aware_upgrade to readonly (25 RO + 4 Mut = 29), exposes 6 resources, and enforces 25/5/9 RO vs 29/6/10 RW', async () => {
-    expect(READONLY_TOOL_SPECS).toHaveLength(25);
-    expect(ALL_TOOL_SPECS).toHaveLength(29);
+    expect(READONLY_TOOL_SPECS).toHaveLength(26);
+    expect(ALL_TOOL_SPECS).toHaveLength(30);
     expect(MUTATION_TOOL_NAMES.size).toBe(4);
     expect(MUTATION_TOOL_NAMES.has('mikrotik_plan_poe_aware_upgrade')).toBe(false);
     expect(TOOL_ANNOTATIONS.mikrotik_plan_poe_aware_upgrade?.readOnlyHint).toBe(false);
@@ -190,7 +190,7 @@ describe('Task 8: PoE Upgrade Unknown Load, 25/5/9 vs 29/6/10 RBAC Surface, 6th 
 
     try {
       const roTools = await roClient.listTools();
-      expect(roTools.tools).toHaveLength(25);
+      expect(roTools.tools).toHaveLength(26);
       expect(roTools.tools.some((t) => t.name === 'mikrotik_plan_poe_aware_upgrade')).toBe(true);
 
       const roResources = await roClient.listResources();
@@ -242,7 +242,7 @@ describe('Task 8: PoE Upgrade Unknown Load, 25/5/9 vs 29/6/10 RBAC Surface, 6th 
     await Promise.all([rwServer.connect(rwSt), rwClient.connect(rwCt)]);
 
     try {
-      expect((await rwClient.listTools()).tools).toHaveLength(29);
+      expect((await rwClient.listTools()).tools).toHaveLength(30);
       const rwResources = await rwClient.listResources();
       expect(rwResources.resources).toHaveLength(6);
       expect(rwResources.resources.some((r) => r.uri === RESOURCE_URI_BLUEPRINTS)).toBe(true);
@@ -385,7 +385,7 @@ describe('Task 8: PoE Upgrade Unknown Load, 25/5/9 vs 29/6/10 RBAC Surface, 6th 
 
   it('validates structuredContent via validateStructuredToolOutput across all 6 ISP scopes, uniform single/multi-step mutations, and all 29 schemas', async () => {
     // 1. Direct validator negative checks across all 29 tools
-    expect(Object.keys(TOOL_OUTPUT_SCHEMAS)).toHaveLength(29);
+    expect(Object.keys(TOOL_OUTPUT_SCHEMAS)).toHaveLength(30);
     for (const toolName of Object.keys(TOOL_OUTPUT_SCHEMAS)) {
       expect(() => validateStructuredToolOutput(toolName, {})).toThrow(/outputSchema/i);
       // Error branch { error, code } is always valid

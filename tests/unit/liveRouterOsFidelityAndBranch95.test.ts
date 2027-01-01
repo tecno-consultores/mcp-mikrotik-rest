@@ -905,7 +905,7 @@ describe('Real RouterOS v7.21.5/7.25.2 Fidelity & QA-11X >=95% Per-File Branch/F
     expect(new SlidingWindowRateLimiter().check('127.0.0.1', false).allowed).toBe(true);
 
     const exposedRw = listExposedTools({ enableMutations: true });
-    expect(exposedRw).toHaveLength(29);
+    expect(exposedRw).toHaveLength(30);
     for (const tool of exposedRw) {
       expect(TOOL_ANNOTATIONS[tool.name]).toBeDefined();
       expect(TOOL_OUTPUT_SCHEMAS[tool.name]).toBeDefined();

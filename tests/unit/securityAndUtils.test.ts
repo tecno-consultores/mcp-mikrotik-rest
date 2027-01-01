@@ -4,7 +4,7 @@
 import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
-import { afterEach, describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import { runExportComplianceCli } from '../../src/cli/exportCompliance.js';
 import { runInitInventoryCli } from '../../src/cli/initInventory.js';
 import { runInstallSkillCli } from '../../src/cli/installSkill.js';
@@ -1068,10 +1068,9 @@ describe('utils (logger, version, pathGuard, ideConfigPaths)', () => {
     fs.mkdirSync(subInHome, { recursive: true });
 
     const prevHomeExport = process.env.HOME;
-    const prevCwd = process.cwd();
     const prevPwd = process.env.PWD;
     process.env.HOME = linkHome;
-    process.chdir(linkCwd);
+    const cwdSpy = vi.spyOn(process, 'cwd').mockReturnValue(fs.realpathSync(realCwd));
     process.env.PWD = linkCwd;
     try {
       const rootHomeExport = writeComplianceExportFile(
@@ -1104,7 +1103,7 @@ describe('utils (logger, version, pathGuard, ideConfigPaths)', () => {
         assertSafeTargetPath(path.join(linkHomeEvil, 'spoofed.sarif'), { cwd: process.cwd() })
       ).toThrow(PathGuardError);
     } finally {
-      process.chdir(prevCwd);
+      cwdSpy.mockRestore();
       if (prevPwd === undefined) {
         delete process.env.PWD;
       } else {

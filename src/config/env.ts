@@ -184,6 +184,10 @@ export interface HttpRuntimeConfig {
   readonly bearerToken?: string;
   readonly scopedTokensFile?: string;
   readonly jwtPubkeyPath?: string;
+  readonly jwtJwksUrl?: string;
+  readonly jwtJwksAllowedHosts?: readonly string[];
+  readonly jwtJwksTtlSeconds?: number;
+  readonly jwtJwksAlg?: 'ES256' | 'RS256';
   readonly jwtIssuer?: string;
   readonly jwtAudience?: string;
   readonly allowedCidrs?: string;
@@ -398,8 +402,51 @@ function optionalProp<K extends string, V>(key: K, value: V | undefined): Partia
 interface HttpAuthEnvFields {
   readonly scopedTokensFile?: string;
   readonly jwtPubkeyPath?: string;
+  readonly jwtJwksUrl?: string;
+  readonly jwtJwksAllowedHosts?: readonly string[];
+  readonly jwtJwksTtlSeconds?: number;
+  readonly jwtJwksAlg?: 'ES256' | 'RS256';
   readonly jwtIssuer?: string;
   readonly jwtAudience?: string;
+}
+
+function parseOptionalCsvList(
+  raw: string | undefined,
+  name: string
+): readonly string[] | undefined {
+  const cleaned = parseOptionalClean(raw, name);
+  if (cleaned === undefined) {
+    return undefined;
+  }
+  const items = cleaned
+    .split(',')
+    .map((s) => s.trim())
+    .filter((s) => s.length > 0);
+  return items.length > 0 ? items : undefined;
+}
+
+function parseOptionalJwksAlg(raw: string | undefined): 'ES256' | 'RS256' | undefined {
+  const cleaned = parseOptionalClean(raw, 'MCP_HTTP_JWT_JWKS_ALG');
+  if (cleaned === undefined) {
+    return undefined;
+  }
+  if (cleaned !== 'ES256' && cleaned !== 'RS256') {
+    throw new ConfigValidationError(
+      `MCP_HTTP_JWT_JWKS_ALG must be "ES256" or "RS256" (received "${cleaned}").`
+    );
+  }
+  return cleaned;
+}
+
+function parseOptionalJwksTtl(raw: string | undefined): number | undefined {
+  if (raw === undefined || raw.trim() === '') {
+    return undefined;
+  }
+  return parseBoundedInt(
+    raw,
+    { defaultValue: 300, min: 1, max: 3600 },
+    'MCP_HTTP_JWT_JWKS_TTL_SECONDS'
+  );
 }
 
 function parseHttpAuthFields(env: NodeJS.ProcessEnv): HttpAuthEnvFields {
@@ -412,6 +459,16 @@ function parseHttpAuthFields(env: NodeJS.ProcessEnv): HttpAuthEnvFields {
       'jwtPubkeyPath',
       parseOptionalPath(env.MCP_HTTP_JWT_PUBKEY_PATH, 'MCP_HTTP_JWT_PUBKEY_PATH', env)
     ),
+    ...optionalProp(
+      'jwtJwksUrl',
+      parseOptionalClean(env.MCP_HTTP_JWT_JWKS_URL, 'MCP_HTTP_JWT_JWKS_URL')
+    ),
+    ...optionalProp(
+      'jwtJwksAllowedHosts',
+      parseOptionalCsvList(env.MCP_HTTP_JWT_JWKS_ALLOWED_HOSTS, 'MCP_HTTP_JWT_JWKS_ALLOWED_HOSTS')
+    ),
+    ...optionalProp('jwtJwksTtlSeconds', parseOptionalJwksTtl(env.MCP_HTTP_JWT_JWKS_TTL_SECONDS)),
+    ...optionalProp('jwtJwksAlg', parseOptionalJwksAlg(env.MCP_HTTP_JWT_JWKS_ALG)),
     ...optionalProp(
       'jwtIssuer',
       parseOptionalClean(env.MCP_HTTP_JWT_ISSUER, 'MCP_HTTP_JWT_ISSUER')
@@ -456,6 +513,10 @@ function parseHttpConfig(
     ...optionalProp('bearerToken', bearerToken),
     ...optionalProp('scopedTokensFile', authFields.scopedTokensFile),
     ...optionalProp('jwtPubkeyPath', authFields.jwtPubkeyPath),
+    ...optionalProp('jwtJwksUrl', authFields.jwtJwksUrl),
+    ...optionalProp('jwtJwksAllowedHosts', authFields.jwtJwksAllowedHosts),
+    ...optionalProp('jwtJwksTtlSeconds', authFields.jwtJwksTtlSeconds),
+    ...optionalProp('jwtJwksAlg', authFields.jwtJwksAlg),
     ...optionalProp('jwtIssuer', authFields.jwtIssuer),
     ...optionalProp('jwtAudience', authFields.jwtAudience),
     ...optionalProp('allowedCidrs', allowedCidrs),

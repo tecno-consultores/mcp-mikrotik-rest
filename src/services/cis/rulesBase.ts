@@ -8,6 +8,7 @@ import {
   isEnabledOrAuto,
   isNonDynamicActive,
   makeFinding,
+  probeActiveIpv6Firewall,
   readStr,
 } from './helpers.js';
 import type {
@@ -516,26 +517,69 @@ function isDropShadowedByAccept(dropIdx: number, acceptAllIdx: number): boolean 
   return dropIdx !== -1 && acceptAllIdx !== -1 && acceptAllIdx < dropIdx;
 }
 
+function evaluateInputDropRules(rules: readonly Record<string, unknown>[]): {
+  readonly ok: boolean;
+  readonly shadowed: boolean;
+  readonly evidence: Record<string, unknown>[];
+} {
+  const dropIdx = rules.findIndex((r) => isUnscopedInputRule(r, 'drop'));
+  const acceptAllIdx = rules.findIndex((r) => isUnscopedInputRule(r, 'accept'));
+  const shadowed = isDropShadowedByAccept(dropIdx, acceptAllIdx);
+  return {
+    ok: dropIdx !== -1 && !shadowed,
+    shadowed,
+    evidence: dropIdx !== -1 && !shadowed ? [rules[dropIdx]!] : [],
+  };
+}
+
+function finalizeCis116WithIpv6(
+  meta: CisDirectiveMeta,
+  v4Evidence: readonly Record<string, unknown>[],
+  ipv6Rules: readonly Record<string, unknown>[]
+): CisDirectiveFinding {
+  const v6 = evaluateInputDropRules(ipv6Rules);
+  if (v6.ok) {
+    return makeFinding(
+      meta,
+      'PASS',
+      'Explicit non-dynamic IPv4 and IPv6 default input drop rules present.',
+      [...v4Evidence, ...v6.evidence]
+    );
+  }
+  return makeFinding(
+    meta,
+    'FAIL',
+    v6.shadowed
+      ? 'IPv6 input default drop rule is shadowed by an earlier unscoped accept rule.'
+      : 'Missing explicit non-dynamic IPv6 default drop rule in input chain.'
+  );
+}
+
 async function evalCis116(
   ctx: CisAuditContext,
   meta: CisDirectiveMeta
 ): Promise<CisDirectiveFinding> {
   const rules = await ctx.client.print<Record<string, unknown>>('ip/firewall/filter');
-  const dropIdx = rules.findIndex((r) => isUnscopedInputRule(r, 'drop'));
-  const acceptAllIdx = rules.findIndex((r) => isUnscopedInputRule(r, 'accept'));
-  const shadowed = isDropShadowedByAccept(dropIdx, acceptAllIdx);
-  if (dropIdx !== -1 && !shadowed) {
-    return makeFinding(meta, 'PASS', 'Explicit non-dynamic default input drop rule present.', [
-      rules[dropIdx]!,
-    ]);
+  const v4 = evaluateInputDropRules(rules);
+  if (!v4.ok) {
+    return makeFinding(
+      meta,
+      'FAIL',
+      v4.shadowed
+        ? 'Input default drop rule is shadowed by an earlier unscoped accept rule.'
+        : 'Missing explicit non-dynamic default drop rule in input chain.'
+    );
   }
-  return makeFinding(
-    meta,
-    'FAIL',
-    shadowed
-      ? 'Input default drop rule is shadowed by an earlier unscoped accept rule.'
-      : 'Missing explicit non-dynamic default drop rule in input chain.'
-  );
+  const ipv6 = await probeActiveIpv6Firewall(ctx.client);
+  if (!ipv6.active) {
+    return makeFinding(
+      meta,
+      'PASS',
+      'Explicit non-dynamic default input drop rule present.',
+      v4.evidence
+    );
+  }
+  return finalizeCis116WithIpv6(meta, v4.evidence, ipv6.rules);
 }
 
 export const BASE_RULE_EVALUATORS: Readonly<Record<string, CisRuleEvaluator>> = {

@@ -978,19 +978,19 @@ async function main() {
       }
     );
 
-    // === CATEGORY B: ALL 25 READ-ONLY TOOLS, 9 RO PROMPTS, 5 RO RESOURCES ===
+    // === CATEGORY B: ALL 26 READ-ONLY TOOLS, 9 RO PROMPTS, 5 RO RESOURCES ===
     const roInv = loadFleetInventory(parseRuntimeEnv(labEnv, { readOnly: true }), labEnv);
     const { bundle: roBundle, client: roClient } = await connectInMemory(roInv);
 
     try {
       await suite.test(
         'MCP Surface',
-        'Read-only mode exposes exactly 25 tools, 9 prompts, 5 resources & fail-closed mutation gates',
+        'Read-only mode exposes exactly 26 tools, 9 prompts, 5 resources & fail-closed mutation gates',
         async () => {
           const tools = await roClient.listTools();
           const prompts = await roClient.listPrompts();
           const resources = await roClient.listResources();
-          suite.assert(tools.tools.length === 25, `expected 25 tools, got ${tools.tools.length}`);
+          suite.assert(tools.tools.length === 26, `expected 26 tools, got ${tools.tools.length}`);
           suite.assert(
             prompts.prompts.length === 9,
             `expected 9 RO prompts, got ${prompts.prompts.length}`
@@ -1042,7 +1042,7 @@ async function main() {
           );
 
           return {
-            tools: 25,
+            tools: 26,
             prompts: 9,
             resources: 5,
             mutation_blocked: true,
@@ -1841,12 +1841,12 @@ async function main() {
       if (writeCoreId && writeAccessId) {
         await suite.test(
           'Mutations Gate',
-          'Exposes 29 tools, 10 prompts, 6 resources (9 blueprints), enforces double-lock & blocks destructive/injection/dynamic mutations',
+          'Exposes 30 tools, 10 prompts, 6 resources (9 blueprints), enforces double-lock & blocks destructive/injection/dynamic mutations',
           async () => {
             const tools = await rwClient.listTools();
             const prompts = await rwClient.listPrompts();
             const resources = await rwClient.listResources();
-            suite.assert(tools.tools.length === 29, `Expected 29 tools, got ${tools.tools.length}`);
+            suite.assert(tools.tools.length === 30, `Expected 30 tools, got ${tools.tools.length}`);
             suite.assert(
               prompts.prompts.length === 10,
               `Expected 10 RW prompts, got ${prompts.prompts.length}`
@@ -1961,7 +1961,7 @@ async function main() {
             });
             suite.assert(pppPrev.ok, `PPPoE preview failed: ${JSON.stringify(pppPrev.data)}`);
             return {
-              tools: 29,
+              tools: 30,
               prompts: 10,
               resources: 6,
               blueprints: 9,
@@ -3583,7 +3583,7 @@ async function main() {
           suite.assert(
             listResp &&
               Array.isArray(listResp.result?.tools) &&
-              listResp.result.tools.length === 25,
+              listResp.result.tools.length === 26,
             `npx tools/list failed: ${JSON.stringify(listResp)}`
           );
           suite.assert(
@@ -3598,7 +3598,7 @@ async function main() {
           );
           return {
             package: '@sinfallas/mcp-mikrotik-rest@latest',
-            tools_ro: 25,
+            tools_ro: 26,
             router_id: payload.router_id,
             version: payload.routeros_version,
           };

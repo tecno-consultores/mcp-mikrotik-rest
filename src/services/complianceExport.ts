@@ -268,7 +268,7 @@ function resolveExportTargetPath(
   if (baseDir === undefined) {
     const lexicalTarget = path.resolve(filePath);
     const canonical = resolveCanonicalSymlinkTarget(lexicalTarget, {
-      homeDir: os.homedir(),
+      homeDir: process.env.HOME || os.homedir(),
       cwd: process.cwd(),
     });
     return {

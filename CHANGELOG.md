@@ -6,6 +6,16 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+## [3.1.0] - 2026-12-31
+
+### Added
+
+- **Modern RouterOS v7 Domains (`REQ-315`, `src/services/modernV7.ts`):** Extended `mikrotik_inspect_modern_v7` with `doh` (`/ip/dns` TLS verification & HTTPS enforcement), `vrf` (`/ip/vrf` + `/routing/table` hygiene), and `ipv6_nd` (`/ipv6/nd` + `/ipv6/nd/prefix` SLAAC/RDNSS auditing) with graceful `UNSUPPORTED_ON_HARDWARE` degradation.
+- **CIS IPv6 Firewall Rule Parity (`REQ-316`, `src/services/cis/{helpers,rulesBase,rulesCorp,remediation}.ts`):** Enforced IPv6 firewall rule parity inside `CIS-1.16` (default input drop) and `CIS-3.10` (forward `connection-state=invalid` drop) whenever IPv6 is active, with corresponding `/ipv6/firewall/filter` remediation steps in `mikrotik_plan_cis_remediation`.
+- **Native RouterOS v7 REST Mutual TLS (mTLS) (`REQ-317`, `src/config/inventory.ts`, `src/mikrotik/client.ts`):** Added paired `tls_client_cert_path` / `tls_client_key_path` (and `MIKROTIK_TLS_CLIENT_CERT_FILE` / `MIKROTIK_TLS_CLIENT_KEY_FILE`) support with `0600` anti-symlink `O_NOFOLLOW` loading across both CA-bundle and TOFU SHA-256 pinning connectors.
+- **Dynamic Remote OIDC/JWKS Key Rotation (`REQ-318`, `src/security/oidcJwks.ts`, `src/security/rbac.ts`, `src/server.ts`):** Added SSRF-pinned HTTPS JWKS verification (`MCP_HTTP_JWT_JWKS_URL`, mandatory `MCP_HTTP_JWT_JWKS_ALLOWED_HOSTS`, `MCP_HTTP_JWT_JWKS_TTL_SECONDS`, `MCP_HTTP_JWT_JWKS_ALG`) with DNS-pinned `undici` fetch, `inFlightFetch` deduplication, per-`kid` cooldown, stale-if-error fallback, and `MIKROTIK_OFFLINE=true` fail-closed cutoff.
+- **Scheduled Multi-Router Maintenance Wave Orchestration (`REQ-319`, `src/services/maintenanceWaves.ts`):** Added 30th curated MCP tool `mikrotik_plan_maintenance_waves` (`26` RO + `4` Mut, `RO_LOCAL`) computing acyclic DAG dependency waves inside a UTC maintenance window with live pre-change telemetry gates and post-change abort criteria.
+
 ## [3.0.1] - 2026-12-29
 
 ### Security

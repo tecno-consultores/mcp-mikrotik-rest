@@ -355,7 +355,7 @@ describe('Wave 3 Real-World Suites, All 29/10/6 SDK Sweep, Spawned CLI, HTTP Dra
       client.listPrompts(),
       client.listResources(),
     ]);
-    expect(listedTools.tools).toHaveLength(29);
+    expect(listedTools.tools).toHaveLength(30);
     expect(listedPrompts.prompts).toHaveLength(10);
     expect(listedResources.resources).toHaveLength(6);
 
@@ -449,6 +449,14 @@ describe('Wave 3 Real-World Suites, All 29/10/6 SDK Sweep, Spawned CLI, HTTP Dra
       ],
       ['mikrotik_plan_poe_aware_upgrade', { router_ids: ['sweep-r1'] }],
       [
+        'mikrotik_plan_maintenance_waves',
+        {
+          router_ids: ['sweep-r1'],
+          window_start_utc: '2026-12-31T22:00:00Z',
+          window_duration_minutes: 60,
+        },
+      ],
+      [
         'mikrotik_apply_planned_change',
         {
           proposal_id: planSc.proposal_id,
@@ -475,7 +483,7 @@ describe('Wave 3 Real-World Suites, All 29/10/6 SDK Sweep, Spawned CLI, HTTP Dra
       expect((res.content as unknown[]).length).toBeGreaterThan(0);
       expect(JSON.stringify(res)).not.toContain(mock.password);
     }
-    expect(calledSet.size).toBe(29);
+    expect(calledSet.size).toBe(30);
 
     // Real >5 MiB conntrack response over MCP SDK passes outputSchema validation with warning & preserved IPv6 row
     mock.state.tables['ipv6/firewall/connection'] = [

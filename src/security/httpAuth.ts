@@ -288,7 +288,7 @@ function assertSafeAuditTargets(targetPath: string): string {
     throw new PathGuardError('Path traversal ("..") is forbidden in HTTP audit log path.');
   }
   const roots = {
-    homeDir: os.homedir(),
+    homeDir: process.env.HOME || os.homedir(),
     cwd: process.cwd(),
   };
   const safeTarget = assertSafeTargetPath(targetPath, roots);

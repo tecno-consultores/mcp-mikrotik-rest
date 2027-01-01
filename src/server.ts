@@ -610,35 +610,55 @@ function pickDefinedStrings<T extends Record<string, string | undefined>>(
   return out;
 }
 
+function buildHttpAuthOptions(
+  bundle: MikrotikServerBundle,
+  env?: NodeJS.ProcessEnv
+): ConstructorParameters<typeof HttpRequestAuthenticator>[0] {
+  const cfg = bundle.ctx.inventory.runtimeConfig;
+  const httpCfg = cfg.http;
+  const opts: Record<string, unknown> = {
+    ...pickDefinedStrings({
+      bearerToken: httpCfg.bearerToken,
+      scopedTokensFile: httpCfg.scopedTokensFile,
+      jwtPubkeyPath: httpCfg.jwtPubkeyPath,
+      jwtJwksUrl: httpCfg.jwtJwksUrl,
+      jwtIssuer: httpCfg.jwtIssuer,
+      jwtAudience: httpCfg.jwtAudience,
+    }),
+    offlineMode: cfg.offline,
+    defaultToolsetProfile: cfg.toolsetProfile,
+    skipPermsCheck: cfg.skipPermsCheck,
+    allowSymlinks: cfg.allowSymlinks,
+  };
+  for (const [k, v] of [
+    ['jwtJwksAllowedHosts', httpCfg.jwtJwksAllowedHosts],
+    ['jwtJwksTtlSeconds', httpCfg.jwtJwksTtlSeconds],
+    ['jwtJwksAlg', httpCfg.jwtJwksAlg],
+    ['env', env],
+  ] as const) {
+    if (v !== undefined) {
+      opts[k] = v;
+    }
+  }
+  return opts;
+}
+
 function buildHttpAuthenticator(
   bundle: MikrotikServerBundle,
   env?: NodeJS.ProcessEnv
 ): HttpRequestAuthenticator {
-  const cfg = bundle.ctx.inventory.runtimeConfig;
-  const httpCfg = cfg.http;
+  const httpCfg = bundle.ctx.inventory.runtimeConfig.http;
   if (httpCfg.bearerToken !== undefined && httpCfg.bearerToken.length < 32) {
     throw new McpError(
       ErrorCode.InvalidParams,
       'HTTP mode requires MCP_HTTP_BEARER_TOKEN with at least 32 characters.'
     );
   }
-  const authenticator = new HttpRequestAuthenticator({
-    ...pickDefinedStrings({
-      bearerToken: httpCfg.bearerToken,
-      scopedTokensFile: httpCfg.scopedTokensFile,
-      jwtPubkeyPath: httpCfg.jwtPubkeyPath,
-      jwtIssuer: httpCfg.jwtIssuer,
-      jwtAudience: httpCfg.jwtAudience,
-    }),
-    defaultToolsetProfile: cfg.toolsetProfile,
-    skipPermsCheck: cfg.skipPermsCheck,
-    allowSymlinks: cfg.allowSymlinks,
-    ...(env !== undefined ? { env } : {}),
-  });
+  const authenticator = new HttpRequestAuthenticator(buildHttpAuthOptions(bundle, env));
   if (!authenticator.isConfigured) {
     throw new McpError(
       ErrorCode.InvalidParams,
-      'HTTP mode requires MCP_HTTP_BEARER_TOKEN with at least 32 characters, MCP_HTTP_SCOPED_TOKENS_FILE, or MCP_HTTP_JWT_PUBKEY_PATH.'
+      'HTTP mode requires MCP_HTTP_BEARER_TOKEN with at least 32 characters, MCP_HTTP_SCOPED_TOKENS_FILE, MCP_HTTP_JWT_PUBKEY_PATH, or MCP_HTTP_JWT_JWKS_URL.'
     );
   }
   return authenticator;
@@ -829,16 +849,16 @@ function resolveBearerChallengeHeader(sec: HttpSecurityState, origin: string): s
     : 'Bearer';
 }
 
-function authenticateMcpPostRequest(
+async function authenticateMcpPostRequest(
   req: IncomingMessage,
   sec: HttpSecurityState,
   origin: string
-): HttpAuthOutcome {
+): Promise<HttpAuthOutcome> {
   const routeErr = checkMcpRouteAndMethod(extractRequestPathname(req), req.method);
   if (routeErr) {
     return { ok: false, denial: routeErr };
   }
-  const principal = sec.authenticator.authenticate(req.headers.authorization);
+  const principal = await sec.authenticator.authenticateAsync(req.headers.authorization);
   if (!principal) {
     return {
       ok: false,
@@ -1425,7 +1445,7 @@ async function handleStatelessHttpRequest(
     handleOAuthMetadataRequest(req, res, sec, { clientIp, startedAt, origin: preAuth.origin });
     return;
   }
-  const authOutcome = authenticateMcpPostRequest(req, sec, preAuth.origin);
+  const authOutcome = await authenticateMcpPostRequest(req, sec, preAuth.origin);
   if (!authOutcome.ok) {
     writeDeniedHttpResponse(res, sec, { req, clientIp, startedAt }, authOutcome.denial);
     return;

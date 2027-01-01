@@ -13,8 +13,8 @@ Hoja de ruta estratégica de `@sinfallas/mcp-mikrotik-rest` bajo gobernanza QA-1
 | Enterprise 11X      | `v1.4.0`       | Completado | 9º blueprint `remote_syslog_siem`, Playwright+axe E2E, `perFile >= 95%`, Stryker 71 arch. >=80%      |
 | Auditoría ZeroTrust | `v2.0.0`       | Completado | Cierre 42/42 auditoría: HTTP/JWT/baselines/air-gap fail-closed, `/healthz`, ZAP bloqueante CI, POSIX |
 | Paridad Update      | `v2.1.0`       | Completado | Chequeo npm `update_check` anti-SSRF en `doctor`/`upgrade`, publicación local-only, `pnpm pack`      |
-| Enterprise v3.0     | `v3.0.0`       | Completado | Remediación 14 REQs: SSRF/IPv6/Origin/RBAC, syslog OR, Safe Mode/CIS, evals offline reales y v3.27   |
-| Futuro              | `v3.1.0+`      | Planeado   | Dominios `modernV7` DoH/VRF/IPv6 ND, paridad CIS firewall IPv6, mTLS REST y rotación JWKS/OIDC       |
+| Enterprise v3.0     | `v3.0.0–3.0.1` | Completado | Remediación 14 REQs + 3 rondas convergencia: SSRF/IPv6/Origin/RBAC, Safe Mode/CIS, evals offline     |
+| Enterprise v3.1     | `v3.1.0`       | Completado | Dominios `modernV7` DoH/VRF/IPv6 ND, paridad CIS IPv6, mTLS REST, JWKS/OIDC y oleadas mantenimiento  |
 
 ---
 
@@ -99,10 +99,10 @@ Hoja de ruta estratégica de `@sinfallas/mcp-mikrotik-rest` bajo gobernanza QA-1
 
 ---
 
-## v3.1.0+ — Exploración Futura
+## v3.1.0 — Dominios Modern v7, Paridad CIS IPv6, mTLS, JWKS/OIDC Dinámico y Oleadas de Mantenimiento Completado
 
-- [ ] Nuevos dominios en `mikrotik_inspect_modern_v7`: DNS-over-HTTPS (`DoH`), tablas de ruteo `VRF` y descubrimiento de vecinos IPv6 / SLAAC (`IPv6 ND`).
-- [ ] Paridad completa de reglas firewall IPv6 dentro de `CIS-1.16` y `CIS-3.10`.
-- [ ] Autenticación mutua TLS (mTLS) nativa con certificados de cliente contra endpoints REST RouterOS v7.
-- [ ] Rotación dinámica externa de llaves públicas JWKS / OIDC para verificación JWT en Streamable HTTP.
-- [ ] Orquestación programada de ventanas de mantenimiento multi-router con oleadas de dependencia y compuertas de telemetría post-cambio.
+- [x] Nuevos dominios en `mikrotik_inspect_modern_v7`: DNS-over-HTTPS (`doh`), tablas de ruteo (`vrf`) y descubrimiento de vecinos IPv6 / SLAAC (`ipv6_nd`) (`REQ-315`).
+- [x] Paridad completa de reglas firewall IPv6 dentro de `CIS-1.16` y `CIS-3.10` con soporte de remediación `/ipv6/firewall/filter` (`REQ-316`).
+- [x] Autenticación mutua TLS (mTLS) nativa con certificados de cliente contra endpoints REST RouterOS v7 (`REQ-317`).
+- [x] Rotación dinámica externa de llaves públicas JWKS / OIDC para verificación JWT en Streamable HTTP tras listas blancas HTTPS con pinning DNS anti-SSRF (`REQ-318`).
+- [x] Orquestación programada de ventanas de mantenimiento multi-router (`mikrotik_plan_maintenance_waves`, 30.ª tool) con oleadas DAG de dependencia y compuertas de telemetría en vivo (`REQ-319`).

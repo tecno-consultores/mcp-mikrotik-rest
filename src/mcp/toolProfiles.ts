@@ -13,13 +13,14 @@ import {
 import { MUTATION_TOOL_NAMES } from './tools/annotations.js';
 import type { ToolRuntimeContext } from './tools/types.js';
 
-const ALL_29_TOOL_NAMES: readonly string[] = Object.freeze([
+const ALL_30_TOOL_NAMES: readonly string[] = Object.freeze([
   'mikrotik_list_routers',
   'mikrotik_get_router_health',
   'mikrotik_check_sfp_optical_ddm',
   'mikrotik_inspect_interfaces_and_l1',
   'mikrotik_get_l2_topology',
   'mikrotik_plan_poe_aware_upgrade',
+  'mikrotik_plan_maintenance_waves',
   'mikrotik_query_readonly',
   'mikrotik_run_live_diagnostic',
   'mikrotik_run_360_diagnostics',
@@ -61,6 +62,7 @@ const NOC_L1_TOOLS: readonly string[] = Object.freeze([
   'mikrotik_router_triage_snapshot',
   'mikrotik_inspect_menu_schema',
   'mikrotik_inspect_modern_v7',
+  'mikrotik_plan_maintenance_waves',
   'mikrotik_search_docs',
   'mikrotik_get_doc_topic',
 ]);
@@ -92,6 +94,7 @@ const CORE_ROUTING_TOOLS: readonly string[] = Object.freeze([
   'mikrotik_diff_config',
   'mikrotik_inspect_menu_schema',
   'mikrotik_inspect_modern_v7',
+  'mikrotik_plan_maintenance_waves',
   'mikrotik_search_docs',
   'mikrotik_get_doc_topic',
   'mikrotik_plan_network_change',
@@ -109,6 +112,7 @@ const SECOPS_AUDIT_TOOLS: readonly string[] = Object.freeze([
   'mikrotik_export_compliance_sarif',
   'mikrotik_inspect_menu_schema',
   'mikrotik_inspect_modern_v7',
+  'mikrotik_plan_maintenance_waves',
   'mikrotik_search_docs',
   'mikrotik_get_doc_topic',
   'mikrotik_plan_cis_remediation',
@@ -117,7 +121,7 @@ const SECOPS_AUDIT_TOOLS: readonly string[] = Object.freeze([
 
 export const TOOLSET_PROFILES: Readonly<Record<ToolsetProfileName, ReadonlySet<string>>> =
   Object.freeze({
-    full: new Set(ALL_29_TOOL_NAMES),
+    full: new Set(ALL_30_TOOL_NAMES),
     'noc-l1': new Set(NOC_L1_TOOLS),
     'isp-bras': new Set(ISP_BRAS_TOOLS),
     'core-routing': new Set(CORE_ROUTING_TOOLS),

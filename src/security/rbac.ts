@@ -5,7 +5,14 @@ import * as crypto from 'node:crypto';
 import * as path from 'node:path';
 import { parse as parseYaml } from 'yaml';
 import { z } from 'zod';
+import {
+  OidcJwksKeyStore,
+  type JwksDnsLookupFn,
+  type JwksFetchFn,
+  type JwksSupportedAlg,
+} from './oidcJwks.js';
 import { hasControlCharacters } from './redactor.js';
+import { SsrfGuardError } from './ssrfGuard.js';
 import { readFileSecureBufferSync } from './symlinkGuard.js';
 
 export const TOOLSET_PROFILE_NAMES = [
@@ -26,7 +33,7 @@ export type OperatorRole = (typeof OPERATOR_ROLES)[number];
 export const MCP_SCOPES = ['mikrotik:read', 'mikrotik:audit', 'mikrotik:mutate'] as const;
 export type McpScope = (typeof MCP_SCOPES)[number];
 
-export type AuthMethod = 'legacy_bearer' | 'scoped_token_env' | 'jwt_pem';
+export type AuthMethod = 'legacy_bearer' | 'scoped_token_env' | 'jwt_pem' | 'jwt_jwks';
 
 export interface ScopedPrincipal {
   readonly principalId: string;
@@ -42,6 +49,16 @@ export interface HttpAuthenticatorOptions {
   readonly bearerToken?: string;
   readonly scopedTokensFile?: string;
   readonly jwtPubkeyPath?: string;
+  readonly jwtJwksUrl?: string;
+  readonly jwtJwksAllowedHosts?: readonly string[];
+  readonly jwtJwksTtlSeconds?: number;
+  readonly jwtJwksAlg?: JwksSupportedAlg;
+  readonly offlineMode?: boolean;
+  readonly allowJwksNonStandardPort?: boolean;
+  readonly allowJwksLoopbackForTest?: boolean;
+  readonly jwksFetchFn?: JwksFetchFn;
+  readonly jwksDnsLookupFn?: JwksDnsLookupFn;
+  readonly nowMs?: () => number;
   readonly jwtIssuer?: string;
   readonly jwtAudience?: string;
   readonly defaultToolsetProfile?: ToolsetProfileName;
@@ -417,6 +434,45 @@ function loadOptionalJwtVerifier(options: HttpAuthenticatorOptions): LoadedJwtVe
   });
 }
 
+function assertNonEmptyJwksHosts(hosts: readonly string[] | undefined): readonly string[] {
+  if (!hosts || hosts.length === 0) {
+    throw new RbacConfigError(
+      'OIDC JWKS authentication requires non-empty MCP_HTTP_JWT_JWKS_ALLOWED_HOSTS.'
+    );
+  }
+  return hosts;
+}
+
+function loadOptionalJwksStore(options: HttpAuthenticatorOptions): OidcJwksKeyStore | null {
+  if (!options.jwtJwksUrl) {
+    return null;
+  }
+  const issuer = assertRequiredJwtClaimConfig(options.jwtIssuer, 'MCP_HTTP_JWT_ISSUER');
+  const audience = assertRequiredJwtClaimConfig(options.jwtAudience, 'MCP_HTTP_JWT_AUDIENCE');
+  const allowedHosts = assertNonEmptyJwksHosts(options.jwtJwksAllowedHosts);
+  try {
+    return new OidcJwksKeyStore({
+      jwksUrl: options.jwtJwksUrl,
+      allowedHosts,
+      issuer,
+      audience,
+      ...optionalProp('expectedAlg', options.jwtJwksAlg),
+      ...optionalProp('cacheTtlSeconds', options.jwtJwksTtlSeconds),
+      offlineMode: options.offlineMode === true,
+      allowNonStandardPort: options.allowJwksNonStandardPort === true,
+      allowLoopbackForTest: options.allowJwksLoopbackForTest === true,
+      ...optionalProp('fetchFn', options.jwksFetchFn),
+      ...optionalProp('dnsLookupFn', options.jwksDnsLookupFn),
+      ...optionalProp('nowMs', options.nowMs),
+    });
+  } catch (err) {
+    if (err instanceof SsrfGuardError) {
+      throw new RbacConfigError(err.message);
+    }
+    throw err;
+  }
+}
+
 interface CompactJwtParts {
   readonly headerB64: string;
   readonly payloadB64: string;
@@ -677,9 +733,16 @@ function extractJwtPrincipalFilters(payload: Record<string, unknown>): {
   };
 }
 
+interface JwtVerifyContext {
+  readonly nowMs: number;
+  readonly defaultToolsetProfile: ToolsetProfileName;
+  readonly authMethod: 'jwt_pem' | 'jwt_jwks';
+}
+
 function buildJwtPrincipal(
   payload: Record<string, unknown>,
-  defaultToolsetProfile: ToolsetProfileName
+  defaultToolsetProfile: ToolsetProfileName,
+  authMethod: 'jwt_pem' | 'jwt_jwks'
 ): ScopedPrincipal | null {
   const principalId = extractPrincipalId(payload);
   const roleAndScopes = resolveJwtRoleAndScopes(payload);
@@ -693,7 +756,7 @@ function buildJwtPrincipal(
   }
   return {
     principalId,
-    authMethod: 'jwt_pem',
+    authMethod,
     role: roleAndScopes.role,
     scopes: roleAndScopes.scopes,
     toolsetProfile,
@@ -720,14 +783,30 @@ function verifyJwtEnvelope(
 function verifyAndDecodeJwt(
   rawCredential: string,
   verifier: LoadedJwtVerifier,
-  nowMs: number,
-  defaultToolsetProfile: ToolsetProfileName
+  ctx: JwtVerifyContext
 ): ScopedPrincipal | null {
   const payload = verifyJwtEnvelope(rawCredential, verifier);
-  if (!payload || !validateJwtClaimsEnvelope(payload, verifier, nowMs)) {
+  if (!payload || !validateJwtClaimsEnvelope(payload, verifier, ctx.nowMs)) {
     return null;
   }
-  return buildJwtPrincipal(payload, defaultToolsetProfile);
+  return buildJwtPrincipal(payload, ctx.defaultToolsetProfile, ctx.authMethod);
+}
+
+function readOptionalNonEmptyKid(header: Record<string, unknown>): string | undefined {
+  return typeof header.kid === 'string' && header.kid.length > 0 ? header.kid : undefined;
+}
+
+function extractKidForJwks(
+  rawCredential: string,
+  expectedAlg: JwtSupportedAlg
+): { readonly valid: boolean; readonly kid?: string } {
+  const parts = splitCompactJwt(rawCredential);
+  const header = parts ? decodeBase64UrlJsonObject(parts.headerB64) : null;
+  if (!header || !isValidJwtHeader(header, expectedAlg)) {
+    return { valid: false };
+  }
+  const kid = readOptionalNonEmptyKid(header);
+  return { valid: true, ...optionalProp('kid', kid) };
 }
 
 function extractBearerCredential(authorizationHeader: string | undefined): string | null {
@@ -788,13 +867,30 @@ function parseValidHttpResourceUrl(resourceUrl: string): string | null {
   return parseHttpUrlOrNull(trimmed);
 }
 
-function buildOAuthJwtMetadataFields(verifier: LoadedJwtVerifier | null): Record<string, unknown> {
-  if (!verifier) {
+function resolveJwtMetadataSource(
+  verifier: LoadedJwtVerifier | null,
+  jwksStore: OidcJwksKeyStore | null
+): { readonly issuer: string; readonly alg: JwtSupportedAlg } | null {
+  if (verifier) {
+    return { issuer: verifier.issuer, alg: verifier.expectedAlg };
+  }
+  if (jwksStore) {
+    return { issuer: jwksStore.issuer, alg: jwksStore.algorithm };
+  }
+  return null;
+}
+
+function buildOAuthJwtMetadataFields(
+  verifier: LoadedJwtVerifier | null,
+  jwksStore: OidcJwksKeyStore | null
+): Record<string, unknown> {
+  const source = resolveJwtMetadataSource(verifier, jwksStore);
+  if (!source) {
     return {};
   }
   return {
-    authorization_servers: [verifier.issuer],
-    resource_signing_alg_values_supported: [verifier.expectedAlg],
+    authorization_servers: [source.issuer],
+    resource_signing_alg_values_supported: [source.alg],
   };
 }
 
@@ -848,6 +944,7 @@ export class HttpRequestAuthenticator {
   private readonly legacyBearerSha256: Buffer | null;
   private readonly scopedEntries: readonly LoadedScopedEntry[];
   private readonly jwtVerifier: LoadedJwtVerifier | null;
+  private readonly jwksStore: OidcJwksKeyStore | null;
   private readonly defaultToolsetProfile: ToolsetProfileName;
 
   constructor(options: HttpAuthenticatorOptions = {}) {
@@ -855,6 +952,7 @@ export class HttpRequestAuthenticator {
     this.legacyBearerSha256 = resolveLegacyBearerDigest(options.bearerToken);
     this.scopedEntries = loadOptionalScopedEntries(options, this.defaultToolsetProfile);
     this.jwtVerifier = loadOptionalJwtVerifier(options);
+    this.jwksStore = loadOptionalJwksStore(options);
   }
 
   get isConfigured(): boolean {
@@ -862,7 +960,11 @@ export class HttpRequestAuthenticator {
   }
 
   get hasJwtVerifier(): boolean {
-    return this.jwtVerifier !== null;
+    return this.jwtVerifier !== null || this.jwksStore !== null;
+  }
+
+  get hasJwksVerifier(): boolean {
+    return this.jwksStore !== null;
   }
 
   get hasScopedTokens(): boolean {
@@ -877,7 +979,43 @@ export class HttpRequestAuthenticator {
     if (!this.jwtVerifier) {
       return null;
     }
-    return verifyAndDecodeJwt(rawCredential, this.jwtVerifier, nowMs, this.defaultToolsetProfile);
+    return verifyAndDecodeJwt(rawCredential, this.jwtVerifier, {
+      nowMs,
+      defaultToolsetProfile: this.defaultToolsetProfile,
+      authMethod: 'jwt_pem',
+    });
+  }
+
+  private async tryVerifyJwks(
+    rawCredential: string,
+    nowMs: number
+  ): Promise<ScopedPrincipal | null> {
+    if (!this.jwksStore) {
+      return null;
+    }
+    const header = extractKidForJwks(rawCredential, this.jwksStore.algorithm);
+    if (!header.valid) {
+      return null;
+    }
+    try {
+      const publicKey = await this.jwksStore.resolveKeyObject(header.kid);
+      if (!publicKey) {
+        return null;
+      }
+      const dynamicVerifier: LoadedJwtVerifier = {
+        publicKey,
+        expectedAlg: this.jwksStore.algorithm,
+        issuer: this.jwksStore.issuer,
+        audience: this.jwksStore.audience,
+      };
+      return verifyAndDecodeJwt(rawCredential, dynamicVerifier, {
+        nowMs,
+        defaultToolsetProfile: this.defaultToolsetProfile,
+        authMethod: 'jwt_jwks',
+      });
+    } catch {
+      return null;
+    }
   }
 
   private authenticateScopedOrLegacy(rawCredential: string): ScopedPrincipal | null {
@@ -913,6 +1051,22 @@ export class HttpRequestAuthenticator {
     return jwtPrincipal ?? this.authenticateScopedOrLegacy(rawCredential);
   }
 
+  async authenticateAsync(
+    authorizationHeader: string | undefined,
+    nowMs: number = Date.now()
+  ): Promise<ScopedPrincipal | null> {
+    const rawCredential = extractBearerCredential(authorizationHeader);
+    if (!rawCredential) {
+      return null;
+    }
+    const pemPrincipal = this.tryVerifyJwt(rawCredential, nowMs);
+    if (pemPrincipal) {
+      return pemPrincipal;
+    }
+    const jwksPrincipal = await this.tryVerifyJwks(rawCredential, nowMs);
+    return jwksPrincipal ?? this.authenticateScopedOrLegacy(rawCredential);
+  }
+
   getOAuthProtectedResourceMetadata(resourceUrl: string): Record<string, unknown> | null {
     if (!this.isConfigured) {
       return null;
@@ -925,7 +1079,7 @@ export class HttpRequestAuthenticator {
       resource: normalizedResource,
       bearer_methods_supported: ['header'],
       scopes_supported: [...MCP_SCOPES],
-      ...buildOAuthJwtMetadataFields(this.jwtVerifier),
+      ...buildOAuthJwtMetadataFields(this.jwtVerifier, this.jwksStore),
     };
   }
 }

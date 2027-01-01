@@ -154,8 +154,8 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
   });
 
   it('registers exactly 29 tools (25 read-only + 4 mutation), 6 resources, 9 CLI commands, and strict outputSchemas', () => {
-    expect(READONLY_TOOL_SPECS).toHaveLength(25);
-    expect(ALL_TOOL_SPECS).toHaveLength(29);
+    expect(READONLY_TOOL_SPECS).toHaveLength(26);
+    expect(ALL_TOOL_SPECS).toHaveLength(30);
     expect(MUTATION_TOOL_NAMES.size).toBe(4);
     expect(MIKROTIK_RESOURCES).toHaveLength(6);
     expect(CLI_COMMAND_CATALOG).toHaveLength(9);
@@ -215,7 +215,7 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
     try {
       // Calling listTools caches AJV outputSchema validators inside the MCP SDK Client!
       const listed = await client.listTools();
-      expect(listed.tools).toHaveLength(29);
+      expect(listed.tools).toHaveLength(30);
       for (const tool of listed.tools) {
         expect(tool.outputSchema?.type).toBe('object');
       }
@@ -416,8 +416,8 @@ describe('MCP Protocol 2026: 29 Tools, outputSchemas, Profiles, Anti-XSS Widgets
     expect(isToolAllowedInProfile('mikrotik_run_cis_audit', 'noc-l1')).toBe(false);
     expect(isToolAllowedInProfile('mikrotik_inspect_routing_bgp_ospf', 'core-routing')).toBe(true);
     expect(isToolAllowedInProfile('mikrotik_inspect_isp_services', 'isp-bras')).toBe(true);
-    expect(listExposedTools(false)).toHaveLength(25);
-    expect(listExposedTools(true)).toHaveLength(29);
+    expect(listExposedTools(false)).toHaveLength(26);
+    expect(listExposedTools(true)).toHaveLength(30);
 
     const env = buildEnv(mock, true, { MIKROTIK_TOOLSET_PROFILE: 'noc-l1' });
     const inv = loadFleetInventory(parseRuntimeEnv(env), env);

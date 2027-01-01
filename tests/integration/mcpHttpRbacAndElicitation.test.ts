@@ -624,7 +624,7 @@ describe('HTTP Multi-Operator RBAC, RFC 9728, OTLP Spans & Adaptable Elicitation
         method: 'tools/list',
         params: {},
       });
-      expect((adminTools.json.result as { tools: unknown[] }).tools).toHaveLength(29);
+      expect((adminTools.json.result as { tools: unknown[] }).tools).toHaveLength(30);
 
       // 6. Local ES256 JWT authentication + alg:none rejection
       const nowSec = Math.floor(Date.now() / 1000);

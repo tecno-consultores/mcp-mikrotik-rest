@@ -10,7 +10,7 @@
 #
 # Usage:
 #   ./scripts/smoke-npmjs-install.sh            # tests @latest
-#   ./scripts/smoke-npmjs-install.sh 3.0.0      # tests @3.0.0
+#   ./scripts/smoke-npmjs-install.sh 3.1.0      # tests @3.1.0
 
 LC_ALL=C
 set -euo pipefail
@@ -176,7 +176,7 @@ function checkStdioMode(label, extraArgs, envOverrides, expectedTools, expectedP
       jsonrpc: "2.0",
       id: 1,
       method: "initialize",
-      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "npmjs-smoke", version: "3.0.0" } },
+      params: { protocolVersion: "2025-03-26", capabilities: {}, clientInfo: { name: "npmjs-smoke", version: "3.1.0" } },
     }) + "\n");
   });
 }
@@ -216,10 +216,10 @@ function checkStdioMode(label, extraArgs, envOverrides, expectedTools, expectedP
     }
     console.log("PASS [npmjs] install-skill --target antigravity --dry-run verified");
 
-    const ro = await checkStdioMode("stdio-ro", ["--read-only"], { MIKROTIK_ENABLE_MUTATIONS: "false" }, 25, 9, 5);
+    const ro = await checkStdioMode("stdio-ro", ["--read-only"], { MIKROTIK_ENABLE_MUTATIONS: "false" }, 26, 9, 5);
     console.log("PASS [npmjs] stdio read-only MCP handshake + tools/call:", JSON.stringify(ro));
 
-    const rw = await checkStdioMode("stdio-rw", [], { MIKROTIK_ENABLE_MUTATIONS: "true" }, 29, 10, 6);
+    const rw = await checkStdioMode("stdio-rw", [], { MIKROTIK_ENABLE_MUTATIONS: "true" }, 30, 10, 6);
     console.log("PASS [npmjs] stdio mutations-enabled MCP handshake + tools/call:", JSON.stringify(rw));
 
     console.log("\n✅ CLEAN-ROOM NPMJS SMOKE TEST PASSED");

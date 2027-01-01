@@ -309,7 +309,7 @@ describe('Ola 0 Hardening & Mode 1 ($0) MCP Security (REQ-201..REQ-206)', () => 
 
     try {
       const { tools } = await client.listTools();
-      expect(tools).toHaveLength(29);
+      expect(tools).toHaveLength(30);
       for (const tool of tools) {
         const text = `${tool.description ?? ''}\n${JSON.stringify(tool.inputSchema)}`;
         for (const pat of POISON_PATTERNS) {

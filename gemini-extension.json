@@ -1,12 +1,12 @@
 {
   "name": "mcp-mikrotik-rest",
-  "version": "3.0.1",
-  "description": "Zero-trust standalone MCP server for MikroTik RouterOS v7.13+ fleets via native HTTPS REST API (29 tools, multi-step Safe Mode 60s, RBAC/JWT, SARIF/RoSGrid).",
+  "version": "3.1.0",
+  "description": "Zero-trust standalone MCP server for MikroTik RouterOS v7.13+ fleets via native HTTPS REST API (30 tools, multi-step Safe Mode 60s, mTLS, RBAC/JWT/JWKS, SARIF/RoSGrid).",
   "contextFileName": "GEMINI_EXTENSION.md",
   "mcpServers": {
     "mikrotik-rest": {
       "command": "npx",
-      "args": ["-y", "@sinfallas/mcp-mikrotik-rest@3.0.1", "--stdio"]
+      "args": ["-y", "@sinfallas/mcp-mikrotik-rest@3.1.0", "--stdio"]
     }
   }
 }

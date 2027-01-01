@@ -30,7 +30,7 @@ function readRepoJson(relPath: string): Record<string, unknown> {
   return JSON.parse(readRepoFile(relPath)) as Record<string, unknown>;
 }
 
-describe('Documentation, Governance & Constants Parity (CONS-32, CONS-35, CONS-40, REQ-314)', () => {
+describe('Documentation, Governance & Constants Parity (CONS-32, CONS-35, CONS-40, REQ-314, REQ-320)', () => {
   it('aligns TOOLS_REFERENCE EN/ES strictly with MUTATION_TOOLS and TOOLSET_PROFILES', () => {
     const planCis = MUTATION_TOOLS.find((t) => t.name === 'mikrotik_plan_cis_remediation');
     const applyChange = MUTATION_TOOLS.find((t) => t.name === 'mikrotik_apply_planned_change');
@@ -51,13 +51,13 @@ describe('Documentation, Governance & Constants Parity (CONS-32, CONS-35, CONS-4
     expect(applyProps.safemode_seconds?.minimum).toBe(10);
     expect(applyProps.safemode_seconds?.maximum).toBe(300);
 
-    expect(TOOLSET_PROFILES.full.size).toBe(29);
-    expect(TOOLSET_PROFILES['noc-l1'].size).toBe(17);
-    expect(TOOLSET_PROFILES['isp-bras'].size).toBe(21);
+    expect(TOOLSET_PROFILES.full.size).toBe(30);
+    expect(TOOLSET_PROFILES['noc-l1'].size).toBe(18);
+    expect(TOOLSET_PROFILES['isp-bras'].size).toBe(22);
     expect(TOOLSET_PROFILES['isp-bras'].has('mikrotik_inspect_routing_bgp_ospf')).toBe(false);
     expect(TOOLSET_PROFILES['isp-bras'].has('mikrotik_plan_network_change')).toBe(true);
-    expect(TOOLSET_PROFILES['core-routing'].size).toBe(22);
-    expect(TOOLSET_PROFILES['secops-audit'].size).toBe(14);
+    expect(TOOLSET_PROFILES['core-routing'].size).toBe(23);
+    expect(TOOLSET_PROFILES['secops-audit'].size).toBe(15);
 
     for (const docPath of ['docs/TOOLS_REFERENCE.md', 'docs/TOOLS_REFERENCE.es.md']) {
       const content = readRepoFile(docPath);
@@ -68,10 +68,10 @@ describe('Documentation, Governance & Constants Parity (CONS-32, CONS-35, CONS-4
       expect(content).toContain('strict_schema_validation');
       expect(content).toContain('[10..300]');
       expect(content).not.toContain('[30..300]');
-      expect(content).toContain('**17**');
-      expect(content).toContain('**21**');
+      expect(content).toContain('**18**');
       expect(content).toContain('**22**');
-      expect(content).toContain('**14**');
+      expect(content).toContain('**23**');
+      expect(content).toContain('**15**');
     }
   });
 
@@ -162,7 +162,7 @@ describe('Documentation, Governance & Constants Parity (CONS-32, CONS-35, CONS-4
         .split('\n')
         .filter((l) => /^#### /.test(l)).length;
     expect(countH4('docs/TOOLS_REFERENCE.es.md')).toBe(countH4('docs/TOOLS_REFERENCE.md'));
-    expect(countH4('docs/TOOLS_REFERENCE.es.md')).toBe(29);
+    expect(countH4('docs/TOOLS_REFERENCE.es.md')).toBe(30);
 
     // MIKROTIK_ALLOW_SYMLINKS documented in server.json and .env.example
     expect(readRepoFile('server.json')).toContain('MIKROTIK_ALLOW_SYMLINKS');

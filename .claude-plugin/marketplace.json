@@ -8,8 +8,8 @@
   "plugins": [
     {
       "name": "mcp-mikrotik-rest",
-      "version": "3.0.1",
-      "description": "Zero-trust standalone MCP server & NOC operator skill for MikroTik RouterOS v7.13+ fleets via HTTPS REST API (29 tools, multi-step Safe Mode 60s, RBAC/JWT, SARIF/RoSGrid).",
+      "version": "3.1.0",
+      "description": "Zero-trust standalone MCP server & NOC operator skill for MikroTik RouterOS v7.13+ fleets via HTTPS REST API (30 tools, multi-step Safe Mode 60s, mTLS, RBAC/JWT/JWKS, SARIF/RoSGrid).",
       "author": {
         "name": "Tecno Consultores"
       },

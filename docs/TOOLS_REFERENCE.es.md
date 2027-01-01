@@ -1,14 +1,14 @@
-# Referencia Completa de la Superficie MCP (29 Tools, 9/10 Prompts SOP, 5/6 Resources y 9 Comandos CLI)
+# Referencia Completa de la Superficie MCP (30 Tools, 9/10 Prompts SOP, 5/6 Resources y 9 Comandos CLI)
 
 > [English](TOOLS_REFERENCE.md) | **Español** · [Volver al README](../README.es.md)
 
-`@sinfallas/mcp-mikrotik-rest` implementa **Model Context Protocol (MCP `2025-03-26` + extensiones `2026`)** sobre `@modelcontextprotocol/sdk`. Cada una de las **29 herramientas** devuelve cargas duales `content` (texto JSON redactado) y `structuredContent`, declara **`outputSchema`** JSON Schema estricto y **`annotations`** MCP explícitas (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), y valida parámetros estrictamente (JSON-RPC `-32602` ante tipos inválidos, booleanos en texto como `"false"`, `NaN`/`Infinity`, decimales donde se exige entero o bytes NUL `\x00`).
+`@sinfallas/mcp-mikrotik-rest` implementa **Model Context Protocol (MCP `2025-03-26` + extensiones `2026`)** sobre `@modelcontextprotocol/sdk`. Cada una de las **30 herramientas** devuelve cargas duales `content` (texto JSON redactado) y `structuredContent`, declara **`outputSchema`** JSON Schema estricto y **`annotations`** MCP explícitas (`readOnlyHint`, `destructiveHint`, `idempotentHint`, `openWorldHint`), y valida parámetros estrictamente (JSON-RPC `-32602` ante tipos inválidos, booleanos en texto como `"false"`, `NaN`/`Infinity`, decimales donde se exige entero o bytes NUL `\x00`).
 
 ---
 
-## 1. Herramientas Solo-Lectura (25 — Siempre Habilitadas, Filtrables por Perfil)
+## 1. Herramientas Solo-Lectura (26 — Siempre Habilitadas, Filtrables por Perfil)
 
-### 1.1 Inventario, Salud, Capa 1/2 y Topología (6 Tools)
+### 1.1 Inventario, Salud, Capa 1/2 y Topología (7 Tools)
 
 #### 1. `mikrotik_list_routers`
 
@@ -42,6 +42,12 @@
 - **Parámetros:** `router_ids: string[]`, `channel?: "stable" | "long-term" | "testing" | "development"`, `safety_stop_threshold_percent?: number [0.1..100]`, `check_for_updates?: boolean (defecto false)`
 - **Comportamiento:** Planificador pasivo de actualizaciones en oleadas DAG inversas (`GET /rest/system/package/update` + topología L2/PoE -> hojas PoE primero, switches PoE/core al final; jamás reinicia). Los switches con carga PoE activa o desconocida se promueven a la oleada final en `unknown_poe_load_parents` con advertencias explícitas. Si `check_for_updates === true`, exige el doble candado de escritura en cada router antes de invocar `check-for-updates`.
 
+#### 6b. `mikrotik_plan_maintenance_waves`
+
+- **Anotaciones:** `readOnlyHint: true`, `destructiveHint: false`, `idempotentHint: true`, `openWorldHint: false`
+- **Parámetros:** `router_ids: string[]`, `dependencies?: { router_id: string, depends_on: string }[]`, `window_start_utc: string`, `window_duration_minutes: int [5..1440]`, `max_parallel_per_wave?: int [1..20]`, `estimated_minutes_per_wave?: int [1..120]`, `telemetry_gates?: { max_cpu_pct?, min_free_memory_pct?, require_bgp_sessions_established?, max_interface_errors? }`
+- **Comportamiento:** Calcula oleadas acíclicas de mantenimiento multi-router dentro de una ventana UTC programada, sondeando compuertas de telemetría previas al cambio (`/system/resource`, opcional `/routing/bgp/session` y contadores de errores `/interface`) y emitiendo `READY | BLOCKED_BY_TELEMETRY | WINDOW_EXCEEDED` con criterios de aborto post-cambio (estrictamente solo-lectura).
+
 ---
 
 ### 1.2 Consulta Universal Zero-Trust, Esquemas, RouterOS Moderno v7 y Routing (9 Tools)
@@ -58,7 +64,7 @@
 
 #### 9. `mikrotik_inspect_modern_v7`
 
-- **Parámetros:** `router_id: string`, `domain: "certificates" | "wireguard_vpn" | "ipsec_ikev2" | "containers" | "netwatch_v7" | "bgp_evpn_rpki"`, `stale_handshake_seconds?: int (defecto 180)`
+- **Parámetros:** `router_id: string`, `domain: "certificates" | "wireguard_vpn" | "ipsec_ikev2" | "containers" | "netwatch_v7" | "bgp_evpn_rpki" | "doh" | "vrf" | "ipv6_nd"`, `stale_handshake_seconds?: int (defecto 180)`
 - **Comportamiento:** Auditoría profunda solo-lectura de subsistemas modernos RouterOS `v7.13–v7.25+`:
   - `certificates`: ciclo de vida TLS `/certificate` (`WARN < 30d`, `CRITICAL < 7d`/expirado, RSA `< 2048` bits, usos `www-ssl`/`api-ssl`/`ipsec`/`acme`, cero claves privadas vía `.proplist` estricto).
   - `wireguard_vpn`: inventario de interfaces activas y peers (omitiendo interfaces deshabilitadas), handshakes estancados (`> stale_handshake_seconds`) y CIDRs `allowed-address` solapados (redactando claves).
@@ -66,6 +72,9 @@
   - `containers`: auditoría de estado/configuración/montajes de `/container` (sin tocar jamás `/container/envs`).
   - `netwatch_v7`: tipos de sonda `/tool/netwatch` (`icmp`, `http-get`, `https-get`, `tcp-conn`, `dns`, `simple`) y alertas caídas.
   - `bgp_evpn_rpki`: instancias/VPNs BGP EVPN y sesiones/estado de validación RPKI (`/routing/rpki/session`).
+  - `doh`: verificación TLS DNS-over-HTTPS en `/ip/dns` (`verify-doh-cert`), esquema HTTPS obligatorio e higiene de `allow-remote-requests`.
+  - `vrf`: asignación completa de interfaces en `/ip/vrf` y detección de tablas FIB personalizadas huérfanas en `/routing/table`.
+  - `ipv6_nd`: higiene SLAAC/RDNSS, `ra-lifetime` y banderas `autonomous`/`on-link` en `/ipv6/nd` y `/ipv6/nd/prefix`.
   - Degrada limpiamente con `status: "UNSUPPORTED_ON_HARDWARE"` cuando no están instalados los paquetes opcionales.
 
 #### 10. `mikrotik_inspect_routing_bgp_ospf`
@@ -219,13 +228,13 @@ Deshabilitadas y ocultas de `tools/list` salvo que `MIKROTIK_ENABLE_MUTATIONS=tr
 
 Configura `MIKROTIK_TOOLSET_PROFILE` globalmente (defecto `full`) o por principal HTTP RBAC (`toolset_profile` en `MCP_HTTP_SCOPED_TOKENS_FILE` / claim JWT):
 
-| Perfil         | Rol Operativo             | Alcance de Herramientas (Membresía Exacta en `src/mcp/toolProfiles.ts`)                                                                                                                                                                                                                                                                                                                                               |
-| -------------- | ------------------------- | --------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
-| `full`         | Admin NOC / NetOps Senior | Las **29** tools (25 solo-lectura + 4 de mutación opt-in si el doble candado y los scopes lo permiten).                                                                                                                                                                                                                                                                                                               |
-| `noc-l1`       | Triaje NOC Nivel 1        | **17** tools solo-lectura: `list_routers`, `get_router_health`, `check_sfp_optical_ddm`, `inspect_interfaces_and_l1`, `get_l2_topology`, `plan_poe_aware_upgrade`, `query_readonly`, `run_live_diagnostic`, `run_360_diagnostics`, `profile_router_performance`, `detect_traffic_anomalies`, `get_router_logs`, `router_triage_snapshot`, `inspect_menu_schema`, `inspect_modern_v7`, `search_docs`, `get_doc_topic`. |
-| `isp-bras`     | Operación ISP / BRAS      | **21** tools: las 17 de `noc-l1` + `inspect_isp_services` + opt-in `reconnect_pppoe_session`, `plan_network_change`, `apply_planned_change` (sin herramientas BGP/OSPF/Looking Glass).                                                                                                                                                                                                                                |
-| `core-routing` | Routing Core / Backbone   | **22** tools: inventario, salud, SFP DDM, L1/L2, planificador PoE, `query_readonly`, `inspect_routing_bgp_ospf`, `query_bgp_looking_glass`, `inspect_routing_deep`, sondas live/360°, rendimiento, logs, triage, `diff_config`, esquemas, `modern_v7`, docs + opt-in `plan_network_change`, `apply_planned_change`.                                                                                                   |
-| `secops-audit` | Auditoría SecOps          | **14** tools: `list_routers`, `get_router_health`, `query_readonly`, `get_router_logs`, `run_cis_audit`, `check_fleet_cves`, `diff_config`, `export_compliance_sarif`, `inspect_menu_schema`, `inspect_modern_v7`, `search_docs`, `get_doc_topic` + opt-in `plan_cis_remediation`, `apply_planned_change`.                                                                                                            |
+| Perfil         | Rol Operativo             | Alcance de Herramientas (Membresía Exacta en `src/mcp/toolProfiles.ts`)                                                                                                                                                                                                                                                                                                                                                                         |
+| -------------- | ------------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------------- |
+| `full`         | Admin NOC / NetOps Senior | Las **30** tools (26 solo-lectura + 4 de mutación opt-in si el doble candado y los scopes lo permiten).                                                                                                                                                                                                                                                                                                                                         |
+| `noc-l1`       | Triaje NOC Nivel 1        | **18** tools solo-lectura: `list_routers`, `get_router_health`, `check_sfp_optical_ddm`, `inspect_interfaces_and_l1`, `get_l2_topology`, `plan_poe_aware_upgrade`, `plan_maintenance_waves`, `query_readonly`, `run_live_diagnostic`, `run_360_diagnostics`, `profile_router_performance`, `detect_traffic_anomalies`, `get_router_logs`, `router_triage_snapshot`, `inspect_menu_schema`, `inspect_modern_v7`, `search_docs`, `get_doc_topic`. |
+| `isp-bras`     | Operación ISP / BRAS      | **22** tools: las 18 de `noc-l1` + `inspect_isp_services` + opt-in `reconnect_pppoe_session`, `plan_network_change`, `apply_planned_change` (sin herramientas BGP/OSPF/Looking Glass).                                                                                                                                                                                                                                                          |
+| `core-routing` | Routing Core / Backbone   | **23** tools: inventario, salud, SFP DDM, L1/L2, planificador PoE y oleadas de mantenimiento, `query_readonly`, `inspect_routing_bgp_ospf`, `query_bgp_looking_glass`, `inspect_routing_deep`, sondas live/360°, rendimiento, logs, triage, `diff_config`, esquemas, `modern_v7`, docs + opt-in `plan_network_change`, `apply_planned_change`.                                                                                                  |
+| `secops-audit` | Auditoría SecOps          | **15** tools: `list_routers`, `get_router_health`, `query_readonly`, `get_router_logs`, `run_cis_audit`, `check_fleet_cves`, `diff_config`, `export_compliance_sarif`, `inspect_menu_schema`, `inspect_modern_v7`, `plan_maintenance_waves`, `search_docs`, `get_doc_topic` + opt-in `plan_cis_remediation`, `apply_planned_change`.                                                                                                            |
 
 ---
 

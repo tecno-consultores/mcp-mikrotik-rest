@@ -82,6 +82,7 @@ export const TOOL_ANNOTATIONS: Readonly<Record<string, ToolAnnotations>> = Objec
     openWorldHint: false,
   }),
   mikrotik_plan_poe_aware_upgrade: CONDITIONAL_MUTATE_OPEN_WORLD,
+  mikrotik_plan_maintenance_waves: RO_LOCAL,
   mikrotik_plan_cis_remediation: Object.freeze({
     readOnlyHint: false,
     destructiveHint: false,

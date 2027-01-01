@@ -337,8 +337,8 @@ describe('TLS Certificate Lifecycle & Modern RouterOS v7 Inspector', () => {
     });
   });
 
-  describe('inspectModernRouterOsV7 across all 6 domains', () => {
-    it('exports the exact 6 RouterOS v7 domains', () => {
+  describe('inspectModernRouterOsV7 across all 9 domains', () => {
+    it('exports the exact 9 RouterOS v7 domains', () => {
       expect(MODERN_V7_DOMAINS).toEqual([
         'certificates',
         'wireguard_vpn',
@@ -346,6 +346,9 @@ describe('TLS Certificate Lifecycle & Modern RouterOS v7 Inspector', () => {
         'containers',
         'netwatch_v7',
         'bgp_evpn_rpki',
+        'doh',
+        'vrf',
+        'ipv6_nd',
       ]);
     });
 

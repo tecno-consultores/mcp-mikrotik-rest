@@ -6,7 +6,7 @@
         "standard": "QA-11X v3.30",
         "tier": "enterprise",
         "package": "@sinfallas/mcp-mikrotik-rest",
-        "version": "3.0.1",
+        "version": "3.1.0",
         "topology": "zero-infra-standalone",
         "owner": "Tecno Consultores"
       }
@@ -24,7 +24,7 @@
       "unique-id": "mcp-mikrotik-rest-server",
       "node-type": "service",
       "name": "MCP MikroTik REST Server",
-      "description": "Standalone zero-trust Node.js/TypeScript MCP 2026 server exposing 29 tools (25 read-only + 4 opt-in mutation, all with outputSchema & annotations), 10 SOP prompts (9 RO / 10 RW), 6 mikrotik:// resources (5 RO / 6 RW including anti-XSS mikrotik://ui/* widgets and mikrotik://mutation/blueprints), and 9 CLI commands (+ export-compliance) with multi-step Safe Mode 60s, circuit breakers, /console/inspect pre-flight validation, RBAC/JWT, and opt-in zero-secret OTLP.",
+      "description": "Standalone zero-trust Node.js/TypeScript MCP 2026 server exposing 30 tools (26 read-only + 4 opt-in mutation, all with outputSchema & annotations), 10 SOP prompts (9 RO / 10 RW), 6 mikrotik:// resources (5 RO / 6 RW including anti-XSS mikrotik://ui/* widgets and mikrotik://mutation/blueprints), and 9 CLI commands (+ export-compliance) with multi-step Safe Mode 60s, circuit breakers, /console/inspect pre-flight validation, RouterOS REST mTLS, RBAC/JWT/JWKS dynamic key rotation, maintenance wave orchestration, and opt-in zero-secret OTLP.",
       "interfaces": [
         { "unique-id": "mcp-stdio-jsonrpc" },
         { "unique-id": "mcp-http-streamable" },

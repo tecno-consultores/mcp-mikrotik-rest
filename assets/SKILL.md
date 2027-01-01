@@ -1,9 +1,9 @@
 ---
 name: mikrotik-noc-operator
-description: Zero-trust NOC operator runbook for MikroTik RouterOS v7.13+ fleets via @sinfallas/mcp-mikrotik-rest HTTPS REST MCP server (29 tools: 25 RO + 4 Mut, 9/10 SOPs, 5/6 resources, 9 blueprints, 9 CLI commands, multi-step Safe Mode 60s).
+description: Zero-trust NOC operator runbook for MikroTik RouterOS v7.13+ fleets via @sinfallas/mcp-mikrotik-rest HTTPS REST MCP server (30 tools: 26 RO + 4 Mut, 9/10 SOPs, 5/6 resources, 9 blueprints, 9 CLI commands, mTLS, JWKS/OIDC, multi-step Safe Mode 60s).
 ---
 
-# MikroTik RouterOS v7 NOC Operator Skill (`@sinfallas/mcp-mikrotik-rest` v3.0.0)
+# MikroTik RouterOS v7 NOC Operator Skill (`@sinfallas/mcp-mikrotik-rest` v3.1.0)
 
 ## 1. Zero-Trust Operating Principles
 
@@ -17,7 +17,7 @@ description: Zero-trust NOC operator runbook for MikroTik RouterOS v7.13+ fleets
 
 1. **Discover Fleet:** Run `mikrotik_list_routers` (or read `mikrotik://fleet/inventory`) to inspect `router_id`, role, firmware, reachability, and `circuit_breaker` state.
 2. **One-Call Snapshot:** Run `mikrotik_router_triage_snapshot` for immediate CPU, L1 anomalies, BGP/OSPF/BFD counts, Conntrack utilization, QoS drops, synthesized `alerts[]`, and critical logs.
-3. **Health & TLS Certificates:** Run `mikrotik_get_router_health` (includes TLS `/certificate` expiry summary `WARN < 30d` / `CRITICAL < 7d`) and `mikrotik_inspect_modern_v7` (`certificates`, `wireguard_vpn`, `ipsec_ikev2`, `containers`, `netwatch_v7`, `bgp_evpn_rpki`).
+3. **Health & TLS Certificates:** Run `mikrotik_get_router_health` (includes TLS `/certificate` expiry summary `WARN < 30d` / `CRITICAL < 7d`) and `mikrotik_inspect_modern_v7` (`certificates`, `wireguard_vpn`, `ipsec_ikev2`, `containers`, `netwatch_v7`, `bgp_evpn_rpki`, `doh`, `vrf`, `ipv6_nd`).
 4. **Layer 1 & Optics:** Run `mikrotik_inspect_interfaces_and_l1` (`only_anomalies=true`) and `mikrotik_check_sfp_optical_ddm` (`OPTIMAL | WARNING | CRITICAL | NO_SIGNAL`).
 5. **Layer 2 & PoE Topology:** Run `mikrotik_get_l2_topology`, read `mikrotik://fleet/topology/l2`, render the WCAG 2.1 AA widget `mikrotik://ui/topology-l2`, or plan read-only firmware waves via `mikrotik_plan_poe_aware_upgrade` (promotes `unknown_poe_load_parents` to the final wave with warnings; never reboots).
 6. **Layer 3 Routing & Path Probes:**
@@ -53,9 +53,9 @@ When mutations are authorized:
 4. **Apply Safely:** Execute `mikrotik_apply_planned_change` (`safemode_seconds: 10..300`, default `60`). Arms router-clock `/system/scheduler` (`policy="read,write,policy,test"`), executes all steps (with active LIFO REST compensation on HTTP `4xx`), verifies `/rest/system/identity` + optional `verify_ping_target`, and disarms on success—or reports `SAFE_MODE_ALREADY_REVERTED` / `SAFE_MODE_ROLLBACK_TRIGGERED` on timeout/outage.
 5. **Targeted Operations:** Preview `mikrotik_reconnect_pppoe_session(..., confirm=false)` before `confirm=true`.
 
-## 5. Complete 29-Tool, 9/10-SOP, 5/6-Resource & 9-CLI Index
+## 5. Complete 30-Tool, 9/10-SOP, 5/6-Resource & 9-CLI Index
 
-- **Read-Only Tools (25 — all with strict `outputSchema`, `outputValidator` & `annotations`):** `mikrotik_list_routers`, `mikrotik_get_router_health`, `mikrotik_check_sfp_optical_ddm`, `mikrotik_inspect_interfaces_and_l1`, `mikrotik_get_l2_topology`, `mikrotik_plan_poe_aware_upgrade`, `mikrotik_query_readonly`, `mikrotik_inspect_menu_schema`, `mikrotik_inspect_modern_v7`, `mikrotik_inspect_routing_bgp_ospf`, `mikrotik_query_bgp_looking_glass`, `mikrotik_inspect_routing_deep`, `mikrotik_run_live_diagnostic`, `mikrotik_run_360_diagnostics`, `mikrotik_profile_router_performance`, `mikrotik_detect_traffic_anomalies`, `mikrotik_inspect_isp_services`, `mikrotik_get_router_logs`, `mikrotik_run_cis_audit`, `mikrotik_check_fleet_cves`, `mikrotik_export_compliance_sarif`, `mikrotik_router_triage_snapshot`, `mikrotik_diff_config`, `mikrotik_search_docs`, `mikrotik_get_doc_topic`.
+- **Read-Only Tools (26 — all with strict `outputSchema`, `outputValidator` & `annotations`):** `mikrotik_list_routers`, `mikrotik_get_router_health`, `mikrotik_check_sfp_optical_ddm`, `mikrotik_inspect_interfaces_and_l1`, `mikrotik_get_l2_topology`, `mikrotik_plan_poe_aware_upgrade`, `mikrotik_plan_maintenance_waves`, `mikrotik_query_readonly`, `mikrotik_inspect_menu_schema`, `mikrotik_inspect_modern_v7`, `mikrotik_inspect_routing_bgp_ospf`, `mikrotik_query_bgp_looking_glass`, `mikrotik_inspect_routing_deep`, `mikrotik_run_live_diagnostic`, `mikrotik_run_360_diagnostics`, `mikrotik_profile_router_performance`, `mikrotik_detect_traffic_anomalies`, `mikrotik_inspect_isp_services`, `mikrotik_get_router_logs`, `mikrotik_run_cis_audit`, `mikrotik_check_fleet_cves`, `mikrotik_export_compliance_sarif`, `mikrotik_router_triage_snapshot`, `mikrotik_diff_config`, `mikrotik_search_docs`, `mikrotik_get_doc_topic`.
 - **Guarded Mutation Tools (4):** `mikrotik_plan_network_change`, `mikrotik_apply_planned_change`, `mikrotik_plan_cis_remediation`, `mikrotik_reconnect_pppoe_session`.
 - **SOP Prompts (9 RO / 10 RW):** `sop_router_health_and_triage`, `sop_wan_routing_bgp_ospf_instability`, `sop_security_cis_audit_and_drift`, `sop_topology_l2_and_poe_upgrade_plan`, `sop_cve_and_log_incident_response`, `sop_mikrotik_docs_grounding`, `sop_cpu_saturation_triage`, `sop_cgnat_conntrack_exhaustion`, `sop_radius_pppoe_and_mpls_diagnostics`, plus opt-in `sop_safe_change_plan_and_safemode` (RW only).
 - **Resources (5 RO / 6 RW):** `mikrotik://skill/noc-operator`, `mikrotik://fleet/inventory`, `mikrotik://fleet/topology/l2`, `mikrotik://ui/topology-l2`, `mikrotik://ui/cis-scorecard`, plus opt-in `mikrotik://mutation/blueprints` (RW only).

@@ -69,7 +69,7 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
     try {
       const toolsRes = await client.listTools();
-      expect(toolsRes.tools).toHaveLength(25);
+      expect(toolsRes.tools).toHaveLength(26);
       const conditionalMutateTools = new Set([
         'mikrotik_diff_config',
         'mikrotik_export_compliance_sarif',
@@ -207,7 +207,7 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
     await Promise.all([server.connect(serverTransport), client.connect(clientTransport)]);
     try {
       const toolsRes = await client.listTools();
-      expect(toolsRes.tools).toHaveLength(29);
+      expect(toolsRes.tools).toHaveLength(30);
 
       const planRes = await client.callTool({
         name: 'mikrotik_plan_network_change',
@@ -409,7 +409,7 @@ describe('MCP SDK Contract, Real stdio Process & Stateless HTTP E2E', () => {
       expect(rpcRes.headers.get('x-content-type-options')).toBe('nosniff');
       expect(rpcRes.headers.get('x-frame-options')).toBe('DENY');
       const rpcJson = (await rpcRes.json()) as { result?: { tools?: unknown[] } };
-      expect(rpcJson.result?.tools).toHaveLength(25);
+      expect(rpcJson.result?.tools).toHaveLength(26);
 
       // Verify audit log written and contains no Bearer token
       const auditContent = fs.readFileSync(auditFile, 'utf8');

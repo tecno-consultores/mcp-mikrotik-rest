@@ -34,6 +34,8 @@ export interface RouterMetadata {
   readonly tls_mode: 'ca_bundle' | 'tofu_pin' | 'system_ca' | 'insecure_lab';
   readonly tls_fingerprint_sha256?: string;
   readonly ca_cert_path?: string;
+  readonly tls_client_cert_path?: string;
+  readonly tls_client_key_path?: string;
   readonly allow_insecure_tls: boolean;
   readonly golden_rsc_path?: string;
   readonly allow_writes: boolean;
@@ -68,6 +70,8 @@ const INVENTORY_ENTRY_SCHEMA = z
     tags: z.array(z.string().min(1).max(64)).default([]),
     tls_fingerprint_sha256: z.string().optional(),
     ca_cert_path: z.string().optional(),
+    tls_client_cert_path: z.string().optional(),
+    tls_client_key_path: z.string().optional(),
     allow_insecure_tls: z.boolean().default(false),
     golden_rsc_path: z.string().optional(),
     allow_writes: z.boolean().default(false),
@@ -159,12 +163,26 @@ function normalizeOptionalInventoryPath(
   return trimmed ? expandLeadingTilde(trimmed, resolveInventoryHomeDir(env)) : undefined;
 }
 
+function assertPairedMtlsPaths(
+  clientCertPath: string | undefined,
+  clientKeyPath: string | undefined,
+  label: string
+): void {
+  if ((clientCertPath !== undefined) !== (clientKeyPath !== undefined)) {
+    throw new ConfigValidationError(
+      `Mutual TLS for ${label} requires both tls_client_cert_path and tls_client_key_path.`
+    );
+  }
+}
+
 function extractOptionalTlsAndGolden(
   entry: ParsedInventoryEntry,
   env: NodeJS.ProcessEnv
 ): {
   readonly fingerprint?: string;
   readonly caCertPath?: string;
+  readonly clientCertPath?: string;
+  readonly clientKeyPath?: string;
   readonly goldenPath?: string;
 } {
   const rawFp = entry.tls_fingerprint_sha256?.trim();
@@ -176,6 +194,17 @@ function extractOptionalTlsAndGolden(
     `${entry.router_id}.ca_cert_path`,
     env
   );
+  const clientCertPath = normalizeOptionalInventoryPath(
+    entry.tls_client_cert_path,
+    `${entry.router_id}.tls_client_cert_path`,
+    env
+  );
+  const clientKeyPath = normalizeOptionalInventoryPath(
+    entry.tls_client_key_path,
+    `${entry.router_id}.tls_client_key_path`,
+    env
+  );
+  assertPairedMtlsPaths(clientCertPath, clientKeyPath, `router '${entry.router_id}'`);
   const goldenPath = normalizeOptionalInventoryPath(
     entry.golden_rsc_path,
     `${entry.router_id}.golden_rsc_path`,
@@ -184,6 +213,8 @@ function extractOptionalTlsAndGolden(
   return {
     ...optionalField('fingerprint', fingerprint),
     ...optionalField('caCertPath', caCertPath),
+    ...optionalField('clientCertPath', clientCertPath),
+    ...optionalField('clientKeyPath', clientKeyPath),
     ...optionalField('goldenPath', goldenPath),
   };
 }
@@ -207,6 +238,8 @@ function buildMetadataFromEntry(
     tls_mode: resolveTlsMode(extra.fingerprint, extra.caCertPath, entry.allow_insecure_tls),
     ...optionalField('tls_fingerprint_sha256', extra.fingerprint),
     ...optionalField('ca_cert_path', extra.caCertPath),
+    ...optionalField('tls_client_cert_path', extra.clientCertPath),
+    ...optionalField('tls_client_key_path', extra.clientKeyPath),
     allow_insecure_tls: entry.allow_insecure_tls,
     ...optionalField('golden_rsc_path', extra.goldenPath),
     allow_writes: entry.allow_writes,
@@ -298,6 +331,8 @@ function resolveSingleRouterId(env: NodeJS.ProcessEnv): string {
 function resolveSingleTlsOptions(env: NodeJS.ProcessEnv): {
   readonly fingerprint?: string;
   readonly caCertPath?: string;
+  readonly clientCertPath?: string;
+  readonly clientKeyPath?: string;
   readonly allowInsecure: boolean;
 } {
   const rawFp = env.MIKROTIK_TLS_FINGERPRINT_SHA256?.trim();
@@ -309,6 +344,17 @@ function resolveSingleTlsOptions(env: NodeJS.ProcessEnv): {
     'MIKROTIK_CA_CERT_PATH',
     env
   );
+  const clientCertPath = normalizeOptionalInventoryPath(
+    env.MIKROTIK_TLS_CLIENT_CERT_FILE,
+    'MIKROTIK_TLS_CLIENT_CERT_FILE',
+    env
+  );
+  const clientKeyPath = normalizeOptionalInventoryPath(
+    env.MIKROTIK_TLS_CLIENT_KEY_FILE,
+    'MIKROTIK_TLS_CLIENT_KEY_FILE',
+    env
+  );
+  assertPairedMtlsPaths(clientCertPath, clientKeyPath, 'MIKROTIK_TLS_CLIENT_*');
   const allowInsecure = parseStrictEnvBoolean(
     env.MIKROTIK_ALLOW_INSECURE_TLS,
     false,
@@ -317,6 +363,8 @@ function resolveSingleTlsOptions(env: NodeJS.ProcessEnv): {
   return {
     ...optionalField('fingerprint', fingerprint),
     ...optionalField('caCertPath', caCertPath),
+    ...optionalField('clientCertPath', clientCertPath),
+    ...optionalField('clientKeyPath', clientKeyPath),
     allowInsecure,
   };
 }
@@ -351,6 +399,8 @@ function buildSingleRouterResult(
     tls_mode: resolveTlsMode(tlsOpts.fingerprint, tlsOpts.caCertPath, tlsOpts.allowInsecure),
     ...optionalField('tls_fingerprint_sha256', tlsOpts.fingerprint),
     ...optionalField('ca_cert_path', tlsOpts.caCertPath),
+    ...optionalField('tls_client_cert_path', tlsOpts.clientCertPath),
+    ...optionalField('tls_client_key_path', tlsOpts.clientKeyPath),
     allow_insecure_tls: tlsOpts.allowInsecure,
     allow_writes: input.enableMutations,
   };

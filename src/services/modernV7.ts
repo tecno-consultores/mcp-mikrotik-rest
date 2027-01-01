@@ -15,6 +15,9 @@ export const MODERN_V7_DOMAINS = [
   'containers',
   'netwatch_v7',
   'bgp_evpn_rpki',
+  'doh',
+  'vrf',
+  'ipv6_nd',
 ] as const;
 
 export type ModernV7Domain = (typeof MODERN_V7_DOMAINS)[number];
@@ -993,6 +996,239 @@ async function inspectBgpEvpnRpkiDomain(ctx: InspectionContext): Promise<ModernV
   };
 }
 
+function evaluateDohSettings(dnsData: Record<string, unknown>): Record<string, unknown>[] {
+  const dohUrl = readOptionalString(dnsData, 'use-doh-server');
+  if (dohUrl === null) {
+    return [];
+  }
+  const findings: Record<string, unknown>[] = [];
+  if (!dohUrl.toLowerCase().startsWith('https://')) {
+    findings.push({
+      severity: 'HIGH',
+      code: 'DOH_NON_HTTPS_URL',
+      message: 'Configured use-doh-server does not use HTTPS scheme.',
+    });
+  }
+  if (!parseRouterOsBool(dnsData['verify-doh-cert'])) {
+    findings.push({
+      severity: 'HIGH',
+      code: 'DOH_CERT_VERIFICATION_DISABLED',
+      message: 'DNS-over-HTTPS is enabled with verify-doh-cert=false (vulnerable to MITM).',
+    });
+  }
+  if (parseRouterOsBool(dnsData['allow-remote-requests'])) {
+    findings.push({
+      severity: 'LOW',
+      code: 'DOH_REMOTE_REQUESTS_ENABLED',
+      message: 'allow-remote-requests=true with DoH; ensure WAN UDP/TCP 53 is firewalled.',
+    });
+  }
+  return findings;
+}
+
+async function inspectDohDomain(ctx: InspectionContext): Promise<ModernV7InspectionResult> {
+  const dnsRes = await getOptionalSingleton(ctx.client, 'ip/dns');
+  if (!dnsRes.supported || dnsRes.data === null) {
+    return buildUnsupportedResult(
+      ctx,
+      'doh',
+      'RouterOS /ip/dns endpoint is not supported on this hardware or version.'
+    );
+  }
+  const dohUrl = readOptionalString(dnsRes.data, 'use-doh-server');
+  const verifyCert = parseRouterOsBool(dnsRes.data['verify-doh-cert']);
+  const findings = evaluateDohSettings(dnsRes.data);
+  return {
+    status: 'OK',
+    router_id: ctx.routerId,
+    domain: 'doh',
+    inspected_at: ctx.inspectedAt,
+    summary: {
+      doh_enabled: dohUrl !== null,
+      verify_doh_cert: verifyCert,
+      allow_remote_requests: parseRouterOsBool(dnsRes.data['allow-remote-requests']),
+      finding_count: findings.length,
+    },
+    findings,
+    data: { dns: redactSecrets(dnsRes.data) },
+  };
+}
+
+function evaluateVrfEntry(row: Record<string, unknown>): Record<string, unknown> | null {
+  if (parseRouterOsBool(row.disabled)) {
+    return null;
+  }
+  const name = resolveResourceName(row, 'name', '.id', 'unnamed-vrf');
+  const ifaces = readOptionalString(row, 'interfaces');
+  if (ifaces === null) {
+    return {
+      severity: 'MEDIUM',
+      code: 'VRF_NO_INTERFACES',
+      vrf: name,
+      message: `Enabled VRF '${name}' has no member interfaces assigned.`,
+    };
+  }
+  return null;
+}
+
+function isCustomOrphanTableName(
+  name: string | null,
+  vrfNames: ReadonlySet<string>
+): name is string {
+  return name !== null && name !== 'main' && !vrfNames.has(name);
+}
+
+function buildOrphanTableFinding(
+  row: Record<string, unknown>,
+  vrfNames: ReadonlySet<string>
+): Record<string, unknown> | null {
+  if (parseRouterOsBool(row.disabled) || parseRouterOsBool(row.dynamic)) {
+    return null;
+  }
+  const name = readOptionalString(row, 'name');
+  if (!isCustomOrphanTableName(name, vrfNames)) {
+    return null;
+  }
+  return {
+    severity: 'LOW',
+    code: 'ROUTING_TABLE_UNREFERENCED_BY_VRF',
+    table: name,
+    message: `Custom routing table '${name}' is not referenced by an active VRF.`,
+  };
+}
+
+function findOrphanCustomTables(
+  tables: readonly Record<string, unknown>[],
+  vrfNames: ReadonlySet<string>
+): Record<string, unknown>[] {
+  return tables
+    .map((row) => buildOrphanTableFinding(row, vrfNames))
+    .filter((item): item is Record<string, unknown> => item !== null);
+}
+
+async function inspectVrfDomain(ctx: InspectionContext): Promise<ModernV7InspectionResult> {
+  const [vrfs, tables] = await Promise.all([
+    printOptionalTable(ctx.client, 'ip/vrf'),
+    printOptionalTable(ctx.client, 'routing/table'),
+  ]);
+  if (!vrfs.supported && !tables.supported) {
+    return buildUnsupportedResult(
+      ctx,
+      'vrf',
+      'RouterOS VRF and routing/table endpoints are not supported on this hardware or version.'
+    );
+  }
+  const vrfNames = new Set(
+    vrfs.rows.map((r) => readOptionalString(r, 'name')).filter((n): n is string => n !== null)
+  );
+  const vrfFindings = vrfs.rows
+    .map(evaluateVrfEntry)
+    .filter((item): item is Record<string, unknown> => item !== null);
+  const findings = [...vrfFindings, ...findOrphanCustomTables(tables.rows, vrfNames)];
+  return {
+    status: 'OK',
+    router_id: ctx.routerId,
+    domain: 'vrf',
+    inspected_at: ctx.inspectedAt,
+    summary: {
+      vrf_supported: vrfs.supported,
+      vrf_count: vrfs.rows.length,
+      routing_table_count: tables.rows.length,
+      finding_count: findings.length,
+    },
+    findings,
+    data: {
+      vrfs: { supported: vrfs.supported, entries: redactSecrets(vrfs.rows) },
+      routing_tables: { supported: tables.supported, entries: redactSecrets(tables.rows) },
+    },
+  };
+}
+
+function hasSlaacWithoutDns(row: Record<string, unknown>): boolean {
+  return (
+    !parseRouterOsBool(row['managed-address-configuration']) &&
+    !parseRouterOsBool(row['other-configuration']) &&
+    !parseRouterOsBool(row['advertise-dns'])
+  );
+}
+
+function evaluateIpv6NdEntry(row: Record<string, unknown>): Record<string, unknown>[] {
+  if (parseRouterOsBool(row.disabled)) {
+    return [];
+  }
+  const iface = resolveResourceName(row, 'interface', '.id', 'unknown');
+  const findings: Record<string, unknown>[] = [];
+  if (hasSlaacWithoutDns(row)) {
+    findings.push({
+      severity: 'MEDIUM',
+      code: 'IPV6_ND_SLAAC_WITHOUT_DNS',
+      interface: iface,
+      message: `IPv6 ND on '${iface}' advertises SLAAC without RDNSS or DHCPv6 (managed/other/advertise-dns all false).`,
+    });
+  }
+  if (readOptionalString(row, 'ra-lifetime') === 'none') {
+    findings.push({
+      severity: 'LOW',
+      code: 'IPV6_ND_ZERO_RA_LIFETIME',
+      interface: iface,
+      message: `IPv6 ND on '${iface}' has ra-lifetime=none (router will not be used as default gateway).`,
+    });
+  }
+  return findings;
+}
+
+function evaluateIpv6PrefixEntry(row: Record<string, unknown>): Record<string, unknown> | null {
+  if (parseRouterOsBool(row.disabled)) {
+    return null;
+  }
+  const prefix = resolveResourceName(row, 'prefix', '.id', 'unknown');
+  if (parseRouterOsBool(row.autonomous) && !parseRouterOsBool(row['on-link'])) {
+    return {
+      severity: 'LOW',
+      code: 'IPV6_PREFIX_AUTONOMOUS_OFFLINK',
+      prefix,
+      message: `IPv6 ND prefix '${prefix}' sets autonomous=true with on-link=false.`,
+    };
+  }
+  return null;
+}
+
+async function inspectIpv6NdDomain(ctx: InspectionContext): Promise<ModernV7InspectionResult> {
+  const [nd, prefixes] = await Promise.all([
+    printOptionalTable(ctx.client, 'ipv6/nd'),
+    printOptionalTable(ctx.client, 'ipv6/nd/prefix'),
+  ]);
+  if (!nd.supported && !prefixes.supported) {
+    return buildUnsupportedResult(
+      ctx,
+      'ipv6_nd',
+      'RouterOS IPv6 Neighbor Discovery endpoints are not supported on this hardware or version.'
+    );
+  }
+  const ndFindings = nd.rows.flatMap(evaluateIpv6NdEntry);
+  const prefixFindings = prefixes.rows
+    .map(evaluateIpv6PrefixEntry)
+    .filter((item): item is Record<string, unknown> => item !== null);
+  const findings = [...ndFindings, ...prefixFindings];
+  return {
+    status: 'OK',
+    router_id: ctx.routerId,
+    domain: 'ipv6_nd',
+    inspected_at: ctx.inspectedAt,
+    summary: {
+      nd_supported: nd.supported,
+      nd_count: nd.rows.length,
+      prefix_count: prefixes.rows.length,
+      finding_count: findings.length,
+    },
+    findings,
+    data: {
+      nd: { supported: nd.supported, entries: redactSecrets(nd.rows) },
+      prefixes: { supported: prefixes.supported, entries: redactSecrets(prefixes.rows) },
+    },
+  };
+}
+
 const DOMAIN_HANDLERS: Readonly<
   Record<ModernV7Domain, (ctx: InspectionContext) => Promise<ModernV7InspectionResult>>
 > = {
@@ -1002,6 +1238,9 @@ const DOMAIN_HANDLERS: Readonly<
   containers: inspectContainersDomain,
   netwatch_v7: inspectNetwatchDomain,
   bgp_evpn_rpki: inspectBgpEvpnRpkiDomain,
+  doh: inspectDohDomain,
+  vrf: inspectVrfDomain,
+  ipv6_nd: inspectIpv6NdDomain,
 };
 
 function resolveStaleSeconds(raw: number | undefined): number {

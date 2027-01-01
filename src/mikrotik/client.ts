@@ -181,10 +181,49 @@ const RETRYABLE_STATUSES = new Set([429, 502, 503, 504]);
 const MAX_IDEMPOTENT_RETRIES = 2;
 const RETRY_BASE_DELAY_MS = 50;
 
+interface LoadedMtlsMaterial {
+  readonly cert: Buffer;
+  readonly key: Buffer;
+}
+
+function loadMtlsMaterial(
+  router: RouterMetadata,
+  opts: { readonly skipPermsCheck: boolean; readonly allowSymlinks: boolean }
+): LoadedMtlsMaterial | undefined {
+  if (!router.tls_client_cert_path && !router.tls_client_key_path) {
+    return undefined;
+  }
+  if (!router.tls_client_cert_path || !router.tls_client_key_path) {
+    throw new MikrotikRestError({
+      code: 'MTLS_CONFIG_INVALID',
+      message: `Mutual TLS for router '${router.router_id}' requires both client cert and key paths.`,
+      routerId: router.router_id,
+    });
+  }
+  const cert = readFileSecureBufferSync(router.tls_client_cert_path, {
+    label: 'mTLS client certificate',
+    allowSymlinks: opts.allowSymlinks,
+    forbiddenModeMask: 0o022,
+    skipPermsCheck: opts.skipPermsCheck,
+    makeError: (message) =>
+      new MikrotikRestError({ code: 'MTLS_CERT_INVALID', message, routerId: router.router_id }),
+  });
+  const key = readFileSecureBufferSync(router.tls_client_key_path, {
+    label: 'mTLS client private key',
+    allowSymlinks: opts.allowSymlinks,
+    forbiddenModeMask: 0o077,
+    skipPermsCheck: opts.skipPermsCheck,
+    makeError: (message) =>
+      new MikrotikRestError({ code: 'MTLS_KEY_INVALID', message, routerId: router.router_id }),
+  });
+  return { cert, key };
+}
+
 function buildPinnedTlsOptions(
   opts: Parameters<buildConnector.connector>[0],
   router: RouterMetadata,
-  caBuffer: Buffer | undefined
+  caBuffer: Buffer | undefined,
+  mtls: LoadedMtlsMaterial | undefined
 ): tls.ConnectionOptions {
   const expectedPin = router.tls_fingerprint_sha256!;
   const sni = resolveTlsServername(opts.servername, opts.hostname);
@@ -195,6 +234,7 @@ function buildPinnedTlsOptions(
     timeout: TIMEOUT_CONNECT_MS,
     ...(sni !== undefined ? { servername: sni } : {}),
     ...(caBuffer !== undefined ? { ca: caBuffer } : {}),
+    ...(mtls !== undefined ? { cert: mtls.cert, key: mtls.key } : {}),
     // Strict TOFU leaf-pinning verified below without touching NODE_TLS_REJECT_UNAUTHORIZED
     rejectUnauthorized: caBuffer !== undefined,
     checkServerIdentity: (_host, cert) =>
@@ -207,13 +247,14 @@ function buildPinnedTlsOptions(
 function createPinnedTlsConnector(
   router: RouterMetadata,
   caBuffer: Buffer | undefined,
+  mtls: LoadedMtlsMaterial | undefined,
   connectTimeoutMs: number = TIMEOUT_CONNECT_MS
 ): buildConnector.connector {
   const expectedPin = router.tls_fingerprint_sha256!;
   return (opts, cb) => {
     let settled = false;
     const socket = tls.connect({
-      ...buildPinnedTlsOptions(opts, router, caBuffer),
+      ...buildPinnedTlsOptions(opts, router, caBuffer, mtls),
       timeout: connectTimeoutMs,
     });
     const finishErr = (err: Error): void => {
@@ -254,23 +295,34 @@ function createPinnedTlsConnector(
   };
 }
 
-function resolvePoolConnectOption(
+function buildUnpinnedConnectOption(
   router: RouterMetadata,
   caBuffer: Buffer | undefined,
-  connectTimeoutMs: number,
+  mtlsFields: Record<string, Buffer>,
   logger?: Logger
 ): NonNullable<Pool.Options['connect']> {
-  if (router.tls_fingerprint_sha256 !== undefined) {
-    return createPinnedTlsConnector(router, caBuffer, connectTimeoutMs);
-  }
   if (caBuffer !== undefined) {
-    return { minVersion: 'TLSv1.2', rejectUnauthorized: true, ca: caBuffer };
+    return { minVersion: 'TLSv1.2', rejectUnauthorized: true, ca: caBuffer, ...mtlsFields };
   }
   if (router.allow_insecure_tls) {
     logger?.warn('Insecure TLS opt-in enabled for lab router', { router_id: router.router_id });
-    return { minVersion: 'TLSv1.2', rejectUnauthorized: false };
+    return { minVersion: 'TLSv1.2', rejectUnauthorized: false, ...mtlsFields };
   }
-  return { minVersion: 'TLSv1.2', rejectUnauthorized: true };
+  return { minVersion: 'TLSv1.2', rejectUnauthorized: true, ...mtlsFields };
+}
+
+function resolvePoolConnectOption(
+  router: RouterMetadata,
+  tlsBundle: { readonly caBuffer?: Buffer; readonly mtls?: LoadedMtlsMaterial },
+  connectTimeoutMs: number,
+  logger?: Logger
+): NonNullable<Pool.Options['connect']> {
+  const { caBuffer, mtls } = tlsBundle;
+  if (router.tls_fingerprint_sha256 !== undefined) {
+    return createPinnedTlsConnector(router, caBuffer, mtls, connectTimeoutMs);
+  }
+  const mtlsFields = mtls !== undefined ? { cert: mtls.cert, key: mtls.key } : {};
+  return buildUnpinnedConnectOption(router, caBuffer, mtlsFields, logger);
 }
 
 function createRouterPool(
@@ -280,11 +332,16 @@ function createRouterPool(
   tlsFsOpts: { readonly skipPermsCheck: boolean; readonly allowSymlinks: boolean }
 ): Pool {
   const caBuffer = loadCaPem(router.ca_cert_path, router.router_id, tlsFsOpts);
+  const mtls = loadMtlsMaterial(router, tlsFsOpts);
+  const tlsBundle = {
+    ...(caBuffer !== undefined ? { caBuffer } : {}),
+    ...(mtls !== undefined ? { mtls } : {}),
+  };
   return new Pool(router.origin, {
     connections: POOL_MAX_CONNECTIONS,
     connectTimeout: connectTimeoutMs,
     keepAliveTimeout: 30_000,
-    connect: resolvePoolConnectOption(router, caBuffer, connectTimeoutMs, logger),
+    connect: resolvePoolConnectOption(router, tlsBundle, connectTimeoutMs, logger),
   });
 }
 

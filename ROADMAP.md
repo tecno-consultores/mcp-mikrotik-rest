@@ -2,17 +2,17 @@
 
 Strategic roadmap for `@sinfallas/mcp-mikrotik-rest` aligned with QA-11X Enterprise governance.
 
-| Phase / Milestone | Target Version | Status    | Summary                                                                                         |
-| ----------------- | -------------- | --------- | ----------------------------------------------------------------------------------------------- |
-| Foundation        | `v1.0.0`       | Completed | Zero-trust REST HTTPS client, 25 tools, 36 CIS directives, Safe Mode 60s, dual transport        |
-| Live Hardening    | `v1.1.0–1.1.1` | Completed | 7-stage corporate workflow, 6-router fleet guide, clean-room npmjs Docker smoke                 |
-| 13-Layer QA-11X   | `v1.2.0`       | Completed | P0 TLS/HTTP/SSRF hardening, RouterOS v7 semantics, 13-layer QA pyramid, 30 live CHR scenarios   |
-| MCP 2026 & RBAC   | `v1.3.0`       | Completed | Multi-step Safe Mode, 8 blueprints, CIS remediation, RBAC/JWT/RFC 9728, SARIF/RoSGrid, OTLP     |
-| Enterprise 11X    | `v1.4.0`       | Completed | 9th blueprint `remote_syslog_siem`, Playwright+axe E2E, `perFile >= 95%`, full-repo MSI >=80%   |
-| Zero-Trust Audit  | `v2.0.0`       | Completed | 42/42 audit closure: fail-closed HTTP/JWT/baselines/air-gap, `/healthz`, blocking ZAP CI, POSIX |
-| Update Parity     | `v2.1.0`       | Completed | SSRF-guarded npm `update_check` in `doctor`/`upgrade`, local-only release policy, pnpm pack     |
-| Enterprise v3.0   | `v3.0.0`       | Completed | 14-REQ audit remediation: SSRF/IPv6/Origin/RBAC, OR syslog, Safe Mode/CIS, real offline evals   |
-| Future            | `v3.1.0+`      | Planned   | `modernV7` DoH/VRF/IPv6 ND, CIS IPv6 firewall parity, RouterOS REST mTLS & dynamic JWKS/OIDC    |
+| Phase / Milestone | Target Version | Status    | Summary                                                                                                  |
+| ----------------- | -------------- | --------- | -------------------------------------------------------------------------------------------------------- |
+| Foundation        | `v1.0.0`       | Completed | Zero-trust REST HTTPS client, 25 tools, 36 CIS directives, Safe Mode 60s, dual transport                 |
+| Live Hardening    | `v1.1.0–1.1.1` | Completed | 7-stage corporate workflow, 6-router fleet guide, clean-room npmjs Docker smoke                          |
+| 13-Layer QA-11X   | `v1.2.0`       | Completed | P0 TLS/HTTP/SSRF hardening, RouterOS v7 semantics, 13-layer QA pyramid, 30 live CHR scenarios            |
+| MCP 2026 & RBAC   | `v1.3.0`       | Completed | Multi-step Safe Mode, 8 blueprints, CIS remediation, RBAC/JWT/RFC 9728, SARIF/RoSGrid, OTLP              |
+| Enterprise 11X    | `v1.4.0`       | Completed | 9th blueprint `remote_syslog_siem`, Playwright+axe E2E, `perFile >= 95%`, full-repo MSI >=80%            |
+| Zero-Trust Audit  | `v2.0.0`       | Completed | 42/42 audit closure: fail-closed HTTP/JWT/baselines/air-gap, `/healthz`, blocking ZAP CI, POSIX          |
+| Update Parity     | `v2.1.0`       | Completed | SSRF-guarded npm `update_check` in `doctor`/`upgrade`, local-only release policy, pnpm pack              |
+| Enterprise v3.0   | `v3.0.0–3.0.1` | Completed | 14-REQ audit remediation + 3-round convergence: SSRF/IPv6/Origin/RBAC, Safe Mode/CIS, real offline evals |
+| Enterprise v3.1   | `v3.1.0`       | Completed | `modernV7` DoH/VRF/IPv6 ND, CIS IPv6 firewall parity, REST mTLS, dynamic JWKS/OIDC & maintenance waves   |
 
 ---
 
@@ -97,10 +97,10 @@ Strategic roadmap for `@sinfallas/mcp-mikrotik-rest` aligned with QA-11X Enterpr
 
 ---
 
-## v3.1.0+ — Future Exploration
+## v3.1.0 — Completed Modern v7 Domains, IPv6 CIS Parity, mTLS, Dynamic JWKS/OIDC & Maintenance Waves
 
-- [ ] Additional `mikrotik_inspect_modern_v7` domains: DNS-over-HTTPS (`DoH`), VRF routing tables (`VRF`), and IPv6 Neighbor Discovery / SLAAC (`IPv6 ND`).
-- [ ] Full IPv6 firewall rule parity inside `CIS-1.16` and `CIS-3.10`.
-- [ ] Native mutual TLS (mTLS) client certificate authentication support for RouterOS v7 REST endpoints.
-- [ ] Dynamic external JWKS / OIDC public key rotation for Streamable HTTP JWT verification.
-- [ ] Scheduled multi-router maintenance window orchestration with cross-router dependency waves and automated post-change telemetry gates.
+- [x] Additional `mikrotik_inspect_modern_v7` domains: DNS-over-HTTPS (`doh`), VRF routing tables (`vrf`), and IPv6 Neighbor Discovery / SLAAC (`ipv6_nd`) (`REQ-315`).
+- [x] Full IPv6 firewall rule parity inside `CIS-1.16` and `CIS-3.10` with `/ipv6/firewall/filter` remediation support (`REQ-316`).
+- [x] Native mutual TLS (mTLS) client certificate authentication support for RouterOS v7 REST endpoints (`REQ-317`).
+- [x] Dynamic external JWKS / OIDC public key rotation for Streamable HTTP JWT verification behind SSRF-pinned HTTPS allowlists (`REQ-318`).
+- [x] Scheduled multi-router maintenance window orchestration (`mikrotik_plan_maintenance_waves`, 30th tool) with cross-router dependency waves and live telemetry gates (`REQ-319`).

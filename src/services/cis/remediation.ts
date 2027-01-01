@@ -800,7 +800,10 @@ function remediateCis309(finding: CisDirectiveFinding): ControlTranslationOutput
   );
 }
 
-function buildCis310FilterStep(firstAcceptId: string | undefined): SafeModeStepInput {
+function buildCis310FilterStep(
+  firstAcceptId: string | undefined,
+  menuBase: 'ip/firewall/filter' | 'ipv6/firewall/filter'
+): SafeModeStepInput {
   const basePayload: Record<string, unknown> = {
     chain: 'forward',
     action: 'drop',
@@ -809,26 +812,45 @@ function buildCis310FilterStep(firstAcceptId: string | undefined): SafeModeStepI
   };
   if (firstAcceptId !== undefined) {
     return {
-      rosPath: 'ip/firewall/filter/add',
+      rosPath: `${menuBase}/add`,
       httpMethod: 'POST',
       payload: { ...basePayload, 'place-before': firstAcceptId },
     };
   }
-  return { rosPath: 'ip/firewall/filter', httpMethod: 'PUT', payload: basePayload };
+  return { rosPath: menuBase, httpMethod: 'PUT', payload: basePayload };
+}
+
+function formatCis310Description(isIpv6: boolean, firstAcceptId: string | undefined): string {
+  const family = isIpv6 ? 'IPv6 ' : '';
+  return firstAcceptId !== undefined
+    ? `Insert ${family}forward chain invalid drop rule before ${firstAcceptId}.`
+    : `Add ${family}forward chain rule dropping connection-state=invalid.`;
+}
+
+function buildCis310ShadowedManual(
+  finding: CisDirectiveFinding,
+  isIpv6: boolean,
+  menuBase: 'ip/firewall/filter' | 'ipv6/firewall/filter'
+): ControlTranslationOutput {
+  const prefix = isIpv6 ? 'IPv6 f' : 'F';
+  return {
+    proposals: [],
+    manualDirectives: [
+      makeManualDirective(finding, {
+        category: 'high_risk',
+        affected_menu: menuBase,
+        reason: `${prefix}orward invalid drop rule is shadowed by an accept rule; reorder manually.`,
+      }),
+    ],
+  };
 }
 
 function remediateCis310(finding: CisDirectiveFinding): ControlTranslationOutput {
-  if (finding.reason.toLowerCase().includes('shadowed')) {
-    return {
-      proposals: [],
-      manualDirectives: [
-        makeManualDirective(finding, {
-          category: 'high_risk',
-          affected_menu: 'ip/firewall/filter',
-          reason: 'Forward invalid drop rule is shadowed by an accept rule; reorder manually.',
-        }),
-      ],
-    };
+  const lowerReason = finding.reason.toLowerCase();
+  const isIpv6 = lowerReason.includes('ipv6');
+  const menuBase = isIpv6 ? 'ipv6/firewall/filter' : 'ip/firewall/filter';
+  if (lowerReason.includes('shadowed')) {
+    return buildCis310ShadowedManual(finding, isIpv6, menuBase);
   }
   const firstAcceptRow = getFindingFullEvidence(finding)[0];
   const firstAcceptId = firstAcceptRow ? readRowId(firstAcceptRow) : undefined;
@@ -837,11 +859,8 @@ function remediateCis310(finding: CisDirectiveFinding): ControlTranslationOutput
       {
         control_id: finding.id,
         title: finding.title,
-        description:
-          firstAcceptId !== undefined
-            ? `Insert forward chain invalid drop rule before ${firstAcceptId}.`
-            : 'Add forward chain rule dropping connection-state=invalid.',
-        step: buildCis310FilterStep(firstAcceptId),
+        description: formatCis310Description(isIpv6, firstAcceptId),
+        step: buildCis310FilterStep(firstAcceptId, menuBase),
       },
     ],
     manualDirectives: [],
