@@ -3,10 +3,10 @@
   "metadata": [
     {
       "qa-11x": {
-        "standard": "QA-11X v3.30",
+        "standard": "QA-11X v3.32",
         "tier": "enterprise",
         "package": "@sinfallas/mcp-mikrotik-rest",
-        "version": "3.1.0",
+        "version": "3.1.1",
         "topology": "zero-infra-standalone",
         "owner": "Tecno Consultores"
       }

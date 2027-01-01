@@ -6,6 +6,8 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [Unreleased]
 
+## [3.1.1] - 2027-01-01
+
 ### Añadido
 
 - **Menús Singleton RouterOS v7 Curados y Esquemas Offline (`REQ-321`, `src/mikrotik/client.ts`, `src/mikrotik/safeMode.ts`, `src/mikrotik/consoleInspect.ts`):** Añadidos 15 singletons no destructivos de RouterOS v7.13–7.25+ (`ipv6/nd/prefix/default`, `interface/bridge/settings`, `ip/dhcp-server/config`, `ip/tftp/settings`, `ip/ipsec/settings`, `ip/traffic-flow`, `system/ntp/server`, `system/note`, `system/health/settings`, `routing/settings`, `mpls/settings`, `interface/detect-internet`, `interface/wifi/cap`, `interface/bridge/mlag`, `tool/graphing`; excluyendo `system/watchdog`) a `CANONICAL_SINGLETON_MENUS` con esquemas offline en `consoleInspect.ts` (incluyendo `ipv6/nd/prefix`). `PATCH <singleton>` y `DELETE <singleton>` devuelven errores estructurados accionables (`SINGLETON_REQUIRES_POST_SET`, `SINGLETON_DELETE_UNSUPPORTED`) indicando usar `POST <menu>/set`.

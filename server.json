@@ -3,7 +3,7 @@
   "name": "io.github.tecno-consultores/mcp-mikrotik-rest",
   "title": "MikroTik RouterOS v7 REST MCP",
   "description": "Zero-trust RouterOS v7 REST MCP: 30 tools (26 RO, 4 Mut), Safe Mode 60s, mTLS, JWKS & 36 CIS.",
-  "version": "3.1.0",
+  "version": "3.1.1",
   "websiteUrl": "https://mcp-mikrotik-rest.tecnoconsultores.net/",
   "repository": {
     "url": "https://github.com/tecno-consultores/mcp-mikrotik-rest",
@@ -14,7 +14,7 @@
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@sinfallas/mcp-mikrotik-rest",
-      "version": "3.1.0",
+      "version": "3.1.1",
       "runtimeHint": "npx",
       "transport": {
         "type": "stdio"
@@ -133,7 +133,7 @@
         },
         {
           "name": "MIKROTIK_APPROVAL_MODE",
-          "description": "Human-in-the-loop approval policy for Safe Mode mutations (auto uses MCP elicitation when supported, falling back to confirmation_code).",
+          "description": "Human-in-the-loop approval policy for Safe Mode mutations (auto uses MCP elicitation when supported; use code-only on headless/daemon stdio hosts without modal UI).",
           "isRequired": false,
           "isSecret": false,
           "default": "auto",

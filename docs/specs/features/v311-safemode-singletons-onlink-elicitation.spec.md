@@ -6,6 +6,7 @@
 - **Spec-ID:** SPEC-V311-SINGLETONS-ONLINK-ELICITATION
 - **Status:** APPROVED
 - **Lifecycle:** IMPLEMENTED
+- **Released-in:** `v3.1.1`
 - **Target-Version:** `v3.1.1`
 - **Origin:** FORWARD
 - **Standard:** QA-11X v3.30 (Enterprise)

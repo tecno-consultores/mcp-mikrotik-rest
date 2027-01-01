@@ -15,6 +15,7 @@ Hoja de ruta estratégica de `@sinfallas/mcp-mikrotik-rest` bajo gobernanza QA-1
 | Paridad Update      | `v2.1.0`       | Completado | Chequeo npm `update_check` anti-SSRF en `doctor`/`upgrade`, publicación local-only, `pnpm pack`      |
 | Enterprise v3.0     | `v3.0.0–3.0.1` | Completado | Remediación 14 REQs + 3 rondas convergencia: SSRF/IPv6/Origin/RBAC, Safe Mode/CIS, evals offline     |
 | Enterprise v3.1     | `v3.1.0`       | Completado | Dominios `modernV7` DoH/VRF/IPv6 ND, paridad CIS IPv6, mTLS REST, JWKS/OIDC y oleadas mantenimiento  |
+| Safe Mode v3.1.1    | `v3.1.1`       | Completado | 15 singletons RouterOS v7, allowlist booleana `on-link`, diagnóstico elicitación y ergonomía CLI     |
 
 ---
 
@@ -106,3 +107,11 @@ Hoja de ruta estratégica de `@sinfallas/mcp-mikrotik-rest` bajo gobernanza QA-1
 - [x] Autenticación mutua TLS (mTLS) nativa con certificados de cliente contra endpoints REST RouterOS v7 (`REQ-317`).
 - [x] Rotación dinámica externa de llaves públicas JWKS / OIDC para verificación JWT en Streamable HTTP tras listas blancas HTTPS con pinning DNS anti-SSRF (`REQ-318`).
 - [x] Orquestación programada de ventanas de mantenimiento multi-router (`mikrotik_plan_maintenance_waves`, 30.ª tool) con oleadas DAG de dependencia y compuertas de telemetría en vivo (`REQ-319`).
+
+---
+
+## v3.1.1 — Singletons Safe Mode, `on-link` Booleano Estricto y Diagnóstico de Elicitación Headless Completado
+
+- [x] Ampliado `CANONICAL_SINGLETON_MENUS` con 15 singletons no destructivos RouterOS v7.13–7.25+ (`ipv6/nd/prefix/default`, `interface/bridge/settings`, `ip/dhcp-server/config`, `system/ntp/server`, etc.; excluyendo `system/watchdog`), esquemas offline en `consoleInspect.ts` y errores accionables `SINGLETON_REQUIRES_POST_SET` / `SINGLETON_DELETE_UNSUPPORTED` (`REQ-321`).
+- [x] Eliminado el falso positivo `SCRIPT_ATTRIBUTE_BLOCKED` sobre el booleano RFC 4861 `on-link` (`yes|no|true|false`) exclusivamente en `ipv6/nd/prefix` e `ipv6/nd/prefix/default` en los 4 call sites de `safeMode.ts`, manteniendo fail-closed valores no booleanos y todos los atributos de script reales (`REQ-322`).
+- [x] Diferenciados los códigos fail-closed de elicitación (`ELICITATION_DECLINED`, `ELICITATION_CANCELED`, `ELICITATION_UNAVAILABLE_ON_TRANSPORT`, `ELICITATION_TRANSPORT_ERROR`) en `mikrotik_apply_planned_change` y `mikrotik_reconnect_pppoe_session`, añadido `mcp-config --approval-mode` en 21 clientes + autocompletado Bash/Zsh/Fish y expuestos `approval_mode` / `approval_hint` informativos en `doctor` (`REQ-323`).
