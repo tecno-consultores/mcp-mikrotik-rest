@@ -5,6 +5,7 @@ import * as fs from 'node:fs';
 import * as os from 'node:os';
 import * as path from 'node:path';
 import { parse as parseYaml, stringify as stringifyYaml } from 'yaml';
+import { APPROVAL_MODES, type ApprovalMode } from '../security/rbac.js';
 import {
   CLAUDE_CODE_REL,
   CODEX_REL,
@@ -84,9 +85,12 @@ const JSON_CLIENTS = new Set<string>([
 ]);
 
 const CLIENT_FLAGS = new Set(['--client', '-c']);
+const APPROVAL_MODE_FLAGS = new Set(['--approval-mode']);
+const VALID_APPROVAL_MODES: ReadonlySet<string> = new Set(APPROVAL_MODES);
 const KNOWN_FLAGS = [
   '--client',
   '-c',
+  '--approval-mode',
   '--print',
   '--install',
   '--pin-version',
@@ -100,11 +104,17 @@ const KNOWN_FLAGS = [
 
 interface ParsedMcpConfigArgs {
   client: string;
+  approvalMode?: ApprovalMode;
   install: boolean;
   pinVersion: boolean;
   readOnly: boolean;
   dryRun: boolean;
   json: boolean;
+}
+
+interface ConfigSnippetContext {
+  readonly npxArgs: readonly string[];
+  readonly approvalMode?: ApprovalMode;
 }
 
 function applyBoolFlag(token: string, state: ParsedMcpConfigArgs): boolean {
@@ -160,6 +170,34 @@ function applyBoolFlag(token: string, state: ParsedMcpConfigArgs): boolean {
   return true;
 }
 
+function parseApprovalModeFlagValue(raw: string): ApprovalMode {
+  const normalized = raw.trim().toLowerCase();
+  if (!VALID_APPROVAL_MODES.has(normalized)) {
+    throw new Error(
+      `Invalid --approval-mode '${raw}'. Expected one of: auto, code-only, elicitation-required.`
+    );
+  }
+  return normalized as ApprovalMode;
+}
+
+function applyValueFlag(
+  args: readonly string[],
+  index: number,
+  state: ParsedMcpConfigArgs
+): number | null {
+  const clientMatch = matchFlagValue(args, index, CLIENT_FLAGS);
+  if (clientMatch) {
+    state.client = clientMatch.value;
+    return clientMatch.consumed;
+  }
+  const approvalMatch = matchFlagValue(args, index, APPROVAL_MODE_FLAGS);
+  if (approvalMatch) {
+    state.approvalMode = parseApprovalModeFlagValue(approvalMatch.value);
+    return approvalMatch.consumed;
+  }
+  return null;
+}
+
 function parseMcpConfigArgs(args: readonly string[]): ParsedMcpConfigArgs {
   const state: ParsedMcpConfigArgs = {
     client: 'antigravity',
@@ -174,10 +212,9 @@ function parseMcpConfigArgs(args: readonly string[]): ParsedMcpConfigArgs {
     if (applyBoolFlag(token, state)) {
       continue;
     }
-    const clientMatch = matchFlagValue(args, i, CLIENT_FLAGS);
-    if (clientMatch) {
-      state.client = clientMatch.value;
-      i += clientMatch.consumed;
+    const consumed = applyValueFlag(args, i, state);
+    if (consumed !== null) {
+      i += consumed;
       continue;
     }
     throw new Error(formatUnknownOptionError('mcp-config', token, KNOWN_FLAGS));
@@ -194,29 +231,35 @@ const ENV_PLACEHOLDERS: Readonly<Record<string, string>> = Object.freeze({
   MIKROTIK_ENABLE_MUTATIONS: 'false',
 });
 
+function buildEnvPlaceholders(approvalMode?: ApprovalMode): Record<string, string> {
+  return approvalMode === undefined
+    ? { ...ENV_PLACEHOLDERS }
+    : { ...ENV_PLACEHOLDERS, MIKROTIK_APPROVAL_MODE: approvalMode };
+}
+
 function buildNpxArgs(pinVersion: boolean, readOnly: boolean): string[] {
   const spec = pinVersion ? `${PACKAGE_NAME}@${PACKAGE_VERSION}` : `${PACKAGE_NAME}@latest`;
   return readOnly ? ['-y', spec, '--read-only', '--stdio'] : ['-y', spec, '--stdio'];
 }
 
-function buildJsonSnippet(npxArgs: readonly string[], rootKey = 'mcpServers'): string {
+function buildJsonSnippet(ctx: ConfigSnippetContext, rootKey = 'mcpServers'): string {
   const entry = {
     command: 'npx',
-    args: [...npxArgs],
-    env: ENV_PLACEHOLDERS,
+    args: [...ctx.npxArgs],
+    env: buildEnvPlaceholders(ctx.approvalMode),
   };
   return JSON.stringify({ [rootKey]: { [MCP_SERVER_KEY]: entry } }, null, 2);
 }
 
-function buildOpenCodeSnippet(npxArgs: readonly string[]): string {
+function buildOpenCodeSnippet(ctx: ConfigSnippetContext): string {
   return JSON.stringify(
     {
       $schema: 'https://opencode.ai/config.json',
       mcp: {
         [MCP_SERVER_KEY]: {
           type: 'local',
-          command: ['npx', ...npxArgs],
-          environment: ENV_PLACEHOLDERS,
+          command: ['npx', ...ctx.npxArgs],
+          environment: buildEnvPlaceholders(ctx.approvalMode),
           enabled: true,
         },
       },
@@ -226,8 +269,9 @@ function buildOpenCodeSnippet(npxArgs: readonly string[]): string {
   );
 }
 
-function buildCodexTomlSnippet(npxArgs: readonly string[]): string {
-  const quoted = npxArgs.map((a) => `"${a}"`).join(', ');
+function buildCodexTomlSnippet(ctx: ConfigSnippetContext): string {
+  const quoted = ctx.npxArgs.map((a) => `"${a}"`).join(', ');
+  const approvalLine = ctx.approvalMode ? [`MIKROTIK_APPROVAL_MODE = "${ctx.approvalMode}"`] : [];
   return [
     `[mcp_servers.${MCP_SERVER_KEY}]`,
     'command = "npx"',
@@ -237,11 +281,15 @@ function buildCodexTomlSnippet(npxArgs: readonly string[]): string {
     'MIKROTIK_USERNAME = "mcp-ro"',
     'MIKROTIK_PASSWORD = "${MIKROTIK_PASSWORD}"',
     'MIKROTIK_ENABLE_MUTATIONS = "false"',
+    ...approvalLine,
   ].join('\n');
 }
 
-function buildContinueYamlSnippet(npxArgs: readonly string[]): string {
-  const argsLines = npxArgs.map((a) => `      - "${a}"`).join('\n');
+function buildContinueYamlSnippet(ctx: ConfigSnippetContext): string {
+  const argsLines = ctx.npxArgs.map((a) => `      - "${a}"`).join('\n');
+  const approvalLine = ctx.approvalMode
+    ? [`      MIKROTIK_APPROVAL_MODE: "${ctx.approvalMode}"`]
+    : [];
   return [
     'name: MikroTik RouterOS v7 REST MCP',
     'version: 1.0.0',
@@ -256,12 +304,16 @@ function buildContinueYamlSnippet(npxArgs: readonly string[]): string {
     '      MIKROTIK_USERNAME: "mcp-ro"',
     '      MIKROTIK_PASSWORD: "${MIKROTIK_PASSWORD}"',
     '      MIKROTIK_ENABLE_MUTATIONS: "false"',
+    ...approvalLine,
     '',
   ].join('\n');
 }
 
-function buildGooseYamlSnippet(npxArgs: readonly string[]): string {
-  const argsLines = npxArgs.map((a) => `      - "${a}"`).join('\n');
+function buildGooseYamlSnippet(ctx: ConfigSnippetContext): string {
+  const argsLines = ctx.npxArgs.map((a) => `      - "${a}"`).join('\n');
+  const approvalLine = ctx.approvalMode
+    ? [`      MIKROTIK_APPROVAL_MODE: "${ctx.approvalMode}"`]
+    : [];
   return [
     'extensions:',
     `  ${MCP_SERVER_KEY}:`,
@@ -275,6 +327,7 @@ function buildGooseYamlSnippet(npxArgs: readonly string[]): string {
     '      MIKROTIK_USERNAME: "mcp-ro"',
     '      MIKROTIK_PASSWORD: "${MIKROTIK_PASSWORD}"',
     '      MIKROTIK_ENABLE_MUTATIONS: "false"',
+    ...approvalLine,
     '    enabled: true',
     '',
   ].join('\n');
@@ -282,33 +335,40 @@ function buildGooseYamlSnippet(npxArgs: readonly string[]): string {
 
 function buildCliAddCommand(
   client: 'claude-code' | 'vscode' | 'gemini-cli',
-  npxArgs: readonly string[]
+  ctx: ConfigSnippetContext
 ): string {
+  const envFlag = ctx.approvalMode ? `-e MIKROTIK_APPROVAL_MODE=${ctx.approvalMode} ` : '';
   if (client === 'claude-code') {
-    return `claude mcp add ${MCP_SERVER_KEY} -- npx ${npxArgs.join(' ')}`;
+    return `claude mcp add ${envFlag}${MCP_SERVER_KEY} -- npx ${ctx.npxArgs.join(' ')}`;
   }
   if (client === 'gemini-cli') {
-    return `gemini mcp add ${MCP_SERVER_KEY} npx ${npxArgs.join(' ')}`;
+    return `gemini mcp add ${envFlag}${MCP_SERVER_KEY} npx ${ctx.npxArgs.join(' ')}`;
   }
-  return `code --add-mcp '${JSON.stringify({ name: MCP_SERVER_KEY, command: 'npx', args: npxArgs })}'`;
+  const vsPayload = {
+    name: MCP_SERVER_KEY,
+    command: 'npx',
+    args: ctx.npxArgs,
+    ...(ctx.approvalMode ? { env: { MIKROTIK_APPROVAL_MODE: ctx.approvalMode } } : {}),
+  };
+  return `code --add-mcp '${JSON.stringify(vsPayload)}'`;
 }
 
 const SPECIAL_SNIPPET_BUILDERS: Readonly<
-  Partial<Record<SingleClient, (npxArgs: readonly string[]) => string>>
+  Partial<Record<SingleClient, (ctx: ConfigSnippetContext) => string>>
 > = {
   codex: buildCodexTomlSnippet,
   continue: buildContinueYamlSnippet,
   goose: buildGooseYamlSnippet,
   opencode: buildOpenCodeSnippet,
-  zed: (args) => buildJsonSnippet(args, 'context_servers'),
-  'claude-code': (args) => buildCliAddCommand('claude-code', args),
-  vscode: (args) => buildCliAddCommand('vscode', args),
-  'gemini-cli': (args) => buildCliAddCommand('gemini-cli', args),
+  zed: (ctx) => buildJsonSnippet(ctx, 'context_servers'),
+  'claude-code': (ctx) => buildCliAddCommand('claude-code', ctx),
+  vscode: (ctx) => buildCliAddCommand('vscode', ctx),
+  'gemini-cli': (ctx) => buildCliAddCommand('gemini-cli', ctx),
 };
 
-function buildSnippetForClient(client: SingleClient, npxArgs: readonly string[]): string {
+function buildSnippetForClient(client: SingleClient, ctx: ConfigSnippetContext): string {
   const custom = SPECIAL_SNIPPET_BUILDERS[client];
-  return custom ? custom(npxArgs) : buildJsonSnippet(npxArgs, 'mcpServers');
+  return custom ? custom(ctx) : buildJsonSnippet(ctx, 'mcpServers');
 }
 
 function resolveActiveOpenCodeRel(homeDir: string): string {
@@ -364,13 +424,13 @@ const JSON_ROOT_KEY_BY_CLIENT: Readonly<Partial<Record<SingleClient, string>>> =
 
 function mergeOpenCodeContent(
   existing: Record<string, unknown>,
-  npxArgs: readonly string[]
+  ctx: ConfigSnippetContext
 ): string {
   const mcp = asPlainObject(existing.mcp);
   mcp[MCP_SERVER_KEY] = {
     type: 'local',
-    command: ['npx', ...npxArgs],
-    environment: ENV_PLACEHOLDERS,
+    command: ['npx', ...ctx.npxArgs],
+    environment: buildEnvPlaceholders(ctx.approvalMode),
     enabled: true,
   };
   return `${JSON.stringify({ $schema: 'https://opencode.ai/config.json', ...existing, mcp }, null, 2)}\n`;
@@ -379,14 +439,18 @@ function mergeOpenCodeContent(
 function mergeJsonConfigContent(
   client: SingleClient,
   existing: Record<string, unknown>,
-  npxArgs: readonly string[]
+  ctx: ConfigSnippetContext
 ): string {
   if (client === 'opencode') {
-    return mergeOpenCodeContent(existing, npxArgs);
+    return mergeOpenCodeContent(existing, ctx);
   }
   const rootKey = JSON_ROOT_KEY_BY_CLIENT[client] ?? 'mcpServers';
   const group = asPlainObject(existing[rootKey]);
-  group[MCP_SERVER_KEY] = { command: 'npx', args: [...npxArgs], env: ENV_PLACEHOLDERS };
+  group[MCP_SERVER_KEY] = {
+    command: 'npx',
+    args: [...ctx.npxArgs],
+    env: buildEnvPlaceholders(ctx.approvalMode),
+  };
   return `${JSON.stringify({ ...existing, [rootKey]: group }, null, 2)}\n`;
 }
 
@@ -450,14 +514,14 @@ export function stripCodexTomlSection(raw: string): {
   return { changed: state.changed, content: body.length > 0 ? `${body}\n` : '' };
 }
 
-function mergeCodexTomlContent(targetPath: string, npxArgs: readonly string[]): string {
+function mergeCodexTomlContent(targetPath: string, ctx: ConfigSnippetContext): string {
   const existing = fs.existsSync(targetPath) ? fs.readFileSync(targetPath, 'utf8') : '';
   const stripped = stripCodexTomlSection(existing).content.trimEnd();
-  const block = buildCodexTomlSnippet(npxArgs);
+  const block = buildCodexTomlSnippet(ctx);
   return stripped.length > 0 ? `${stripped}\n\n${block}\n` : `${block}\n`;
 }
 
-function mergeGooseYamlContent(targetPath: string, npxArgs: readonly string[]): string {
+function mergeGooseYamlContent(targetPath: string, ctx: ConfigSnippetContext): string {
   const existingRaw = fs.existsSync(targetPath) ? fs.readFileSync(targetPath, 'utf8') : '';
   const doc = existingRaw.trim().length > 0 ? asPlainObject(parseYaml(existingRaw)) : {};
   const extensions = asPlainObject(doc.extensions);
@@ -465,51 +529,46 @@ function mergeGooseYamlContent(targetPath: string, npxArgs: readonly string[]): 
     name: 'MikroTik REST MCP',
     type: 'stdio',
     cmd: 'npx',
-    args: [...npxArgs],
-    envs: {
-      MIKROTIK_HOST: 'https://192.168.88.1',
-      MIKROTIK_USERNAME: 'mcp-ro',
-      MIKROTIK_PASSWORD: PASS_ENV_PLACEHOLDER,
-      MIKROTIK_ENABLE_MUTATIONS: 'false',
-    },
+    args: [...ctx.npxArgs],
+    envs: buildEnvPlaceholders(ctx.approvalMode),
     enabled: true,
   };
   return stringifyYaml({ ...doc, extensions });
 }
 
-function mergeHermesYamlContent(targetPath: string, npxArgs: readonly string[]): string {
+function mergeHermesYamlContent(targetPath: string, ctx: ConfigSnippetContext): string {
   const existingRaw = fs.existsSync(targetPath) ? fs.readFileSync(targetPath, 'utf8') : '';
   const doc = existingRaw.trim().length > 0 ? asPlainObject(parseYaml(existingRaw)) : {};
   const servers = asPlainObject(doc.mcp_servers);
   servers[MCP_SERVER_KEY] = {
     command: 'npx',
-    args: [...npxArgs],
-    env: ENV_PLACEHOLDERS,
+    args: [...ctx.npxArgs],
+    env: buildEnvPlaceholders(ctx.approvalMode),
   };
   return stringifyYaml({ ...doc, mcp_servers: servers });
 }
 
 const CUSTOM_INSTALL_BUILDERS: Readonly<
-  Partial<Record<SingleClient, (targetPath: string, npxArgs: readonly string[]) => string>>
+  Partial<Record<SingleClient, (targetPath: string, ctx: ConfigSnippetContext) => string>>
 > = {
   codex: mergeCodexTomlContent,
-  continue: (_targetPath, npxArgs) => buildContinueYamlSnippet(npxArgs),
+  continue: (_targetPath, ctx) => buildContinueYamlSnippet(ctx),
   goose: mergeGooseYamlContent,
-  hermes: (targetPath, npxArgs) =>
+  hermes: (targetPath, ctx) =>
     targetPath.endsWith('.yaml')
-      ? mergeHermesYamlContent(targetPath, npxArgs)
-      : mergeJsonConfigContent('hermes', readExistingJsonObject(targetPath), npxArgs),
+      ? mergeHermesYamlContent(targetPath, ctx)
+      : mergeJsonConfigContent('hermes', readExistingJsonObject(targetPath), ctx),
 };
 
 function buildInstallContent(
   client: SingleClient,
   targetPath: string,
-  npxArgs: readonly string[]
+  ctx: ConfigSnippetContext
 ): string {
   const builder = CUSTOM_INSTALL_BUILDERS[client];
   return builder
-    ? builder(targetPath, npxArgs)
-    : mergeJsonConfigContent(client, readExistingJsonObject(targetPath), npxArgs);
+    ? builder(targetPath, ctx)
+    : mergeJsonConfigContent(client, readExistingJsonObject(targetPath), ctx);
 }
 
 interface McpConfigOutcome {
@@ -541,13 +600,17 @@ function installSingleClientFile(
   client: SingleClient,
   targetPath: string,
   snippet: string,
-  opts: { dryRun: boolean; npxArgs: readonly string[]; homeDir: string }
+  opts: {
+    dryRun: boolean;
+    snippetCtx: ConfigSnippetContext;
+    homeDir: string;
+  }
 ): McpConfigOutcome {
   assertNoSymlinkSegments(opts.homeDir, targetPath);
   if (opts.dryRun) {
     return { client, status: 'dry-run', target_path: targetPath, snippet };
   }
-  const content = buildInstallContent(client, targetPath, opts.npxArgs);
+  const content = buildInstallContent(client, targetPath, opts.snippetCtx);
   const backupPath = writeSecureWithBackup(targetPath, content, opts.homeDir);
   return {
     client,
@@ -558,13 +621,13 @@ function installSingleClientFile(
   };
 }
 
-function buildHermesYamlSnippet(npxArgs: readonly string[]): string {
+function buildHermesYamlSnippet(ctx: ConfigSnippetContext): string {
   return stringifyYaml({
     mcp_servers: {
       [MCP_SERVER_KEY]: {
         command: 'npx',
-        args: [...npxArgs],
-        env: ENV_PLACEHOLDERS,
+        args: [...ctx.npxArgs],
+        env: buildEnvPlaceholders(ctx.approvalMode),
       },
     },
   });
@@ -575,7 +638,7 @@ function applySingleClientConfig(
   opts: {
     install: boolean;
     dryRun: boolean;
-    npxArgs: readonly string[];
+    snippetCtx: ConfigSnippetContext;
     homeDir: string;
     platform: NodeJS.Platform;
   }
@@ -584,8 +647,8 @@ function applySingleClientConfig(
   const targetPath = path.join(opts.homeDir, relPath);
   const snippet =
     client === 'hermes' && targetPath.endsWith('.yaml')
-      ? buildHermesYamlSnippet(opts.npxArgs)
-      : buildSnippetForClient(client, opts.npxArgs);
+      ? buildHermesYamlSnippet(opts.snippetCtx)
+      : buildSnippetForClient(client, opts.snippetCtx);
   if (!opts.install) {
     return { client, status: 'printed', target_path: targetPath, snippet };
   }
@@ -644,11 +707,15 @@ function executeMcpConfig(
   const parsed = parseMcpConfigArgs(args);
   const clients = resolveClientsList(parsed.client, homeDir, platform);
   const npxArgs = buildNpxArgs(parsed.pinVersion, parsed.readOnly);
+  const snippetCtx: ConfigSnippetContext = {
+    npxArgs,
+    ...(parsed.approvalMode !== undefined ? { approvalMode: parsed.approvalMode } : {}),
+  };
   const outcomes = clients.map((client) =>
     applySingleClientConfig(client, {
       install: parsed.install,
       dryRun: parsed.dryRun,
-      npxArgs,
+      snippetCtx,
       homeDir,
       platform,
     })

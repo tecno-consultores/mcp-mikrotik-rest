@@ -71,6 +71,21 @@ export const FORBIDDEN_SCRIPT_PAYLOAD_ATTRS: ReadonlySet<string> = new Set([
 
 const FORBIDDEN_SCRIPT_ATTR_RE = /^(?:on-[a-z0-9-]{1,64}|[a-z0-9-]{1,64}-script)$/;
 
+export const SAFE_NON_SCRIPT_MENU_ATTRS: Readonly<Record<string, ReadonlySet<string>>> =
+  Object.freeze({
+    'ipv6/nd/prefix': new Set(['on-link']),
+    'ipv6/nd/prefix/default': new Set(['on-link']),
+  });
+
+const STRICT_ROUTEROS_BOOL_VALUES: ReadonlySet<unknown> = new Set([
+  true,
+  false,
+  'true',
+  'false',
+  'yes',
+  'no',
+]);
+
 export const READONLY_RUNTIME_ATTRS: ReadonlySet<string> = new Set([
   '.id',
   'dynamic',
@@ -347,9 +362,38 @@ export function normalizeRouterOsId(rawId: string): string {
   return rawId.toUpperCase();
 }
 
-function isForbiddenScriptAttr(key: string): boolean {
+function isStrictRouterOsBoolValue(value: unknown): boolean {
+  return STRICT_ROUTEROS_BOOL_VALUES.has(value);
+}
+
+function isSafeNonScriptMenuAttr(key: string, menuPath?: string): boolean {
+  if (menuPath === undefined) {
+    return false;
+  }
+  const norm = key.normalize('NFKC').toLowerCase();
+  return lookupMenuAttrSet(SAFE_NON_SCRIPT_MENU_ATTRS, menuPath)?.has(norm) ?? false;
+}
+
+function isForbiddenScriptAttr(key: string, menuPath?: string): boolean {
+  if (isSafeNonScriptMenuAttr(key, menuPath)) {
+    return false;
+  }
   const norm = key.normalize('NFKC').toLowerCase();
   return FORBIDDEN_SCRIPT_PAYLOAD_ATTRS.has(norm) || FORBIDDEN_SCRIPT_ATTR_RE.test(norm);
+}
+
+function isUnsafeScriptAttrValue(menuPath: string, key: string, value: unknown): boolean {
+  if (isSafeNonScriptMenuAttr(key, menuPath)) {
+    return !isStrictRouterOsBoolValue(value);
+  }
+  return isForbiddenScriptAttr(key);
+}
+
+function buildBlockedScriptAttrMessage(menuPath: string, key: string): string {
+  if (isSafeNonScriptMenuAttr(key, menuPath)) {
+    return `SCRIPT_ATTRIBUTE_BLOCKED: Mutation attribute '${key}' on '${menuPath}' only accepts strict boolean values (yes|no|true|false).`;
+  }
+  return `SCRIPT_ATTRIBUTE_BLOCKED: Mutation attribute '${key}' executes RouterOS scripts and is forbidden.`;
 }
 
 function isRoutingCommunityMenu(menuPath: string): boolean {
@@ -371,25 +415,29 @@ function assertNotSensitiveRollbackAttr(key: string, menuPath: string): void {
 
 function assertNoForbiddenScriptAttrs(
   httpMethod: MutationHttpMethod,
+  menuPath: string,
   payload: Record<string, unknown>
 ): void {
   if (httpMethod === 'DELETE') {
     return;
   }
-  for (const key of Object.keys(payload)) {
-    if (isForbiddenScriptAttr(key)) {
+  for (const [key, value] of Object.entries(payload)) {
+    if (isUnsafeScriptAttrValue(menuPath, key, value)) {
       throw new SafeModeError(
         'SCRIPT_ATTRIBUTE_BLOCKED',
-        `SCRIPT_ATTRIBUTE_BLOCKED: Mutation attribute '${key}' executes RouterOS scripts and is forbidden.`
+        buildBlockedScriptAttrMessage(menuPath, key)
       );
     }
   }
 }
 
-function redactScriptAttrsInBeforeState(before: Record<string, unknown>): Record<string, unknown> {
+function redactScriptAttrsInBeforeState(
+  menuPath: string,
+  before: Record<string, unknown>
+): Record<string, unknown> {
   const out: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(before)) {
-    out[key] = isForbiddenScriptAttr(key) ? REDACTED_VALUE : value;
+    out[key] = isUnsafeScriptAttrValue(menuPath, key, value) ? REDACTED_VALUE : value;
   }
   return out;
 }
@@ -493,6 +541,22 @@ function resolveEffectiveItemId(
   return itemId;
 }
 
+function assertNotSingletonItemOp(menu: string, effectiveOp: 'update' | 'delete'): void {
+  if (!CANONICAL_SINGLETON_MENUS.has(menu)) {
+    return;
+  }
+  if (effectiveOp === 'delete') {
+    throw new SafeModeError(
+      'SINGLETON_DELETE_UNSUPPORTED',
+      `Singleton menu '${menu}' cannot be deleted; use http_method='POST' with ros_path='${menu}/set' to update or reset its attributes.`
+    );
+  }
+  throw new SafeModeError(
+    'SINGLETON_REQUIRES_POST_SET',
+    `Singleton menu '${menu}' does not use a RouterOS .id; use http_method='POST' with ros_path='${menu}/set' instead of PATCH.`
+  );
+}
+
 function resolveItemTargetedOp(
   segments: readonly string[],
   effectiveOp: 'update' | 'delete',
@@ -500,6 +564,7 @@ function resolveItemTargetedOp(
 ): ParsedMutationTarget {
   const { menuSegments, pathId } = splitTrailingItemId(segments);
   const menu = assertValidMenuSegments(menuSegments);
+  assertNotSingletonItemOp(menu, effectiveOp);
   const payloadId = extractOptionalPayloadId(payload);
   const itemId = resolveEffectiveItemId(menu, effectiveOp, pathId, payloadId);
   return {
@@ -541,7 +606,7 @@ export function validateMutationTarget(
   const segments = trimEdgeSlashes(decoded.trim()).split('/');
   assertCleanSegments(segments);
   const target = dispatchMutationMethod(segments, httpMethod, payload);
-  assertNoForbiddenScriptAttrs(httpMethod, payload);
+  assertNoForbiddenScriptAttrs(httpMethod, target.menuPath, payload);
   return target;
 }
 
@@ -758,7 +823,7 @@ function isAllowedDeleteAttrKey(
   key: string,
   writableAttrs: ReadonlySet<string> | undefined
 ): boolean {
-  if (isReadonlyAttr(menuPath, key) || isForbiddenScriptAttr(key)) {
+  if (isReadonlyAttr(menuPath, key) || isForbiddenScriptAttr(key, menuPath)) {
     return false;
   }
   return isValidAttrKey(key) && isPermittedBySchemaAllowlist(key, writableAttrs);
@@ -886,7 +951,7 @@ function assertNoNonEmptyScriptAttrsOnDelete(
   before: Record<string, unknown>
 ): void {
   const scriptKey = Object.entries(before).find(
-    ([k, v]) => isForbiddenScriptAttr(k) && isNonEmptyAttrValue(v)
+    ([k, v]) => isUnsafeScriptAttrValue(target.menuPath, k, v) && isNonEmptyAttrValue(v)
   )?.[0];
   if (scriptKey !== undefined) {
     throw new SafeModeError(
@@ -1204,7 +1269,7 @@ async function prepareNonCreatePlan(
 ): Promise<BuiltRollbackPlan> {
   const fetchPath = target.isSingleton ? target.menuPath : `${target.menuPath}/${target.itemId!}`;
   const before = await client.get<Record<string, unknown>>(fetchPath);
-  const sanitizedBefore = redactScriptAttrsInBeforeState(before);
+  const sanitizedBefore = redactScriptAttrsInBeforeState(target.menuPath, before);
   const effectivePayload = buildEffectiveMutationPayload(input.httpMethod, input.payload);
   if (target.effectiveOp === 'update') {
     const rollbackScript = buildUpdateRollbackCli(target, before, input.payload);

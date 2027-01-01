@@ -49,7 +49,7 @@ Even with Double-Lock armed, the following **24** menus are permanently rejected
 
 `system/reset-configuration`, `system/license`, `disk/format-drive`, `user`, `certificate`, `system/reboot`, `system/shutdown`, `system/backup`, `system/package`, `system/console`, `system/clock`, `system/routerboard/settings`, `file`, `console`, `import`, `system/script`, `system/scheduler`, `snmp/community`, `container`, `container/envs`, `ip/ipsec/key`, `tool/fetch`, `tool/e-mail`, `tool/sms`.
 
-Additionally, **14** explicit script-payload attributes (`up-script`, `down-script`, `test-script`, `lease-script`, `binding-script`, `on-up`, `on-down`, `on-login`, `on-logout`, `on-master`, `on-backup`, `on-fail`, `script`, `on-event`) plus any key matching `/^(?:on-[a-z0-9-]{1,64}|[a-z0-9-]{1,64}-script)$/` are unconditionally blocked (`SCRIPT_ATTRIBUTE_BLOCKED`), and sensitive attribute values are suppressed from generated rollback scripts.
+Additionally, **14** explicit script-payload attributes (`up-script`, `down-script`, `test-script`, `lease-script`, `binding-script`, `on-up`, `on-down`, `on-login`, `on-logout`, `on-master`, `on-backup`, `on-fail`, `script`, `on-event`) plus any key matching `/^(?:on-[a-z0-9-]{1,64}|[a-z0-9-]{1,64}-script)$/` are unconditionally blocked (`SCRIPT_ATTRIBUTE_BLOCKED`), with a single frozen strict-boolean exception (`SAFE_NON_SCRIPT_MENU_ATTRS`) for RFC 4861 `on-link` (`yes|no|true|false`) exclusively on `ipv6/nd/prefix` and `ipv6/nd/prefix/default`; sensitive attribute values are suppressed from generated rollback scripts.
 
 > **Account Segregation Warning (`mcp-cis` vs `mcp-rw`):** Keep read-only CIS audit credentials (`mcp-cis`, `policy` without `write`) strictly segregated from opt-in write credentials (`mcp-rw`, `write + policy` required for `/system/scheduler` rollback on routers with `allow_writes: true`), because combining `write + policy` in RouterOS enables policy/scheduler privileges on the router.
 
@@ -69,6 +69,7 @@ Additionally, **14** explicit script-payload attributes (`up-script`, `down-scri
    ├── dry_run=true verifies plan WITHOUT consuming confirmation_code
    ├── Adaptive approval via MIKROTIK_APPROVAL_MODE (auto | elicitation-required | code-only):
    │   ├── stdio + client capabilities.elicitation -> prompts human UI form (diff + rollbackScript) + confirmation_code
+   │   ├── cancel / -32601 / transport failure -> fail-closed (ELICITATION_CANCELED | ELICITATION_UNAVAILABLE_ON_TRANSPORT | ELICITATION_TRANSPORT_ERROR) with hint to use MIKROTIK_APPROVAL_MODE=code-only on headless/daemon stdio hosts (proposal unconsumed)
    │   ├── stateless HTTP POST /mcp (auto) -> clean confirmation_code fallback without blocking
    │   └── elicitation-required without UI capability -> immediate ELICITATION_UNAVAILABLE_ON_TRANSPORT error
    ├── Reads router /system/clock (never host wall clock) & arms LIFO rollback scheduler at clock + safemode_seconds

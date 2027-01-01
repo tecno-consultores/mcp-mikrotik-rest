@@ -6,6 +6,15 @@ The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 
 ## [Unreleased]
 
+### Added
+
+- **Curated RouterOS v7 Singleton Menus & Offline Schemas (`REQ-321`, `src/mikrotik/client.ts`, `src/mikrotik/safeMode.ts`, `src/mikrotik/consoleInspect.ts`):** Added 15 non-destructive RouterOS v7.13–7.25+ singletons (`ipv6/nd/prefix/default`, `interface/bridge/settings`, `ip/dhcp-server/config`, `ip/tftp/settings`, `ip/ipsec/settings`, `ip/traffic-flow`, `system/ntp/server`, `system/note`, `system/health/settings`, `routing/settings`, `mpls/settings`, `interface/detect-internet`, `interface/wifi/cap`, `interface/bridge/mlag`, `tool/graphing`; excluding `system/watchdog`) to `CANONICAL_SINGLETON_MENUS` with matching offline schemas in `consoleInspect.ts` (including `ipv6/nd/prefix`). Rejects `PATCH <singleton>` and `DELETE <singleton>` with actionable structured tool errors (`SINGLETON_REQUIRES_POST_SET`, `SINGLETON_DELETE_UNSUPPORTED`) directing callers to `POST <menu>/set`.
+- **Headless/Daemon Elicitation Diagnostics & CLI Ergonomics (`REQ-323`, `src/server.ts`, `src/services/mutationPlanner.ts`, `src/cli/{mcpConfig,doctor,commandCatalog}.ts`):** Differentiated fail-closed elicitation outcomes across both `mikrotik_apply_planned_change` and `mikrotik_reconnect_pppoe_session` without consuming proposals (`ELICITATION_DECLINED` vs `ELICITATION_CANCELED` vs `ELICITATION_UNAVAILABLE_ON_TRANSPORT` on `-32601`/unsupported vs `ELICITATION_TRANSPORT_ERROR`) with operational hints pointing headless/daemon `stdio` hosts to `MIKROTIK_APPROVAL_MODE=code-only`. Added optional `--approval-mode <auto|code-only|elicitation-required>` to `mcp-config` (`--print` & `--install` across all 21 client formats + Bash/Zsh/Fish completions) and informational `approval_mode` / `approval_hint` fields to `doctor` (`--json` & text).
+
+### Fixed
+
+- **Strict-Boolean `on-link` Allowlist for IPv6 ND Prefixes (`REQ-322`, `src/mikrotik/safeMode.ts`):** Eliminated the `SCRIPT_ATTRIBUTE_BLOCKED` false positive on RFC 4861 boolean `on-link` (`yes|no|true|false`) exclusively for `ipv6/nd/prefix` and `ipv6/nd/prefix/default` via frozen `SAFE_NON_SCRIPT_MENU_ATTRS`, propagated across all 4 call sites (`assertNoForbiddenScriptAttrs`, `redactScriptAttrsInBeforeState`, `isAllowedDeleteAttrKey`, and `assertNoNonEmptyScriptAttrsOnDelete`) to fix `PUT`/`PATCH`/`DELETE` rollback reconstruction and active LIFO compensation while keeping non-boolean `on-link` values and all real script attributes fail-closed (`-32602`).
+
 ## [3.1.0] - 2026-12-31
 
 ### Added

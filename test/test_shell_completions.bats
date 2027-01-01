@@ -62,7 +62,7 @@ teardown() {
   [[ "${output}" != *"--transport"* ]]
   [[ "${output}" != *"--no-backup"* ]]
 
-  # Alias print-config resolves to mcp-config --client values
+  # Alias print-config resolves to mcp-config --client and --approval-mode values
   run bash -c '
     source "'"${TEST_TMP}"'/comp.bash"
     COMP_WORDS=(mcp-mikrotik-rest print-config --client "")
@@ -73,6 +73,18 @@ teardown() {
   [ "${status}" -eq 0 ]
   [[ "${output}" == *"antigravity"* ]]
   [[ "${output}" == *"vscode"* ]]
+
+  run bash -c '
+    source "'"${TEST_TMP}"'/comp.bash"
+    COMP_WORDS=(mcp-mikrotik-rest mcp-config --approval-mode "")
+    COMP_CWORD=3
+    _mcp_mikrotik_rest_completions
+    printf "%s\n" "${COMPREPLY[@]}"
+  '
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"auto"* ]]
+  [[ "${output}" == *"code-only"* ]]
+  [[ "${output}" == *"elicitation-required"* ]]
 }
 
 @test "zsh completion passes zsh -n and exposes subcommand-scoped _arguments with enum values" {
@@ -132,4 +144,9 @@ teardown() {
   run fish -c "source '${TEST_TMP}/comp.fish'; complete -C 'mcp-mikrotik-rest print-config --client '"
   [ "${status}" -eq 0 ]
   [[ "${output}" == *"antigravity"* ]]
+
+  run fish -c "source '${TEST_TMP}/comp.fish'; complete -C 'mcp-mikrotik-rest mcp-config --approval-mode '"
+  [ "${status}" -eq 0 ]
+  [[ "${output}" == *"code-only"* ]]
+  [[ "${output}" == *"elicitation-required"* ]]
 }

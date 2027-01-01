@@ -8,6 +8,7 @@ import { parseOfflineEnvFlag, parseRuntimeEnv } from '../config/env.js';
 import { loadFleetInventory, type FleetInventory } from '../config/inventory.js';
 import { MikrotikClientRegistry } from '../mikrotik/client.js';
 import { compareRouterOsVersions, parseRouterOsVersion } from '../mikrotik/normalizers.js';
+import { APPROVAL_MODES, type ApprovalMode } from '../security/rbac.js';
 import { redactErrorMessage } from '../security/redactor.js';
 import {
   MIKROTIK_LLMS_TXT_URL,
@@ -82,6 +83,8 @@ export interface DoctorReport {
   readonly inventory_mode: string;
   readonly inventory_valid: boolean;
   readonly inventory_error?: string;
+  readonly approval_mode: ApprovalMode | 'invalid';
+  readonly approval_hint?: string;
   readonly routers: readonly DoctorCheckResult[];
   readonly docs_reachable: boolean | 'skipped_offline';
   readonly npx_cache_entries: number;
@@ -433,12 +436,56 @@ function formatUpdateCheckLine(check: UpdateCheckResult): string {
   return `  Update Check:    ${check.status}${suffix}`;
 }
 
+const VALID_DOCTOR_APPROVAL_MODES: ReadonlySet<string> = new Set(APPROVAL_MODES);
+
+const DOCTOR_HEADLESS_APPROVAL_HINT =
+  'Mutations are enabled with MIKROTIK_APPROVAL_MODE=auto. If your stdio MCP host does not render interactive elicitation modals (e.g., headless/daemon CLI), configure MIKROTIK_APPROVAL_MODE=code-only.';
+
+function resolveDoctorApprovalMode(
+  inventory: FleetInventory | undefined,
+  env: NodeJS.ProcessEnv
+): ApprovalMode | 'invalid' {
+  if (inventory !== undefined) {
+    return inventory.runtimeConfig.approvalMode;
+  }
+  const raw = env.MIKROTIK_APPROVAL_MODE?.trim().toLowerCase();
+  if (!raw) {
+    return 'auto';
+  }
+  return VALID_DOCTOR_APPROVAL_MODES.has(raw) ? (raw as ApprovalMode) : 'invalid';
+}
+
+function resolveDoctorApprovalHint(
+  inventory: FleetInventory | undefined,
+  approvalMode: ApprovalMode | 'invalid'
+): string | undefined {
+  if (inventory?.runtimeConfig.enableMutations === true && approvalMode === 'auto') {
+    return DOCTOR_HEADLESS_APPROVAL_HINT;
+  }
+  return undefined;
+}
+
+function buildDoctorApprovalFields(
+  inventory: FleetInventory | undefined,
+  env: NodeJS.ProcessEnv
+): { readonly approval_mode: ApprovalMode | 'invalid'; readonly approval_hint?: string } {
+  const approvalMode = resolveDoctorApprovalMode(inventory, env);
+  const approvalHint = resolveDoctorApprovalHint(inventory, approvalMode);
+  return {
+    approval_mode: approvalMode,
+    ...(approvalHint ? { approval_hint: approvalHint } : {}),
+  };
+}
+
 function formatDoctorText(report: DoctorReport): string {
   const errSuffix = report.inventory_error ? ` (${report.inventory_error})` : '';
+  const hintLines = report.approval_hint ? [`  Approval Hint:   ${report.approval_hint}`] : [];
   const lines = [
     `${report.package} v${report.version} Doctor Report`,
     `  Binary Origin:   ${report.binary_origin}`,
     `  Inventory:       mode=${report.inventory_mode} valid=${report.inventory_valid}${errSuffix}`,
+    `  Approval Mode:   ${report.approval_mode}`,
+    ...hintLines,
     `  Routers Probed:  ${report.routers.length}`,
     `  Docs Reachable:  ${String(report.docs_reachable)}`,
     `  NPX Caches:      ${report.npx_cache_entries}`,
@@ -522,6 +569,7 @@ async function buildDoctorReport(
     inventory_mode: loaded.inventory?.sourceMode ?? 'error',
     inventory_valid: loaded.inventory !== undefined,
     ...(loaded.error ? { inventory_error: loaded.error } : {}),
+    ...buildDoctorApprovalFields(loaded.inventory, deps.env),
     routers,
     docs_reachable: docsReachable,
     npx_cache_entries: countStaleNpxCachesSafe(

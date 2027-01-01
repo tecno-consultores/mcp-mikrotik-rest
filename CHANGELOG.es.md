@@ -6,6 +6,15 @@ Todos los cambios relevantes de `@sinfallas/mcp-mikrotik-rest` se documentan aqu
 
 ## [Unreleased]
 
+### Añadido
+
+- **Menús Singleton RouterOS v7 Curados y Esquemas Offline (`REQ-321`, `src/mikrotik/client.ts`, `src/mikrotik/safeMode.ts`, `src/mikrotik/consoleInspect.ts`):** Añadidos 15 singletons no destructivos de RouterOS v7.13–7.25+ (`ipv6/nd/prefix/default`, `interface/bridge/settings`, `ip/dhcp-server/config`, `ip/tftp/settings`, `ip/ipsec/settings`, `ip/traffic-flow`, `system/ntp/server`, `system/note`, `system/health/settings`, `routing/settings`, `mpls/settings`, `interface/detect-internet`, `interface/wifi/cap`, `interface/bridge/mlag`, `tool/graphing`; excluyendo `system/watchdog`) a `CANONICAL_SINGLETON_MENUS` con esquemas offline en `consoleInspect.ts` (incluyendo `ipv6/nd/prefix`). `PATCH <singleton>` y `DELETE <singleton>` devuelven errores estructurados accionables (`SINGLETON_REQUIRES_POST_SET`, `SINGLETON_DELETE_UNSUPPORTED`) indicando usar `POST <menu>/set`.
+- **Diagnóstico de Elicitación Headless/Daemon y Ergonomía CLI (`REQ-323`, `src/server.ts`, `src/services/mutationPlanner.ts`, `src/cli/{mcpConfig,doctor,commandCatalog}.ts`):** Diferenciados los resultados fail-closed de elicitación tanto en `mikrotik_apply_planned_change` como en `mikrotik_reconnect_pppoe_session` sin consumir la propuesta (`ELICITATION_DECLINED` vs `ELICITATION_CANCELED` vs `ELICITATION_UNAVAILABLE_ON_TRANSPORT` ante `-32601`/no soportado vs `ELICITATION_TRANSPORT_ERROR`), con pistas operativas hacia `MIKROTIK_APPROVAL_MODE=code-only` para clientes `stdio` headless/daemon sin modal UI. Añadido flag opcional `--approval-mode <auto|code-only|elicitation-required>` en `mcp-config` (`--print` e `--install` en los 21 clientes + autocompletado Bash/Zsh/Fish) y campos informativos `approval_mode` / `approval_hint` en `doctor` (`--json` y texto).
+
+### Corregido
+
+- **Allowlist Estrictamente Booleana para `on-link` en Prefijos IPv6 ND (`REQ-322`, `src/mikrotik/safeMode.ts`):** Eliminado el falso positivo `SCRIPT_ATTRIBUTE_BLOCKED` sobre el booleano RFC 4861 `on-link` (`yes|no|true|false`) exclusivamente en `ipv6/nd/prefix` e `ipv6/nd/prefix/default` mediante `SAFE_NON_SCRIPT_MENU_ATTRS`, propagado a los 4 call sites (`assertNoForbiddenScriptAttrs`, `redactScriptAttrsInBeforeState`, `isAllowedDeleteAttrKey` y `assertNoNonEmptyScriptAttrsOnDelete`) para corregir `PUT`/`PATCH`/`DELETE` y la compensación activa LIFO manteniendo fail-closed (`-32602`) valores no booleanos y todos los atributos de script reales.
+
 ## [3.1.0] - 2026-12-31
 
 ### Añadido

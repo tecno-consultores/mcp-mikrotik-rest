@@ -49,7 +49,7 @@ Incluso con el Doble Candado activo, estos **24** menús se rechazan siempre (`D
 
 `system/reset-configuration`, `system/license`, `disk/format-drive`, `user`, `certificate`, `system/reboot`, `system/shutdown`, `system/backup`, `system/package`, `system/console`, `system/clock`, `system/routerboard/settings`, `file`, `console`, `import`, `system/script`, `system/scheduler`, `snmp/community`, `container`, `container/envs`, `ip/ipsec/key`, `tool/fetch`, `tool/e-mail`, `tool/sms`.
 
-Adicionalmente, **14** atributos explícitos de payload de script (`up-script`, `down-script`, `test-script`, `lease-script`, `binding-script`, `on-up`, `on-down`, `on-login`, `on-logout`, `on-master`, `on-backup`, `on-fail`, `script`, `on-event`) y cualquier clave que cumpla `/^(?:on-[a-z0-9-]{1,64}|[a-z0-9-]{1,64}-script)$/` se bloquean incondicionalmente (`SCRIPT_ATTRIBUTE_BLOCKED`), suprimiendo valores sensibles en scripts de rollback.
+Adicionalmente, **14** atributos explícitos de payload de script (`up-script`, `down-script`, `test-script`, `lease-script`, `binding-script`, `on-up`, `on-down`, `on-login`, `on-logout`, `on-master`, `on-backup`, `on-fail`, `script`, `on-event`) y cualquier clave que cumpla `/^(?:on-[a-z0-9-]{1,64}|[a-z0-9-]{1,64}-script)$/` se bloquean incondicionalmente (`SCRIPT_ATTRIBUTE_BLOCKED`), con una única excepción congelada estrictamente booleana (`SAFE_NON_SCRIPT_MENU_ATTRS`) para el flag RFC 4861 `on-link` (`yes|no|true|false`) exclusivamente en `ipv6/nd/prefix` e `ipv6/nd/prefix/default`; los valores sensibles se suprimen en scripts de rollback.
 
 > **Advertencia de Segregación de Cuentas (`mcp-cis` vs `mcp-rw`):** Mantén estrictamente separadas las credenciales de auditoría solo-lectura (`mcp-cis`, `policy` sin `write`) de las credenciales opt-in de escritura (`mcp-rw`, `write + policy` requeridas para `/system/scheduler` únicamente en routers con `allow_writes: true`), ya que combinar `write + policy` amplía privilegios en RouterOS.
 
@@ -69,6 +69,7 @@ Adicionalmente, **14** atributos explícitos de payload de script (`up-script`, 
    ├── dry_run=true verifica el plan SIN consumir el confirmation_code
    ├── Aprobación adaptable vía MIKROTIK_APPROVAL_MODE (auto | elicitation-required | code-only):
    │   ├── stdio + capabilities.elicitation -> formulario humano en UI (diff + rollbackScript) + confirmation_code
+   │   ├── cancel / -32601 / fallo de transporte -> fail-closed (ELICITATION_CANCELED | ELICITATION_UNAVAILABLE_ON_TRANSPORT | ELICITATION_TRANSPORT_ERROR) con pista a MIKROTIK_APPROVAL_MODE=code-only para hosts stdio headless/daemon (sin consumir la propuesta)
    │   ├── HTTP stateless POST /mcp (auto) -> fallback limpio a confirmation_code sin bloquearse
    │   └── elicitation-required sin soporte UI -> error inmediato ELICITATION_UNAVAILABLE_ON_TRANSPORT
    ├── Lee /system/clock del router (nunca el reloj del host) y agenda rollback LIFO a reloj + safemode_seconds

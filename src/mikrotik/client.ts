@@ -95,6 +95,21 @@ export const CANONICAL_SINGLETON_MENUS: ReadonlySet<string> = new Set([
   'ip/firewall/connection/tracking',
   'ip/settings',
   'ipv6/settings',
+  'ipv6/nd/prefix/default',
+  'interface/bridge/settings',
+  'ip/dhcp-server/config',
+  'ip/tftp/settings',
+  'ip/ipsec/settings',
+  'ip/traffic-flow',
+  'system/ntp/server',
+  'system/note',
+  'system/health/settings',
+  'routing/settings',
+  'mpls/settings',
+  'interface/detect-internet',
+  'interface/wifi/cap',
+  'interface/bridge/mlag',
+  'tool/graphing',
 ]);
 
 export type TimeoutTier = 'standard' | 'diagnostic';

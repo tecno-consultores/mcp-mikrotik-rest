@@ -7,7 +7,7 @@ import * as os from 'node:os';
 import * as path from 'node:path';
 import { Client } from '@modelcontextprotocol/sdk/client/index.js';
 import { InMemoryTransport } from '@modelcontextprotocol/sdk/inMemory.js';
-import { ElicitRequestSchema } from '@modelcontextprotocol/sdk/types.js';
+import { ElicitRequestSchema, ErrorCode, McpError } from '@modelcontextprotocol/sdk/types.js';
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 import { parseRuntimeEnv } from '../../src/config/env.js';
 import { loadFleetInventory } from '../../src/config/inventory.js';
@@ -304,6 +304,219 @@ describe('HTTP Multi-Operator RBAC, RFC 9728, OTLP Spans & Adaptable Elicitation
       await legacyClient.close();
       await legacyServer.close();
       await legacyBundle.close();
+    }
+
+    // 5. v3.1.1 REQ-321/REQ-322/REQ-323: cancel vs -32601 vs transport error on stdio apply & reconnect_pppoe + singleton PATCH & on-link MCP wire checks
+    mockEu.forcedStatusByPath.clear();
+    mockEu.state.tables['system/scheduler'] = [];
+    mockEu.state.singletons['ipv6/nd/prefix/default'] = {
+      autonomous: 'true',
+      'on-link': 'true',
+      'preferred-lifetime': '1w',
+      'valid-lifetime': '4w2d',
+    };
+    mockEu.state.tables['ipv6/nd/prefix'] = [];
+    mockEu.state.tables['ppp/active'] = [
+      { '.id': '*99', name: 'pppoe-user-1', address: '100.64.1.9' },
+    ];
+    const diagBundle = createMikrotikRuntimeBundle(
+      loadFleetInventory(parseRuntimeEnv(baseEnv), baseEnv)
+    );
+    const diagServer = diagBundle.createMcpServer({ transportMode: 'stdio' });
+    const [ct5, st5] = InMemoryTransport.createLinkedPair();
+    const diagClient = new Client(
+      { name: 'headless-daemon-client', version: '1.0.0' },
+      { capabilities: { elicitation: { form: {} } } }
+    );
+    let diagBehavior:
+      | 'decline'
+      | 'cancel'
+      | 'method_not_found'
+      | 'unsupported_string'
+      | 'transport_timeout'
+      | 'accept' = 'cancel';
+    diagClient.setRequestHandler(ElicitRequestSchema, async () => {
+      if (diagBehavior === 'decline') {
+        return { action: 'decline' as const };
+      }
+      if (diagBehavior === 'cancel') {
+        return { action: 'cancel' as const };
+      }
+      if (diagBehavior === 'method_not_found') {
+        throw new McpError(ErrorCode.MethodNotFound, 'Method not found');
+      }
+      if (diagBehavior === 'unsupported_string') {
+        throw new Error('elicitation form not supported by daemon');
+      }
+      if (diagBehavior === 'transport_timeout') {
+        throw new Error('Elicitation request timed out after 30000ms');
+      }
+      return { action: 'accept' as const, content: { approve: true } };
+    });
+    await Promise.all([diagServer.connect(st5), diagClient.connect(ct5)]);
+    try {
+      // REQ-321: PATCH and DELETE on singleton return structured actionable errors
+      const patchSingleton = await diagClient.callTool({
+        name: 'mikrotik_plan_network_change',
+        arguments: {
+          router_id: 'edge-eu',
+          ros_path: 'ipv6/nd/prefix/default',
+          http_method: 'PATCH',
+          payload: { 'valid-lifetime': '1d' },
+          justification: 'singleton patch error test',
+        },
+      });
+      expect(patchSingleton.isError).toBe(true);
+      expect((patchSingleton.structuredContent as { code: string }).code).toBe(
+        'SINGLETON_REQUIRES_POST_SET'
+      );
+
+      const deleteSingleton = await diagClient.callTool({
+        name: 'mikrotik_plan_network_change',
+        arguments: {
+          router_id: 'edge-eu',
+          ros_path: 'ipv6/nd/prefix/default',
+          http_method: 'DELETE',
+          payload: {},
+          justification: 'singleton delete error test',
+        },
+      });
+      expect(deleteSingleton.isError).toBe(true);
+      expect((deleteSingleton.structuredContent as { code: string }).code).toBe(
+        'SINGLETON_DELETE_UNSUPPORTED'
+      );
+
+      // REQ-322: PUT ipv6/nd/prefix with boolean on-link succeeds; non-boolean rejects with -32602
+      const validOnLink = await diagClient.callTool({
+        name: 'mikrotik_plan_network_change',
+        arguments: {
+          router_id: 'edge-eu',
+          ros_path: 'ipv6/nd/prefix',
+          http_method: 'PUT',
+          payload: {
+            prefix: '2001:db8:42::/64',
+            interface: 'bridge',
+            'on-link': 'yes',
+            autonomous: 'yes',
+          },
+          justification: 'valid ipv6 nd prefix on-link',
+        },
+      });
+      expect(validOnLink.isError).not.toBe(true);
+
+      await expect(
+        diagClient.callTool({
+          name: 'mikrotik_plan_network_change',
+          arguments: {
+            router_id: 'edge-eu',
+            ros_path: 'ipv6/nd/prefix',
+            http_method: 'PUT',
+            payload: {
+              prefix: '2001:db8:42::/64',
+              interface: 'bridge',
+              'on-link': ':log info pwn',
+            },
+            justification: 'non-boolean on-link injection',
+          },
+        })
+      ).rejects.toThrow(/SCRIPT_ATTRIBUTE_BLOCKED/);
+
+      // REQ-323: cancel -> ELICITATION_CANCELED with code-only hint (proposal NOT consumed)
+      const proposal = await planSingleChangeViaClient(diagClient, 'edge-eu');
+      const canceled = await diagClient.callTool({
+        name: 'mikrotik_apply_planned_change',
+        arguments: {
+          proposal_id: proposal.proposal_id,
+          confirmation_code: proposal.confirmation_code,
+        },
+      });
+      expect(canceled.isError).toBe(true);
+      const cancelSc = canceled.structuredContent as { code: string; error: string };
+      expect(cancelSc.code).toBe('ELICITATION_CANCELED');
+      expect(cancelSc.error).toContain('MIKROTIK_APPROVAL_MODE=code-only');
+
+      // -32601 -> ELICITATION_UNAVAILABLE_ON_TRANSPORT with code-only hint (proposal still NOT consumed)
+      diagBehavior = 'method_not_found';
+      const unavail = await diagClient.callTool({
+        name: 'mikrotik_apply_planned_change',
+        arguments: {
+          proposal_id: proposal.proposal_id,
+          confirmation_code: proposal.confirmation_code,
+        },
+      });
+      expect(unavail.isError).toBe(true);
+      const unavailSc = unavail.structuredContent as { code: string; error: string };
+      expect(unavailSc.code).toBe('ELICITATION_UNAVAILABLE_ON_TRANSPORT');
+      expect(unavailSc.error).toContain('MIKROTIK_APPROVAL_MODE=code-only');
+
+      // Unsupported message fallback -> ELICITATION_UNAVAILABLE_ON_TRANSPORT
+      diagBehavior = 'unsupported_string';
+      const unavailMsg = await diagClient.callTool({
+        name: 'mikrotik_apply_planned_change',
+        arguments: {
+          proposal_id: proposal.proposal_id,
+          confirmation_code: proposal.confirmation_code,
+        },
+      });
+      expect(unavailMsg.isError).toBe(true);
+      expect((unavailMsg.structuredContent as { code: string }).code).toBe(
+        'ELICITATION_UNAVAILABLE_ON_TRANSPORT'
+      );
+
+      // runtime transport timeout -> ELICITATION_TRANSPORT_ERROR with code-only hint
+      diagBehavior = 'transport_timeout';
+      const transportErr = await diagClient.callTool({
+        name: 'mikrotik_apply_planned_change',
+        arguments: {
+          proposal_id: proposal.proposal_id,
+          confirmation_code: proposal.confirmation_code,
+        },
+      });
+      expect(transportErr.isError).toBe(true);
+      const transportSc = transportErr.structuredContent as { code: string; error: string };
+      expect(transportSc.code).toBe('ELICITATION_TRANSPORT_ERROR');
+      expect(transportSc.error).toContain('MIKROTIK_APPROVAL_MODE=code-only');
+
+      // Proposal remains unconsumed and applies cleanly once approved
+      diagBehavior = 'accept';
+      const okApply = await diagClient.callTool({
+        name: 'mikrotik_apply_planned_change',
+        arguments: {
+          proposal_id: proposal.proposal_id,
+          confirmation_code: proposal.confirmation_code,
+        },
+      });
+      expect(okApply.isError).not.toBe(true);
+
+      // Parity on mikrotik_reconnect_pppoe_session: decline / cancel / -32601 / timeout all fail closed, session intact
+      const pppCases = [
+        { behavior: 'decline' as const, expectedCode: 'ELICITATION_DECLINED' },
+        { behavior: 'cancel' as const, expectedCode: 'ELICITATION_CANCELED' },
+        {
+          behavior: 'method_not_found' as const,
+          expectedCode: 'ELICITATION_UNAVAILABLE_ON_TRANSPORT',
+        },
+        { behavior: 'transport_timeout' as const, expectedCode: 'ELICITATION_TRANSPORT_ERROR' },
+      ];
+      for (const tc of pppCases) {
+        diagBehavior = tc.behavior;
+        const pppRes = await diagClient.callTool({
+          name: 'mikrotik_reconnect_pppoe_session',
+          arguments: {
+            router_id: 'edge-eu',
+            pppoe_username: 'pppoe-user-1',
+            reason: `verify elicitation ${tc.behavior} parity`,
+            confirm: true,
+          },
+        });
+        expect(pppRes.isError).toBe(true);
+        expect((pppRes.structuredContent as { code: string }).code).toBe(tc.expectedCode);
+        expect(mockEu.state.tables['ppp/active']).toHaveLength(1);
+      }
+    } finally {
+      await diagClient.close();
+      await diagServer.close();
+      await diagBundle.close();
     }
   });
 

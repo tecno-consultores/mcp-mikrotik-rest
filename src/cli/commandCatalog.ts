@@ -188,7 +188,7 @@ export const CLI_COMMAND_CATALOG: readonly CliSubcommandSpec[] = Object.freeze([
     name: 'mcp-config',
     aliases: ['print-config'],
     usage:
-      '[--client <21 clients|auto|all>] [--print|--install] [--pin-version|--latest] [--read-only] [--dry-run] [--json]',
+      '[--client <21 clients|auto|all>] [--approval-mode <auto|code-only|elicitation-required>] [--print|--install] [--pin-version|--latest] [--read-only] [--dry-run] [--json]',
     summary: 'Print or surgically install MCP client configuration across 21 AI IDEs/CLIs',
     flags: [
       {
@@ -221,6 +221,12 @@ export const CLI_COMMAND_CATALOG: readonly CliSubcommandSpec[] = Object.freeze([
           'all',
         ],
         desc: 'Target MCP client (default: antigravity)',
+      },
+      {
+        long: '--approval-mode',
+        argLabel: '<mode>',
+        values: ['auto', 'code-only', 'elicitation-required'],
+        desc: 'Set MIKROTIK_APPROVAL_MODE in generated config (use code-only for headless/daemon stdio clients without elicitation modals)',
       },
       { long: '--print', desc: 'Print configuration snippet without editing files (default)' },
       {

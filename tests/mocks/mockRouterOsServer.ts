@@ -60,6 +60,22 @@ const STRICT_SINGLETON_MENUS = new Set<string>([
   'tool/mac-server',
   'tool/mac-server/mac-winbox',
   'tool/mac-server/ping',
+  'ip/firewall/connection/tracking',
+  'ipv6/nd/prefix/default',
+  'interface/bridge/settings',
+  'ip/dhcp-server/config',
+  'ip/tftp/settings',
+  'ip/ipsec/settings',
+  'ip/traffic-flow',
+  'system/ntp/server',
+  'system/note',
+  'system/health/settings',
+  'routing/settings',
+  'mpls/settings',
+  'interface/detect-internet',
+  'interface/wifi/cap',
+  'interface/bridge/mlag',
+  'tool/graphing',
 ]);
 
 function asStr(value: unknown, fallback = ''): string {

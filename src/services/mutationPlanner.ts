@@ -94,8 +94,15 @@ export interface ApprovalProposalSummary {
   readonly actor?: MutationActorMetadata;
 }
 
+export type HumanApprovalRejectionCode =
+  | 'ELICITATION_DECLINED'
+  | 'ELICITATION_CANCELED'
+  | 'ELICITATION_UNAVAILABLE_ON_TRANSPORT'
+  | 'ELICITATION_TRANSPORT_ERROR';
+
 export interface HumanApprovalDecision {
   readonly approved: boolean;
+  readonly code?: HumanApprovalRejectionCode;
   readonly reason?: string;
   readonly operatorNote?: string;
 }
@@ -442,16 +449,51 @@ function normalizeOptionalOperatorNote(note: string | undefined): string | undef
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+const ELICITATION_HEADLESS_HINT =
+  'If your stdio MCP client does not render interactive elicitation modals (e.g., headless/daemon CLI), configure MIKROTIK_APPROVAL_MODE=code-only (or run `mcp-mikrotik-rest mcp-config --approval-mode code-only` and check `mcp-mikrotik-rest doctor`).';
+
+const APPROVAL_REJECTION_TEMPLATES: Readonly<
+  Record<HumanApprovalRejectionCode, { readonly prefix: string; readonly includeHint: boolean }>
+> = Object.freeze({
+  ELICITATION_DECLINED: {
+    prefix: 'Human operator declined planned change',
+    includeHint: false,
+  },
+  ELICITATION_CANCELED: {
+    prefix: 'Human approval elicitation canceled for planned change',
+    includeHint: true,
+  },
+  ELICITATION_UNAVAILABLE_ON_TRANSPORT: {
+    prefix: 'Interactive elicitation is unavailable for planned change',
+    includeHint: true,
+  },
+  ELICITATION_TRANSPORT_ERROR: {
+    prefix: 'Interactive elicitation failed on transport for planned change',
+    includeHint: true,
+  },
+});
+
+function buildApprovalRejectionMessage(
+  code: HumanApprovalRejectionCode,
+  proposalId: string,
+  reason: string | undefined
+): string {
+  const tpl = APPROVAL_REJECTION_TEMPLATES[code];
+  const suffix = reason ? `: ${redactErrorMessage(reason)}` : '.';
+  const base = `${tpl.prefix} '${proposalId}'${suffix}`;
+  return tpl.includeHint ? `${base} ${ELICITATION_HEADLESS_HINT}` : base;
+}
+
 async function runHumanApprovalCallback(
   callback: HumanApprovalCallback,
   summary: ApprovalProposalSummary
 ): Promise<string | undefined> {
   const decision = await callback(summary);
   if (!decision.approved) {
-    const suffix = decision.reason ? `: ${redactErrorMessage(decision.reason)}` : '.';
+    const code = decision.code ?? 'ELICITATION_DECLINED';
     throw new SafeModeError(
-      'ELICITATION_DECLINED',
-      `Human operator declined planned change '${summary.proposal_id}'${suffix}`
+      code,
+      buildApprovalRejectionMessage(code, summary.proposal_id, decision.reason)
     );
   }
   return normalizeOptionalOperatorNote(decision.operatorNote);
@@ -469,7 +511,7 @@ async function enforceApprovalPolicy(
     if (mode === 'elicitation-required') {
       throw new SafeModeError(
         'ELICITATION_UNAVAILABLE_ON_TRANSPORT',
-        'Human-in-the-loop elicitation is required by MIKROTIK_APPROVAL_MODE=elicitation-required, but this transport does not support interactive approval.'
+        `Human-in-the-loop elicitation is required by MIKROTIK_APPROVAL_MODE=elicitation-required, but this transport does not support interactive approval. ${ELICITATION_HEADLESS_HINT}`
       );
     }
     return { approvalMethod: 'confirmation_code' };

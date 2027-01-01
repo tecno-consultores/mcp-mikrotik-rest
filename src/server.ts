@@ -347,15 +347,68 @@ function extractTrimmedOperatorNote(content: ElicitResult['content']): string | 
   return trimmed.length > 0 ? trimmed : undefined;
 }
 
+const UNSUPPORTED_ELICITATION_RE =
+  /method not found|elicitation.*not supported|unsupported method/i;
+
+function buildNonAcceptElicitationDecision(action: string): HumanApprovalDecision {
+  if (action === 'cancel') {
+    return {
+      approved: false,
+      code: 'ELICITATION_CANCELED',
+      reason: 'Elicitation prompt was canceled by the client or operator.',
+    };
+  }
+  return {
+    approved: false,
+    code: 'ELICITATION_DECLINED',
+    reason: `Operator ${action}ed elicitation prompt.`,
+  };
+}
+
 function interpretElicitationResult(result: ElicitResult): HumanApprovalDecision {
   if (result.action !== 'accept') {
-    return { approved: false, reason: `Operator ${result.action}ed elicitation prompt.` };
+    return buildNonAcceptElicitationDecision(result.action);
   }
   if (result.content?.approve !== true) {
-    return { approved: false, reason: 'Operator did not check the approval confirmation box.' };
+    return {
+      approved: false,
+      code: 'ELICITATION_DECLINED',
+      reason: 'Operator did not check the approval confirmation box.',
+    };
   }
   const operatorNote = extractTrimmedOperatorNote(result.content);
   return operatorNote !== undefined ? { approved: true, operatorNote } : { approved: true };
+}
+
+function hasMethodNotFoundCode(err: unknown): boolean {
+  if (typeof err !== 'object' || err === null) {
+    return false;
+  }
+  return (err as { readonly code?: unknown }).code === ErrorCode.MethodNotFound;
+}
+
+function isUnsupportedElicitationError(err: unknown): boolean {
+  if (hasMethodNotFoundCode(err)) {
+    return true;
+  }
+  const msg = err instanceof Error ? err.message : String(err);
+  return UNSUPPORTED_ELICITATION_RE.test(msg);
+}
+
+function classifyElicitationTransportError(err: unknown): HumanApprovalDecision {
+  const reason = redactErrorMessage(err);
+  if (isUnsupportedElicitationError(err)) {
+    return {
+      approved: false,
+      code: 'ELICITATION_UNAVAILABLE_ON_TRANSPORT',
+      reason: `Client does not support elicitation/create (${reason}).`,
+    };
+  }
+  return {
+    approved: false,
+    code: 'ELICITATION_TRANSPORT_ERROR',
+    reason: `elicitation/create failed (${reason}).`,
+  };
 }
 
 async function sendFormElicitationRequest(
@@ -370,11 +423,15 @@ async function sendFormElicitationRequest(
 
 function createElicitationApprovalCallback(rawServer: RawMcpServer): HumanApprovalCallback {
   return async (proposal) => {
-    const result = await sendFormElicitationRequest(
-      rawServer,
-      buildElicitationFormParams(proposal)
-    );
-    return interpretElicitationResult(result);
+    try {
+      const result = await sendFormElicitationRequest(
+        rawServer,
+        buildElicitationFormParams(proposal)
+      );
+      return interpretElicitationResult(result);
+    } catch (err) {
+      return classifyElicitationTransportError(err);
+    }
   };
 }
 

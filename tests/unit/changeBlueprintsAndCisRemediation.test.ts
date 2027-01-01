@@ -1604,7 +1604,7 @@ describe('MutationPlanner v1.3 Extensions (multi-step, blueprints, schema valida
           actor: aliceActor,
         }),
         'ELICITATION_UNAVAILABLE_ON_TRANSPORT',
-        'Human-in-the-loop elicitation is required by MIKROTIK_APPROVAL_MODE=elicitation-required, but this transport does not support interactive approval.'
+        'Human-in-the-loop elicitation is required by MIKROTIK_APPROVAL_MODE=elicitation-required, but this transport does not support interactive approval. If your stdio MCP client does not render interactive elicitation modals (e.g., headless/daemon CLI), configure MIKROTIK_APPROVAL_MODE=code-only (or run `mcp-mikrotik-rest mcp-config --approval-mode code-only` and check `mcp-mikrotik-rest doctor`).'
       );
 
       // 2) elicitation-required declined with & without reason -> ELICITATION_DECLINED
