@@ -15,8 +15,9 @@ target/
 !.env.example
 .local-lab/
 
-# Working internal specification (excluded from public repo)
+# Working internal documents (excluded from public repo)
 implementacion.md
+comparative.md
 
 # OS / editor artifacts
 .DS_Store
